@@ -1,0 +1,470 @@
+"""Project storage, Copy-on-Import, deferred asset cleanup, and migration."""
+
+from __future__ import annotations
+
+import json
+import re
+import shutil
+import time
+import uuid
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Dict, List, Optional, Tuple
+
+from PIL import Image, UnidentifiedImageError
+
+from core.config import atomic_write_json
+from core.models import SUPPORTED_IMAGE_EXTS, CharacterAsset, ScriptProject
+from core.paths import ensure_storage_layout, is_dir_writable, is_same_or_subpath
+
+# Keep in sync with ui/theme.py CHARACTER_COLORS order
+CHARACTER_COLOR_KEYS: Tuple[str, ...] = (
+    "coral",
+    "haze_blue",
+    "sage",
+    "amber",
+    "lavender",
+    "teal",
+    "peach",
+    "dusty_rose",
+    "indigo",
+    "olive_gold",
+    "warm_brown",
+    "mauve_gray",
+)
+
+_UNSAFE_CHARS_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f]+')
+_MULTISPACE_RE = re.compile(r"\s+")
+_LEGACY_PROJ_ID_RE = re.compile(r"^proj_[0-9a-f]{10}$")
+_WINDOWS_RESERVED_NAMES = {
+    "CON", "PRN", "AUX", "NUL",
+    *(f"COM{i}" for i in range(1, 10)),
+    *(f"LPT{i}" for i in range(1, 10)),
+}
+
+
+def sanitize_project_folder_name(title: str) -> str:
+    """Convert a project title into a safe, human-readable Windows folder name."""
+    cleaned = _UNSAFE_CHARS_RE.sub(" ", str(title or ""))
+    cleaned = _MULTISPACE_RE.sub(" ", cleaned).strip(" ._")
+    if not cleaned:
+        return "Untitled"
+    cleaned = cleaned[:64].rstrip(" .")
+    if not cleaned:
+        return "Untitled"
+    stem = cleaned.split(".")[0].upper()
+    if stem in _WINDOWS_RESERVED_NAMES:
+        cleaned = f"_{cleaned}"
+    return cleaned
+
+
+@dataclass
+class ProjectSummary:
+    id: str
+    title: str
+    updated_at: float
+    character_count: int = 0
+    block_count: int = 0
+    preview_snippet: str = ""
+    character_previews: List[Tuple[str, str, str]] = field(default_factory=list)
+    # Each item: (abs_image_path_or_empty, color_key, char_name)
+
+
+_INLINE_REF_RE = re.compile(r"\[\[ref:([A-Za-z0-9_-]+)\]\]")
+
+
+def sanitize_filename_stem(stem: str) -> str:
+    cleaned = _UNSAFE_CHARS_RE.sub("_", stem).strip(" ._")
+    if not cleaned:
+        return "image"
+    return cleaned[:48]
+
+
+def validate_image_file(source_path: Path) -> bool:
+    """Verify extension and integrity using Pillow without leaving file handles open."""
+    if not source_path.is_file():
+        return False
+    if source_path.suffix.lower() not in SUPPORTED_IMAGE_EXTS:
+        return False
+    try:
+        with Image.open(source_path) as img:
+            img.verify()
+        return True
+    except (UnidentifiedImageError, OSError, ValueError):
+        return False
+
+
+class StorageManager:
+    """Manages portable ScriptData/projects/<project_id> storage."""
+
+    def __init__(self, storage_root: Path) -> None:
+        self._storage_root = Path(storage_root).resolve()
+
+    @property
+    def storage_root(self) -> Path:
+        return self._storage_root
+
+    @storage_root.setter
+    def storage_root(self, new_root: Path) -> None:
+        self._storage_root = Path(new_root).resolve()
+
+    @property
+    def projects_dir(self) -> Path:
+        return self._storage_root / "projects"
+
+    def ensure_ready(self) -> Path:
+        return ensure_storage_layout(self._storage_root)
+
+    def project_dir(self, project_id: str) -> Path:
+        return self.projects_dir / project_id
+
+    def script_path(self, project_id: str) -> Path:
+        return self.project_dir(project_id) / "script.json"
+
+    def assets_dir(self, project_id: str) -> Path:
+        return self.project_dir(project_id) / "assets"
+
+    def resolve_asset_path(self, project_id: str, rel_path: str) -> Optional[Path]:
+        if not rel_path:
+            return None
+        base = self.project_dir(project_id).resolve()
+        candidate = (base / rel_path).resolve()
+        try:
+            candidate.relative_to(base)
+        except ValueError:
+            return None
+        return candidate
+
+    def has_projects(self) -> bool:
+        return len(self.list_projects()) > 0
+
+    def list_projects(self) -> List[ProjectSummary]:
+        summaries: List[ProjectSummary] = []
+        if not self.projects_dir.is_dir():
+            return summaries
+        for entry in self.projects_dir.iterdir():
+            if not entry.is_dir():
+                continue
+            script_file = entry / "script.json"
+            if not script_file.is_file():
+                continue
+            try:
+                with open(script_file, "r", encoding="utf-8") as handle:
+                    data = json.load(handle)
+                chars_raw = data.get("characters", []) or []
+                blocks_raw = data.get("blocks", []) or []
+                char_name_map = {}
+                char_previews: List[Tuple[str, str, str]] = []
+                for c in chars_raw:
+                    if not isinstance(c, dict):
+                        continue
+                    cid = str(c.get("id", ""))
+                    cname = str(c.get("name", "") or c.get("alias", "") or "?")
+                    ckey = str(c.get("color_key", "coral"))
+                    rel = str(c.get("image_rel_path", "") or "")
+                    char_name_map[cid] = cname
+                    abs_path = ""
+                    if rel:
+                        resolved = (entry / rel).resolve()
+                        if resolved.is_file():
+                            abs_path = str(resolved)
+                    char_previews.append((abs_path, ckey, cname))
+
+                snippet_parts: List[str] = []
+                for b in blocks_raw:
+                    if not isinstance(b, dict):
+                        continue
+                    btype = str(b.get("type", "body"))
+                    if btype == "scene":
+                        loc = str(b.get("scene_location", "") or "").strip()
+                        tm = str(b.get("scene_time", "") or "").strip()
+                        if loc or tm:
+                            snippet_parts.append(" · ".join(x for x in (loc, tm) if x))
+                    else:
+                        txt = str(b.get("content", "") or "").strip()
+                        if txt:
+                            txt = _INLINE_REF_RE.sub(
+                                lambda m: f"@{char_name_map.get(m.group(1), '?')}", txt
+                            )
+                            txt = " ".join(txt.split())
+                            snippet_parts.append(txt)
+                    if len(" / ".join(snippet_parts)) >= 90 or len(snippet_parts) >= 2:
+                        break
+                snippet = " / ".join(snippet_parts)
+                if len(snippet) > 110:
+                    snippet = snippet[:108].rstrip() + "…"
+
+                summaries.append(
+                    ProjectSummary(
+                        id=entry.name,
+                        title=str(data.get("title") or entry.name),
+                        updated_at=float(data.get("updated_at", 0.0) or 0.0),
+                        character_count=len(chars_raw),
+                        block_count=len(blocks_raw),
+                        preview_snippet=snippet,
+                        character_previews=char_previews,
+                    )
+                )
+            except (OSError, json.JSONDecodeError, ValueError):
+                continue
+        summaries.sort(key=lambda item: item.updated_at, reverse=True)
+        return summaries
+
+    def allocate_project_folder_name(self, title: str, exclude_name: Optional[str] = None) -> str:
+        """Allocate a unique case-insensitive readable folder name under projects/."""
+        base = sanitize_project_folder_name(title)
+        existing_lower: set[str] = set()
+        if self.projects_dir.is_dir():
+            excl_lower = exclude_name.lower() if exclude_name else None
+            for entry in self.projects_dir.iterdir():
+                if not entry.is_dir():
+                    continue
+                if excl_lower is not None and entry.name.lower() == excl_lower:
+                    continue
+                existing_lower.add(entry.name.lower())
+        if base.lower() not in existing_lower:
+            return base
+        idx = 2
+        while True:
+            candidate = f"{base} ({idx})"
+            if candidate.lower() not in existing_lower:
+                return candidate
+            idx += 1
+
+    def create_project(self, title: str) -> ScriptProject:
+        self.ensure_ready()
+        clean_title = title.strip() or "Untitled"
+        folder_name = self.allocate_project_folder_name(clean_title)
+        now = time.time()
+        project = ScriptProject(
+            id=folder_name,
+            title=clean_title,
+            characters=[],
+            blocks=[],
+            updated_at=now,
+        )
+        self.assets_dir(folder_name).mkdir(parents=True, exist_ok=True)
+        self.save_project(project)
+        return project
+
+    def rename_project(self, project: ScriptProject, new_title: str) -> Tuple[str, str]:
+        """Rename project title and synchronize its readable folder name on disk."""
+        old_id = project.id
+        cleaned_title = new_title.strip() or project.title
+        project.title = cleaned_title
+        new_folder = self.allocate_project_folder_name(cleaned_title, exclude_name=old_id)
+        new_id = old_id
+
+        if new_folder != old_id:
+            old_dir = self.project_dir(old_id)
+            new_dir = self.project_dir(new_folder)
+            if old_dir.is_dir():
+                try:
+                    if old_id.lower() == new_folder.lower():
+                        # Case-only rename on Windows requires a temporary hop
+                        tmp_dir = self.projects_dir / f".__rename_{uuid.uuid4().hex[:8]}"
+                        old_dir.rename(tmp_dir)
+                        tmp_dir.rename(new_dir)
+                    else:
+                        old_dir.rename(new_dir)
+                    new_id = new_folder
+                except OSError:
+                    # Directory locked by another process: keep old folder, still persist new title
+                    new_id = old_id
+            else:
+                new_id = new_folder
+
+        project.id = new_id
+        self.save_project(project)
+        return (old_id, new_id)
+
+    def migrate_legacy_project_dirs(self) -> Dict[str, str]:
+        """Rename legacy proj_<10hex> directories to readable title-based folder names."""
+        migrated: Dict[str, str] = {}
+        if not self.projects_dir.is_dir():
+            return migrated
+        entries = sorted(self.projects_dir.iterdir(), key=lambda p: p.name)
+        for entry in entries:
+            if not entry.is_dir() or not _LEGACY_PROJ_ID_RE.match(entry.name):
+                continue
+            script_file = entry / "script.json"
+            if not script_file.is_file():
+                continue
+            try:
+                with open(script_file, "r", encoding="utf-8") as handle:
+                    data = json.load(handle)
+                if not isinstance(data, dict):
+                    continue
+                title = str(data.get("title") or entry.name)
+                new_folder = self.allocate_project_folder_name(title, exclude_name=entry.name)
+                if new_folder == entry.name:
+                    continue
+                new_dir = self.projects_dir / new_folder
+                entry.rename(new_dir)
+                data["id"] = new_folder
+                atomic_write_json(new_dir / "script.json", data)
+                migrated[entry.name] = new_folder
+            except (OSError, json.JSONDecodeError, ValueError):
+                continue
+        return migrated
+
+    def load_project(self, project_id: str) -> Optional[ScriptProject]:
+        path = self.script_path(project_id)
+        if not path.is_file():
+            return None
+        try:
+            with open(path, "r", encoding="utf-8") as handle:
+                data = json.load(handle)
+            project = ScriptProject.from_dict(data)
+            project.id = project_id
+            return project
+        except (OSError, json.JSONDecodeError, ValueError):
+            return None
+
+    def save_project(self, project: ScriptProject) -> None:
+        project.updated_at = time.time()
+        proj_dir = self.project_dir(project.id)
+        (proj_dir / "assets").mkdir(parents=True, exist_ok=True)
+        atomic_write_json(proj_dir / "script.json", project.to_dict())
+
+    def delete_project(self, project_id: str) -> bool:
+        proj_dir = self.project_dir(project_id)
+        if not proj_dir.is_dir():
+            return False
+        shutil.rmtree(proj_dir, ignore_errors=False)
+        return True
+
+    def import_character_image(
+        self,
+        project: ScriptProject,
+        source_path: str | Path,
+        existing_character: Optional[CharacterAsset] = None,
+    ) -> CharacterAsset:
+        """Validate and Copy-on-Import an image into project/assets/.
+
+        When replacing an existing character's avatar, the old image file is
+        intentionally kept on disk so Ctrl+Z undo never creates broken links;
+        call cleanup_orphan_assets() during close/housekeeping.
+        """
+        src = Path(source_path)
+        if not validate_image_file(src):
+            raise ValueError(f"Unsupported or invalid image: {src.name}")
+
+        assets = self.assets_dir(project.id)
+        assets.mkdir(parents=True, exist_ok=True)
+
+        ext = src.suffix.lower()
+        stem_safe = sanitize_filename_stem(src.stem)
+        dest_name = f"{uuid.uuid4().hex[:8]}_{stem_safe}{ext}"
+        dest_path = assets / dest_name
+        shutil.copy2(src, dest_path)
+
+        rel_path = f"assets/{dest_name}"
+        if existing_character is not None:
+            existing_character.image_rel_path = rel_path
+            existing_character.source_image_rel_path = rel_path
+            return existing_character
+
+        used_colors = {c.color_key for c in project.characters}
+        color_key = CHARACTER_COLOR_KEYS[len(project.characters) % len(CHARACTER_COLOR_KEYS)]
+        for key in CHARACTER_COLOR_KEYS:
+            if key not in used_colors:
+                color_key = key
+                break
+
+        char = CharacterAsset(
+            id=f"char_{uuid.uuid4().hex[:8]}",
+            name=src.stem.strip() or stem_safe,
+            image_rel_path=rel_path,
+            color_key=color_key,
+            alias="",
+            source_image_rel_path=rel_path,
+        )
+        project.characters.append(char)
+        return char
+
+    def save_cropped_character_avatar(
+        self,
+        project: ScriptProject,
+        character: CharacterAsset,
+        cropped_qimage: object,
+        new_source_path: Optional[str | Path] = None,
+    ) -> CharacterAsset:
+        """Persist a 1:1 cropped avatar PNG while preserving the original uncropped source image.
+
+        Old asset files stay on disk until cleanup_orphan_assets() runs so Ctrl+Z Undo works.
+        """
+        assets = self.assets_dir(project.id)
+        assets.mkdir(parents=True, exist_ok=True)
+
+        stem_source = character.name
+        if new_source_path is not None:
+            src = Path(new_source_path)
+            if not validate_image_file(src):
+                raise ValueError(f"Unsupported or invalid image: {src.name}")
+            ext = src.suffix.lower()
+            src_stem = sanitize_filename_stem(src.stem)
+            src_dest_name = f"{uuid.uuid4().hex[:8]}_src_{src_stem}{ext}"
+            shutil.copy2(src, assets / src_dest_name)
+            character.source_image_rel_path = f"assets/{src_dest_name}"
+            stem_source = src.stem
+        elif not character.source_image_rel_path and character.image_rel_path:
+            character.source_image_rel_path = character.image_rel_path
+
+        crop_stem = sanitize_filename_stem(stem_source or character.id)
+        crop_dest_name = f"{uuid.uuid4().hex[:8]}_crop_{crop_stem}.png"
+        crop_dest_path = assets / crop_dest_name
+        saved = bool(cropped_qimage.save(str(crop_dest_path), "PNG"))  # type: ignore[attr-defined]
+        if not saved:
+            raise OSError(f"Failed to save cropped avatar: {crop_dest_path}")
+
+        character.image_rel_path = f"assets/{crop_dest_name}"
+        return character
+
+    def cleanup_orphan_assets(self, project: ScriptProject, extra_referenced: Optional[set[str]] = None) -> int:
+        """Remove unreferenced files in project/assets/ safely (deferred cleanup)."""
+        assets = self.assets_dir(project.id)
+        if not assets.is_dir():
+            return 0
+        referenced: set[str] = set()
+        for c in project.characters:
+            if c.image_rel_path:
+                referenced.add(c.image_rel_path.replace("\\", "/"))
+            if c.source_image_rel_path:
+                referenced.add(c.source_image_rel_path.replace("\\", "/"))
+        if extra_referenced:
+            referenced.update(p.replace("\\", "/") for p in extra_referenced if p)
+
+        removed = 0
+        for file_path in assets.iterdir():
+            if not file_path.is_file():
+                continue
+            rel = f"assets/{file_path.name}"
+            if rel not in referenced:
+                try:
+                    file_path.unlink()
+                    removed += 1
+                except OSError:
+                    pass
+        return removed
+
+    @staticmethod
+    def validate_new_storage_dir(old_root: Path, new_root: Path) -> Optional[str]:
+        """Return an i18n error key if new_root is invalid, else None."""
+        old_resolved = Path(old_root).resolve()
+        new_resolved = Path(new_root).resolve()
+        if old_resolved == new_resolved:
+            return "settings.invalid_dir_same"
+        if is_same_or_subpath(new_resolved, old_resolved):
+            return "settings.invalid_dir_nested"
+        if not is_dir_writable(new_resolved):
+            return "settings.invalid_dir_unwritable"
+        return None
+
+    @staticmethod
+    def migrate_storage(old_root: Path, new_root: Path) -> None:
+        """Copy projects/ from old_root into new_root, preserving old_root as backup."""
+        old_projects = Path(old_root).resolve() / "projects"
+        new_projects = ensure_storage_layout(Path(new_root).resolve())
+        if old_projects.is_dir():
+            shutil.copytree(old_projects, new_projects, dirs_exist_ok=True)

@@ -1,0 +1,42 @@
+# ============================================
+# XiyunScriptDesk (熙云剧本台) .gitignore
+# ============================================
+
+# User private script projects & runtime config (NEVER commit personal scripts/images)
+ScriptData/
+app_config.json
+
+# PyInstaller build artifacts & generated spec
+build/
+dist/
+release/
+*.spec
+
+# Python cache, bytecode & virtual environments
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Internal planning & session memory files
+PROJECT_MEMORY.md
+Xiyun_Script_Desk—SPEC.md
+
+# IDE & OS clutter
+.vscode/
+.idea/
+*.idea/
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Temporary & backup files
+*.tmp
+*.bak
+*.log

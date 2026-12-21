@@ -1,0 +1,99 @@
+<div align="center">
+
+<img src="assets/app_icon.png" alt="XiyunScriptDesk Icon" width="88" height="88" />
+
+# XiyunScriptDesk
+
+Lightweight, offline-first native Windows desktop visual script & storyboard editor
+
+[简体中文](README.md) | **English**
+
+[![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
+[![PySide6](https://img.shields.io/badge/UI-PySide6%20%2F%20Qt%206-41CD52?logo=qt&logoColor=white)](https://doc.qt.io/qtforpython-6/)
+[![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D6?logo=windows&logoColor=white)](https://www.microsoft.com/windows)
+[![License: MIT](https://img.shields.io/badge/License-MIT-F4B942.svg)](LICENSE)
+
+</div>
+
+---
+
+**XiyunScriptDesk** is a native Windows desktop visual script editor built purely with **Python + PySide6** — zero Electron, zero WebView, and 100% offline-first.
+
+Designed for short-drama, animation storyboard, game dialogue, and AI video script creators, it combines the calm clarity of plain-text writing with floating scene cards, visual character references, and portable local project folders.
+
+## Screenshots
+
+| Warm Paper Light | Soft Gray Dark |
+| :---: | :---: |
+| ![Light theme preview](docs/images/preview_light.png) | ![Dark theme preview](docs/images/preview_dark.png) |
+
+## Key Features
+
+- **Floating Scene Group Cards**: `S01 / S02 / S03` render as elevated rounded containers wrapping every subsequent block, with collapse/expand toggles, item counts, and empty-scene guidance while keeping a flat underlying model for seamless cross-scene drag-and-drop.
+- **Five Focused Block Types**:
+  - **Text (`body`)**: Borderless prose flow for paragraphs or AI prompt notes.
+  - **Dialogue (`dialogue`)**: Character color accent bar, rounded avatar, speaker pill, and a calm always-on mood icon (zero hover flicker; turns into a soft rounded capsule once filled).
+  - **Direction (`action`)**: Muted panel for actions, environment, atmosphere, and supplementary descriptions.
+  - **Camera (`camera`)**: Shot/SFX tag presets (Close-Up, Medium, Wide, Push In, Transition, SFX, etc.) plus custom text.
+  - **Scene (`scene`)**: Auto-numbered `S01 / S02 / ...` headers with inline location and time fields.
+- **Inline `[Avatar + Name]` Reference Pills & Top Asset Strip**: Type `@` / `＠` anywhere in a line, click `+` in the character sidebar, or click a thumbnail in the top asset strip to insert a crisp high-DPI reference pill. Stored as `[[ref:<id>]]` and resolved to `@Name` on export.
+- **Social-Media-Style 1:1 Avatar Cropper**: Right-click any character to pan (with 3×3 rule-of-thirds grid while dragging), zoom (`1.0x–5.0x` via slider or mouse wheel), and preview the cropped avatar at `72×72`, `32×32`, and inline pill sizes. The full original image is preserved for future re-cropping.
+- **Live Global UI Scale (`80%`–`160%`)**: Drag the status bar slider, use Settings, or press `Ctrl+=` / `Ctrl+-` / `Ctrl+0`. Fonts, icons, spacing, pills, and responsive breakpoints rescale live and persist in `app_config.json`.
+- **Progressive Disclosure & Clean Reading Flow**: Row drag handles and right-hand action icons stay hidden until hovered or selected (retaining layout space with zero horizontal shift). Clicking blank canvas space or pressing `Esc` exits editing cleanly; adding from the bottom bar or scene quick-add bar inserts directly below the selected row.
+- **True Win32 Frameless Title Bar**: Keeps native Windows Aero Snap, double-click maximize, 8-way edge resizing, taskbar-safe maximize, and Qt 6 `PassThrough` High-DPI sharpness.
+- **Portable Offline Storage with Readable Folders**: Scripts and Copy-on-Import images live beside the executable inside `ScriptData/projects/<Project Title>/` (Windows-safe sanitization, `(2)` collision suffix, automatic migration from legacy `proj_xxx` IDs, and atomic `.tmp -> os.replace` writes).
+- **Filtering, Undo/Redo, Live Bilingual UI & Export**: Dialogue-only preview, character focus highlighting (including inline pills), live counts, 80-step global `Ctrl+Z/Y` with 800ms typing coalescing and deferred asset cleanup, instant `zh`/`en` switching, and Markdown (`.md`) / Plain Text (`.txt`) export.
+
+## Keyboard Shortcuts
+
+| Shortcut | Action |
+| :--- | :--- |
+| `@` / `＠` | Open inline character reference popup |
+| `/` / `、` (line start) | Open block-type command switcher |
+| `Enter` | Insert newline in text editors; confirm popup; blur single-line metadata fields |
+| `Ctrl+Enter` | Insert a new block directly below |
+| `Esc` | Dismiss popup, or exit edit mode and clear active selection |
+| `Tab` / `Shift+Tab` | Cycle block type when the current block is empty |
+| `Backspace` | Delete an empty block and move focus to the neighbor |
+| `Ctrl+Shift+↑` / `↓` | Move the active block up or down (across scenes) |
+| `Ctrl+Z` / `Ctrl+Y` / `Ctrl+Shift+Z` | Global Undo / Redo (up to 80 steps) |
+| `Ctrl+S` | Save immediately to disk |
+| `Ctrl+=` / `Ctrl+-` / `Ctrl+0` | Zoom UI in / out / reset to `100%` |
+
+## Getting Started
+
+### Direct Download (Windows 64-bit, Recommended)
+
+Grab the latest build from [GitHub Releases](https://github.com/xiyunyun/Xiyun-Script-Desk/releases/latest):
+
+- **`XiyunScriptDesk-v1.0.0-win64-setup.exe`** (Installer): Per-user install without admin rights, adds Start Menu & Desktop shortcuts, clean uninstall that **preserves your `ScriptData/` scripts**.
+- **`XiyunScriptDesk-v1.0.0-win64-portable.zip`** (Portable): Extract and run, zero registry writes, keeps all projects and config inside the folder.
+
+### Requirements (From Source)
+- Windows 10 / 11 (64-bit)
+- Python 3.10+
+
+### Run from Source
+
+```powershell
+git clone https://github.com/xiyunyun/Xiyun-Script-Desk.git
+cd Xiyun-Script-Desk
+pip install -r requirements.txt
+python main.py
+```
+
+### Build Portable Windows EXE
+
+```powershell
+.\build_exe.bat
+```
+
+PyInstaller builds a lean `--onedir --windowed` bundle at `dist\XiyunScriptDesk\XiyunScriptDesk.exe` with unused Qt modules excluded, embeds the multi-resolution Windows icon, and notifies Explorer to refresh the icon cache.
+
+## Contributing
+
+Contributions are welcome! Please read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a PR, and see [CHANGELOG.md](CHANGELOG.md) for release notes.
+
+## License
+
+Licensed under the [MIT License](LICENSE).

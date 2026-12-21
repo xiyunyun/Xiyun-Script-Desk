@@ -1,0 +1,987 @@
+"""Frameless Windows main window with native Aero Snap, compact workbench UI, and styled dialogs."""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+from typing import List, Optional, Tuple
+
+from PySide6.QtCore import QEvent, QRect, Qt, QTimer
+from PySide6.QtGui import (
+    QCloseEvent,
+    QGuiApplication,
+    QKeySequence,
+    QResizeEvent,
+    QShortcut,
+    QShowEvent,
+)
+from PySide6.QtWidgets import (
+    QApplication,
+    QFileDialog,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QMainWindow,
+    QPushButton,
+    QSlider,
+    QSplitter,
+    QVBoxLayout,
+    QWidget,
+)
+
+from core.config import ConfigManager
+from core.exporter import compute_script_stats
+from core.history import HistoryEntry, HistoryStack
+from core.i18n import i18n, tr
+from core.models import CharacterAsset, ScriptProject
+from core.paths import get_fallback_storage_dir, is_dir_writable
+from core.storage import StorageManager
+from ui.character_sidebar import CharacterSidebar
+from ui.editor_canvas import EditorCanvas
+from ui.export_dialog import ExportDialog
+from ui.settings_dialog import SettingsDialog
+from ui.theme import MAX_UI_SCALE, MIN_UI_SCALE, theme_manager
+from ui.top_bar import TopBar
+from ui.widgets.avatar_label import clear_avatar_cache
+from ui.widgets.custom_dialogs import (
+    StyledChoiceDialog,
+    StyledInputDialog,
+    StyledMessageDialog,
+)
+from ui.widgets.inline_pill import clear_pill_cache
+from ui.win_frameless import (
+    IS_WINDOWS,
+    enable_win_frameless,
+    handle_win_native_event,
+    physical_to_widget_local,
+)
+
+
+class MainWindow(QMainWindow):
+    """True Windows frameless QMainWindow retaining Aero Snap and 8-direction resize."""
+
+    AUTO_COLLAPSE_WIDTH = 820
+    COMPACT_TOPBAR_WIDTH = 1020
+    ULTRA_COMPACT_TOPBAR_WIDTH = 740
+    TYPING_COALESCE_MS = 800
+
+    def __init__(self, config_manager: ConfigManager) -> None:
+        super().__init__()
+        self.config_manager = config_manager
+        self.cfg = config_manager.config
+
+        if IS_WINDOWS:
+            self.setWindowFlags(
+                Qt.WindowType.Window
+                | Qt.WindowType.FramelessWindowHint
+                | Qt.WindowType.WindowMinMaxButtonsHint
+                | Qt.WindowType.WindowSystemMenuHint
+            )
+        self._win_style_applied = False
+
+        storage_root = self._ensure_writable_storage_root(
+            config_manager.resolved_storage_dir()
+        )
+        self.storage = StorageManager(storage_root)
+        self.storage.ensure_ready()
+
+        migrated_map = self.storage.migrate_legacy_project_dirs()
+        if self.cfg.last_project_id and self.cfg.last_project_id in migrated_map:
+            self.cfg.last_project_id = migrated_map[self.cfg.last_project_id]
+            self.config_manager.save()
+
+        app_icon = QApplication.windowIcon()
+        if not app_icon.isNull():
+            self.setWindowIcon(app_icon)
+
+        self.project: ScriptProject = self._load_or_create_initial_project()
+        self._focused_char_id: Optional[str] = None
+        self._dialogue_only: bool = False
+        self._user_collapsed_sidebar: bool = self.cfg.sidebar_collapsed
+        self._auto_collapsed_by_width: bool = False
+        self._dirty: bool = False
+
+        self.history = HistoryStack(max_steps=80)
+        self._committed_entry = HistoryEntry(project_snapshot=self.project.clone())
+        self._typing_active_key: Optional[Tuple[str, str]] = None
+        self._typing_timer = QTimer(self)
+        self._typing_timer.setSingleShot(True)
+        self._typing_timer.setInterval(self.TYPING_COALESCE_MS)
+        self._typing_timer.timeout.connect(self._commit_pending_typing)
+
+        self._save_timer = QTimer(self)
+        self._save_timer.setSingleShot(True)
+        self._save_timer.setInterval(800)
+        self._save_timer.timeout.connect(self.flush_save)
+
+        self._resize_timer = QTimer(self)
+        self._resize_timer.setSingleShot(True)
+        self._resize_timer.setInterval(40)
+        self._resize_timer.timeout.connect(self._apply_responsive_layout)
+
+        self._syncing_scale = False
+        self._pending_scale = theme_manager.scale
+        self._scale_timer = QTimer(self)
+        self._scale_timer.setSingleShot(True)
+        self._scale_timer.setInterval(40)
+        self._scale_timer.timeout.connect(lambda: theme_manager.set_scale(self._pending_scale))
+
+        self.setMinimumSize(640, 480)
+        self._build_ui()
+        self._setup_shortcuts()
+        self._restore_window_geometry()
+        self._reload_project_ui(reset_history=True)
+
+        i18n.language_changed.connect(self._on_language_changed)
+        theme_manager.theme_changed.connect(self._on_theme_changed)
+        theme_manager.scale_changed.connect(self._on_scale_changed)
+
+    def _ensure_writable_storage_root(self, candidate: Path) -> Path:
+        if is_dir_writable(candidate):
+            return candidate
+        fallback = get_fallback_storage_dir()
+        choice = StyledChoiceDialog.choose(
+            self,
+            tr("startup.unwritable_title"),
+            tr("startup.unwritable_body", path=str(candidate), fallback=str(fallback)),
+            [
+                ("choose", tr("startup.unwritable_choose"), "primary"),
+                ("fallback", tr("startup.unwritable_fallback"), "normal"),
+            ],
+        )
+        if choice == "choose":
+            picked = QFileDialog.getExistingDirectory(
+                self, tr("settings.pick_storage_title"), str(Path.home())
+            )
+            if picked and is_dir_writable(Path(picked)):
+                resolved = Path(picked).resolve()
+                self.cfg.storage_dir = str(resolved)
+                self.config_manager.save()
+                return resolved
+        fallback.mkdir(parents=True, exist_ok=True)
+        self.cfg.storage_dir = str(fallback.resolve())
+        self.config_manager.save()
+        return fallback.resolve()
+
+    def _load_or_create_initial_project(self) -> ScriptProject:
+        if self.cfg.last_project_id:
+            loaded = self.storage.load_project(self.cfg.last_project_id)
+            if loaded is not None:
+                return loaded
+        summaries = self.storage.list_projects()
+        if summaries:
+            loaded = self.storage.load_project(summaries[0].id)
+            if loaded is not None:
+                self.cfg.last_project_id = loaded.id
+                self.config_manager.save()
+                return loaded
+        proj = self.storage.create_project(tr("app.default_project_title"))
+        self.cfg.last_project_id = proj.id
+        self.config_manager.save()
+        return proj
+
+    def _build_ui(self) -> None:
+        self._root_frame = QFrame(self)
+        self._root_frame.setObjectName("MainWindowRoot")
+        self._root_frame.setProperty("maximized", "false")
+        root = QVBoxLayout(self._root_frame)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
+
+        self.top_bar = TopBar(self._root_frame)
+        self.top_bar.set_auto_alternate_checked(self.cfg.auto_alternate_speaker)
+        self.top_bar.toggle_sidebar_clicked.connect(self._on_toggle_sidebar_clicked)
+        self.top_bar.project_selected.connect(self._on_project_selected)
+        self.top_bar.new_project_clicked.connect(self._on_new_project)
+        self.top_bar.rename_project_clicked.connect(self._on_rename_project)
+        self.top_bar.delete_project_clicked.connect(self._on_delete_project)
+        self.top_bar.dialogue_only_toggled.connect(self._on_dialogue_only_toggled)
+        self.top_bar.auto_alternate_toggled.connect(self._on_auto_alternate_toggled)
+        self.top_bar.theme_toggle_clicked.connect(theme_manager.toggle_theme)
+        self.top_bar.language_toggle_clicked.connect(i18n.toggle_language)
+        self.top_bar.settings_clicked.connect(self._on_open_settings)
+        self.top_bar.export_clicked.connect(self._on_export_clicked)
+        self.top_bar.minimize_clicked.connect(self.showMinimized)
+        self.top_bar.maximize_clicked.connect(self._toggle_maximize_restore)
+        self.top_bar.close_clicked.connect(self.close)
+        root.addWidget(self.top_bar)
+
+        self.splitter = QSplitter(Qt.Orientation.Horizontal, self._root_frame)
+        self.splitter.setChildrenCollapsible(False)
+        self.splitter.setHandleWidth(1)
+
+        self.sidebar = CharacterSidebar(
+            parent=self.splitter,
+            resolve_image_path=self._resolve_character_image,
+            resolve_source_image_path=self._resolve_character_source_image,
+            count_dialogue_refs=self._count_dialogue_refs,
+        )
+        self.sidebar.images_imported.connect(self._on_images_imported)
+        self.sidebar.character_ref_insert_requested.connect(self._on_char_ref_insert_requested)
+        self.sidebar.character_insert_requested.connect(self._on_char_insert_requested)
+        self.sidebar.character_focus_toggled.connect(self._on_char_focus_toggled)
+        self.sidebar.character_renamed.connect(self._on_char_renamed)
+        self.sidebar.character_alias_changed.connect(self._on_char_alias_changed)
+        self.sidebar.character_color_changed.connect(self._on_char_color_changed)
+        self.sidebar.character_avatar_cropped.connect(self._on_char_avatar_cropped)
+        self.sidebar.character_deleted.connect(self._on_char_deleted)
+
+        self.editor_canvas = EditorCanvas(
+            resolve_image_path=self._resolve_character_image,
+            parent=self.splitter,
+        )
+        self.editor_canvas.set_auto_alternate_speaker(self.cfg.auto_alternate_speaker)
+        self.editor_canvas.project_modified.connect(self.mark_dirty)
+        self.editor_canvas.before_structural_change.connect(self._record_structural_before)
+        self.editor_canvas.typing_activity.connect(self._on_typing_activity)
+        self.editor_canvas.undo_requested.connect(self.perform_undo)
+        self.editor_canvas.redo_requested.connect(self.perform_redo)
+        self.editor_canvas.clear_filters_requested.connect(self._on_clear_filters)
+        self.editor_canvas.import_images_requested.connect(self.sidebar._on_pick_images)
+
+        self.splitter.addWidget(self.sidebar)
+        self.splitter.addWidget(self.editor_canvas)
+        self.splitter.setStretchFactor(0, 0)
+        self.splitter.setStretchFactor(1, 1)
+        self.splitter.splitterMoved.connect(
+            lambda _pos, _idx: self.editor_canvas.schedule_reflow()
+        )
+
+        root.addWidget(self.splitter, 1)
+
+        self.status_bar_frame = QFrame(self._root_frame)
+        self.status_bar_frame.setObjectName("StatusBar")
+        sb_layout = QHBoxLayout(self.status_bar_frame)
+        sb_layout.setContentsMargins(14, 3, 14, 3)
+        sb_layout.setSpacing(10)
+        self.status_stats_label = QLabel(self.status_bar_frame)
+        self.status_stats_label.setObjectName("StatusStatsLabel")
+        self.status_hint_label = QLabel(self.status_bar_frame)
+        self.status_hint_label.setObjectName("StatusHintLabel")
+
+        self._status_divider = QFrame(self.status_bar_frame)
+        self._status_divider.setObjectName("TopBarDivider")
+        self._status_divider.setFixedWidth(1)
+        self._status_divider.setFixedHeight(13)
+
+        self.scale_slider = QSlider(Qt.Orientation.Horizontal, self.status_bar_frame)
+        self.scale_slider.setObjectName("ScaleSlider")
+        self.scale_slider.setRange(int(round(MIN_UI_SCALE * 100)), int(round(MAX_UI_SCALE * 100)))
+        self.scale_slider.setSingleStep(5)
+        self.scale_slider.setPageStep(10)
+        self.scale_slider.setFixedWidth(104)
+        self.scale_slider.setValue(int(round(theme_manager.scale * 100)))
+        self.scale_slider.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.scale_slider.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.scale_slider.valueChanged.connect(self._on_status_scale_slider_changed)
+
+        self.scale_value_btn = QPushButton(
+            f"{int(round(theme_manager.scale * 100))}%", self.status_bar_frame
+        )
+        self.scale_value_btn.setObjectName("ScaleValueBtn")
+        self.scale_value_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.scale_value_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.scale_value_btn.clicked.connect(lambda: theme_manager.set_scale(1.0))
+
+        sb_layout.addWidget(self.status_stats_label)
+        sb_layout.addStretch(1)
+        sb_layout.addWidget(self.status_hint_label)
+        sb_layout.addWidget(self._status_divider)
+        sb_layout.addWidget(self.scale_slider)
+        sb_layout.addWidget(self.scale_value_btn)
+        root.addWidget(self.status_bar_frame)
+
+        self.setCentralWidget(self._root_frame)
+
+    def _setup_shortcuts(self) -> None:
+        self._save_shortcut = QShortcut(QKeySequence.StandardKey.Save, self)
+        self._save_shortcut.setContext(Qt.ShortcutContext.WindowShortcut)
+        self._save_shortcut.activated.connect(self.flush_save)
+
+        self._undo_shortcut = QShortcut(QKeySequence("Ctrl+Z"), self)
+        self._undo_shortcut.setContext(Qt.ShortcutContext.WindowShortcut)
+        self._undo_shortcut.activated.connect(self.perform_undo)
+
+        self._redo_shortcut_y = QShortcut(QKeySequence("Ctrl+Y"), self)
+        self._redo_shortcut_y.setContext(Qt.ShortcutContext.WindowShortcut)
+        self._redo_shortcut_y.activated.connect(self.perform_redo)
+
+        self._redo_shortcut_z = QShortcut(QKeySequence("Ctrl+Shift+Z"), self)
+        self._redo_shortcut_z.setContext(Qt.ShortcutContext.WindowShortcut)
+        self._redo_shortcut_z.activated.connect(self.perform_redo)
+
+        self._zoom_in_eq = QShortcut(QKeySequence("Ctrl+="), self)
+        self._zoom_in_eq.setContext(Qt.ShortcutContext.WindowShortcut)
+        self._zoom_in_eq.activated.connect(lambda: self._step_ui_scale(0.05))
+
+        self._zoom_in_plus = QShortcut(QKeySequence("Ctrl++"), self)
+        self._zoom_in_plus.setContext(Qt.ShortcutContext.WindowShortcut)
+        self._zoom_in_plus.activated.connect(lambda: self._step_ui_scale(0.05))
+
+        self._zoom_out = QShortcut(QKeySequence("Ctrl+-"), self)
+        self._zoom_out.setContext(Qt.ShortcutContext.WindowShortcut)
+        self._zoom_out.activated.connect(lambda: self._step_ui_scale(-0.05))
+
+        self._zoom_reset = QShortcut(QKeySequence("Ctrl+0"), self)
+        self._zoom_reset.setContext(Qt.ShortcutContext.WindowShortcut)
+        self._zoom_reset.activated.connect(lambda: theme_manager.set_scale(1.0))
+
+    def _toggle_maximize_restore(self) -> None:
+        if self.isMaximized():
+            self.showNormal()
+        else:
+            self.showMaximized()
+
+    def _sync_maximized_state(self) -> None:
+        is_max = self.isMaximized()
+        self.top_bar.set_maximized(is_max)
+        val = "true" if is_max else "false"
+        if self._root_frame.property("maximized") != val:
+            self._root_frame.setProperty("maximized", val)
+            self._root_frame.style().unpolish(self._root_frame)
+            self._root_frame.style().polish(self._root_frame)
+
+    def showEvent(self, event: QShowEvent) -> None:  # type: ignore[override]
+        super().showEvent(event)
+        if (
+            IS_WINDOWS
+            and not self._win_style_applied
+            and os.environ.get("QT_QPA_PLATFORM") != "offscreen"
+        ):
+            self._win_style_applied = enable_win_frameless(self)
+        self._sync_maximized_state()
+
+    def changeEvent(self, event: QEvent) -> None:  # type: ignore[override]
+        if event.type() == QEvent.Type.WindowStateChange:
+            self._sync_maximized_state()
+        super().changeEvent(event)
+
+    def _is_caption_point(self, phys_x: int, phys_y: int) -> bool:
+        win_local = physical_to_widget_local(self, phys_x, phys_y)
+        top_local = self.top_bar.mapFrom(self, win_local)
+        return self.top_bar.is_draggable_at(top_local)
+
+    def nativeEvent(self, eventType, message):  # type: ignore[override]
+        if IS_WINDOWS and self._win_style_applied:
+            handled, result = handle_win_native_event(
+                self, eventType, message, self._is_caption_point
+            )
+            if handled:
+                return (True, result)
+        return super().nativeEvent(eventType, message)
+
+    # ---- Global Undo/Redo with 800ms typing coalescing ----
+
+    def _current_history_entry(self) -> HistoryEntry:
+        block_id, field_name, cursor_pos = self.editor_canvas.get_active_focus_state()
+        return HistoryEntry(
+            project_snapshot=self.project.clone(),
+            active_block_id=block_id,
+            field_name=field_name,
+            cursor_pos=cursor_pos,
+        )
+
+    def _reset_history_baseline(self) -> None:
+        self._typing_timer.stop()
+        self._typing_active_key = None
+        self.history.clear()
+        self._committed_entry = self._current_history_entry()
+
+    def _commit_pending_typing(self) -> None:
+        self._typing_timer.stop()
+        if self._typing_active_key is None:
+            return
+        self._typing_active_key = None
+        self.history.push(self._committed_entry)
+        self._committed_entry = self._current_history_entry()
+
+    def _on_typing_activity(self, block_id: str, field_name: str) -> None:
+        key = (block_id, field_name)
+        if self._typing_active_key is not None and self._typing_active_key != key:
+            self._commit_pending_typing()
+        if self._typing_active_key is None:
+            self._typing_active_key = key
+        self._typing_timer.start()
+
+    def _record_structural_before(self) -> None:
+        self._commit_pending_typing()
+        self.history.push(self._current_history_entry())
+
+    def _sync_committed_after_structural(self) -> None:
+        self._committed_entry = self._current_history_entry()
+
+    def perform_undo(self) -> bool:
+        self._commit_pending_typing()
+        if not self.history.can_undo:
+            return False
+        current = self._current_history_entry()
+        target = self.history.undo(current)
+        if target is None:
+            return False
+        self._apply_history_entry(target)
+        return True
+
+    def perform_redo(self) -> bool:
+        self._commit_pending_typing()
+        if not self.history.can_redo:
+            return False
+        current = self._current_history_entry()
+        target = self.history.redo(current)
+        if target is None:
+            return False
+        self._apply_history_entry(target)
+        return True
+
+    def _apply_history_entry(self, entry: HistoryEntry) -> None:
+        self.project = entry.project_snapshot.clone()
+        if (
+            self._focused_char_id
+            and self.project.get_character(self._focused_char_id) is None
+        ):
+            self._focused_char_id = None
+            self.editor_canvas.set_focused_character(None)
+
+        clear_avatar_cache()
+        clear_pill_cache()
+        self.sidebar.set_characters(self.project.characters, self._focused_char_id)
+        self.editor_canvas.load_project(self.project)
+        self._committed_entry = entry.clone()
+        self._typing_active_key = None
+
+        if entry.active_block_id:
+            QTimer.singleShot(
+                0,
+                lambda bid=entry.active_block_id, fn=entry.field_name, cp=entry.cursor_pos: (
+                    self.editor_canvas.restore_focus_state(bid, fn, cp)
+                ),
+            )
+        self.mark_dirty()
+
+    # ---- Window geometry & responsiveness ----
+
+    def _restore_window_geometry(self) -> None:
+        primary = QGuiApplication.primaryScreen()
+        avail = primary.availableGeometry() if primary else QRect(0, 0, 1440, 900)
+
+        default_w = int(min(1280, avail.width() * 0.85, max(760, avail.width() * 0.72)))
+        default_h = int(min(840, avail.height() * 0.85, max(540, avail.height() * 0.80)))
+
+        w = self.cfg.window_width or default_w
+        h = self.cfg.window_height or default_h
+        w = max(self.minimumWidth(), min(w, avail.width()))
+        h = max(self.minimumHeight(), min(h, avail.height()))
+
+        if self.cfg.window_x is not None and self.cfg.window_y is not None:
+            rect = QRect(self.cfg.window_x, self.cfg.window_y, w, h)
+            visible_on_any = any(
+                screen.availableGeometry().intersects(rect)
+                for screen in QGuiApplication.screens()
+            )
+            if visible_on_any:
+                self.setGeometry(rect)
+            else:
+                self._center_on_rect(avail, w, h)
+        else:
+            self._center_on_rect(avail, w, h)
+
+        sizes = self.cfg.splitter_sizes
+        left_w = max(210, min(340, sizes[0]))
+        right_w = max(400, sizes[1])
+        self.splitter.setSizes([left_w, right_w])
+
+        if self.cfg.sidebar_collapsed:
+            self.sidebar.setVisible(False)
+            self.top_bar.set_sidebar_checked(False)
+
+        if self.cfg.window_maximized:
+            self.showMaximized()
+
+        self._apply_responsive_layout()
+
+    def _center_on_rect(self, avail: QRect, w: int, h: int) -> None:
+        x = avail.x() + max(0, (avail.width() - w) // 2)
+        y = avail.y() + max(0, (avail.height() - h) // 2)
+        self.setGeometry(x, y, w, h)
+
+    def _persist_window_geometry(self) -> None:
+        self.cfg.window_maximized = self.isMaximized()
+        if not self.isMaximized():
+            geo = self.geometry()
+            self.cfg.window_x = geo.x()
+            self.cfg.window_y = geo.y()
+            self.cfg.window_width = geo.width()
+            self.cfg.window_height = geo.height()
+        if self.sidebar.isVisible():
+            self.cfg.splitter_sizes = self.splitter.sizes()
+        self.cfg.sidebar_collapsed = self._user_collapsed_sidebar
+        self.config_manager.save()
+
+    def _apply_responsive_layout(self) -> None:
+        width = self.width()
+        s = theme_manager.scaled
+        self.top_bar.set_compact_mode(
+            compact=(width < s(self.COMPACT_TOPBAR_WIDTH, 820)),
+            ultra_compact=(width < s(self.ULTRA_COMPACT_TOPBAR_WIDTH, 620)),
+        )
+        self.status_hint_label.setVisible(width >= s(1060, 880))
+        sidebar_changed = False
+
+        if width < self.AUTO_COLLAPSE_WIDTH:
+            if self.sidebar.isVisible():
+                self.sidebar.setVisible(False)
+                self._auto_collapsed_by_width = True
+                self.top_bar.set_sidebar_checked(False)
+                sidebar_changed = True
+        else:
+            if self._auto_collapsed_by_width and not self._user_collapsed_sidebar:
+                self.sidebar.setVisible(True)
+                self._auto_collapsed_by_width = False
+                self.top_bar.set_sidebar_checked(True)
+                sidebar_changed = True
+
+        if sidebar_changed:
+            self.editor_canvas.schedule_reflow()
+
+    def resizeEvent(self, event: QResizeEvent) -> None:  # type: ignore[override]
+        super().resizeEvent(event)
+        self._resize_timer.start()
+
+    def _resolve_character_image(self, char: CharacterAsset) -> Optional[Path]:
+        if not char.image_rel_path:
+            return None
+        return self.storage.resolve_asset_path(self.project.id, char.image_rel_path)
+
+    def _resolve_character_source_image(self, char: CharacterAsset) -> Optional[Path]:
+        rel = char.source_image_rel_path or char.image_rel_path
+        if not rel:
+            return None
+        resolved = self.storage.resolve_asset_path(self.project.id, rel)
+        if resolved is not None and resolved.is_file():
+            return resolved
+        return self._resolve_character_image(char)
+
+    def _count_dialogue_refs(self, char_id: str) -> int:
+        return sum(
+            1 for b in self.project.blocks if b.type == "dialogue" and b.character_id == char_id
+        )
+
+    def _refresh_window_title(self) -> None:
+        self.setWindowTitle(tr("app.window_title", title=self.project.title))
+
+    def _refresh_project_list(self) -> None:
+        self.top_bar.set_projects(self.storage.list_projects(), self.project.id)
+
+    def _update_status_bar(self) -> None:
+        stats = compute_script_stats(self.project, self._focused_char_id)
+        focus_char = (
+            self.project.get_character(self._focused_char_id)
+            if self._focused_char_id
+            else None
+        )
+        summary = tr(
+            "stats.summary",
+            lines=stats.dialogue_blocks,
+            scenes=stats.scene_blocks,
+            chars=stats.total_chars,
+        )
+        if focus_char is not None:
+            focus_part = tr(
+                "stats.focus_summary",
+                name=focus_char.name,
+                lines=stats.focused_lines,
+                chars=stats.focused_chars,
+            )
+            self.status_stats_label.setText(f"{summary}  |  {focus_part}")
+        else:
+            self.status_stats_label.setText(summary)
+        self.status_hint_label.setText(tr("stats.shortcuts_hint"))
+        self.scale_slider.setToolTip(tr("scale.tooltip"))
+        self.scale_value_btn.setToolTip(tr("scale.reset_tip"))
+        self.scale_value_btn.setText(f"{int(round(theme_manager.scale * 100))}%")
+
+    def _reload_project_ui(self, reset_history: bool = False) -> None:
+        self._refresh_window_title()
+        self._refresh_project_list()
+        self.sidebar.set_characters(self.project.characters, self._focused_char_id)
+        self.editor_canvas.set_focused_character(self._focused_char_id)
+        self.editor_canvas.set_dialogue_only(self._dialogue_only)
+        self.editor_canvas.load_project(self.project)
+        self._update_status_bar()
+        if reset_history:
+            self._reset_history_baseline()
+
+    def _refresh_sidebar_and_bindings(self) -> None:
+        self.sidebar.set_characters(self.project.characters, self._focused_char_id)
+        self.editor_canvas.refresh_character_bindings()
+        self._update_status_bar()
+        self._sync_committed_after_structural()
+
+    def mark_dirty(self) -> None:
+        self._dirty = True
+        self.top_bar.set_save_status("topbar.saving")
+        self._update_status_bar()
+        self._save_timer.start()
+
+    def flush_save(self) -> None:
+        self._save_timer.stop()
+        try:
+            self.storage.save_project(self.project)
+            self._dirty = False
+            self.top_bar.set_save_status("topbar.saved")
+            self._refresh_project_list()
+        except OSError:
+            self.top_bar.set_save_status("topbar.save_failed")
+
+    def _on_language_changed(self, lang: str) -> None:
+        self.cfg.language = lang
+        self.config_manager.save()
+        self._refresh_window_title()
+        self._update_status_bar()
+
+    def _on_theme_changed(self, theme_name: str) -> None:
+        self.cfg.theme = theme_name
+        self.config_manager.save()
+
+    def _step_ui_scale(self, delta: float) -> None:
+        theme_manager.set_scale(theme_manager.scale + delta)
+
+    def _on_status_scale_slider_changed(self, value: int) -> None:
+        self.scale_value_btn.setText(f"{value}%")
+        if self._syncing_scale:
+            return
+        self._pending_scale = value / 100.0
+        self._scale_timer.start()
+
+    def _on_scale_changed(self, scale: float) -> None:
+        self.cfg.ui_scale = round(scale, 2)
+        self.config_manager.save()
+        pct = int(round(scale * 100))
+        self.scale_value_btn.setText(f"{pct}%")
+        self._syncing_scale = True
+        try:
+            self.scale_slider.setValue(pct)
+        finally:
+            self._syncing_scale = False
+        self._apply_responsive_layout()
+        self.editor_canvas.schedule_reflow()
+
+    def _on_toggle_sidebar_clicked(self) -> None:
+        new_visible = not self.sidebar.isVisible()
+        self.sidebar.setVisible(new_visible)
+        self.top_bar.set_sidebar_checked(new_visible)
+        self._user_collapsed_sidebar = not new_visible
+        self._auto_collapsed_by_width = False
+        self.editor_canvas.schedule_reflow()
+
+    def _on_project_selected(self, project_id: str) -> None:
+        if project_id == self.project.id:
+            return
+        self._commit_pending_typing()
+        self.flush_save()
+        self.storage.cleanup_orphan_assets(self.project)
+        loaded = self.storage.load_project(project_id)
+        if loaded is None:
+            return
+        self.project = loaded
+        self._focused_char_id = None
+        self.cfg.last_project_id = project_id
+        self.config_manager.save()
+        self._reload_project_ui(reset_history=True)
+
+    def _on_new_project(self) -> None:
+        title, ok = StyledInputDialog.get_text(
+            self,
+            tr("project.new_title"),
+            tr("project.new_label"),
+            text=tr("app.default_project_title"),
+        )
+        if not ok:
+            return
+        self._commit_pending_typing()
+        self.flush_save()
+        self.storage.cleanup_orphan_assets(self.project)
+        self.project = self.storage.create_project(
+            title.strip() or tr("app.default_project_title")
+        )
+        self._focused_char_id = None
+        self.cfg.last_project_id = self.project.id
+        self.config_manager.save()
+        self._reload_project_ui(reset_history=True)
+
+    def _sync_project_id_in_history(self, new_id: str) -> None:
+        self._committed_entry.project_snapshot.id = new_id
+        for entry in self.history._undo_stack:
+            if entry.project_snapshot.id != new_id:
+                entry.project_snapshot.id = new_id
+        for entry in self.history._redo_stack:
+            if entry.project_snapshot.id != new_id:
+                entry.project_snapshot.id = new_id
+
+    def _on_rename_project(self, project_id: str = "") -> None:
+        target_id = project_id or self.project.id
+        target_proj = self.project if target_id == self.project.id else self.storage.load_project(target_id)
+        if target_proj is None:
+            return
+        new_title, ok = StyledInputDialog.get_text(
+            self,
+            tr("project.rename_title"),
+            tr("project.rename_label"),
+            text=target_proj.title,
+        )
+        if not ok or not new_title.strip():
+            return
+        self._commit_pending_typing()
+        if target_id == self.project.id:
+            self.flush_save()
+            old_id, new_id = self.storage.rename_project(self.project, new_title.strip())
+            if new_id != old_id:
+                self.cfg.last_project_id = new_id
+                self.config_manager.save()
+                self._sync_project_id_in_history(new_id)
+                clear_avatar_cache()
+                clear_pill_cache()
+                self.sidebar.set_characters(self.project.characters, self._focused_char_id)
+                self.editor_canvas.refresh_character_bindings()
+            self._dirty = False
+            self.top_bar.set_save_status("topbar.saved")
+            self._refresh_window_title()
+            self._refresh_project_list()
+        else:
+            self.storage.rename_project(target_proj, new_title.strip())
+            self._refresh_project_list()
+
+    def _on_delete_project(self, project_id: str = "") -> None:
+        target_id = project_id or self.project.id
+        target_proj = self.project if target_id == self.project.id else self.storage.load_project(target_id)
+        if target_proj is None:
+            return
+        if not StyledMessageDialog.confirm(
+            self,
+            tr("project.delete_confirm_title"),
+            tr("project.delete_confirm_body", title=target_proj.title),
+            confirm_text=tr("project.delete"),
+            danger=True,
+        ):
+            return
+
+        if target_id != self.project.id:
+            self.storage.delete_project(target_id)
+            self._refresh_project_list()
+            return
+
+        self._typing_timer.stop()
+        self._save_timer.stop()
+        self._typing_active_key = None
+        self.editor_canvas.hide_popups()
+        clear_avatar_cache()
+        clear_pill_cache()
+
+        self.storage.delete_project(target_id)
+
+        next_proj = None
+        summaries = self.storage.list_projects()
+        if summaries:
+            next_proj = self.storage.load_project(summaries[0].id)
+        if next_proj is None:
+            next_proj = self.storage.create_project(tr("app.default_project_title"))
+
+        self.project = next_proj
+        self._focused_char_id = None
+        self.cfg.last_project_id = self.project.id
+        self.config_manager.save()
+        self._reload_project_ui(reset_history=True)
+
+    def _on_dialogue_only_toggled(self, checked: bool) -> None:
+        self._dialogue_only = bool(checked)
+        self.editor_canvas.set_dialogue_only(self._dialogue_only)
+
+    def _on_clear_filters(self) -> None:
+        self._dialogue_only = False
+        self._focused_char_id = None
+        self.top_bar.set_dialogue_only_checked(False)
+        self.sidebar.set_characters(self.project.characters, None)
+        self.editor_canvas.set_focused_character(None)
+        self.editor_canvas.set_dialogue_only(False)
+        self._update_status_bar()
+
+    def _on_auto_alternate_toggled(self, checked: bool) -> None:
+        self.cfg.auto_alternate_speaker = checked
+        self.editor_canvas.set_auto_alternate_speaker(checked)
+        self.config_manager.save()
+
+    def _on_open_settings(self) -> None:
+        dialog = SettingsDialog(self.storage, self)
+        dialog.storage_dir_changed.connect(self._on_storage_dir_changed)
+        dialog.exec()
+
+    def _on_storage_dir_changed(self, new_dir_str: str, migrated: bool) -> None:
+        self._commit_pending_typing()
+        self.flush_save()
+        new_root = Path(new_dir_str).resolve()
+        self.storage.storage_root = new_root
+        self.storage.ensure_ready()
+        migrated_map = self.storage.migrate_legacy_project_dirs()
+        self.cfg.storage_dir = str(new_root)
+        clear_avatar_cache()
+        clear_pill_cache()
+
+        target_proj = None
+        if migrated:
+            lookup_id = migrated_map.get(self.project.id, self.project.id)
+            target_proj = self.storage.load_project(lookup_id)
+        if target_proj is None:
+            summaries = self.storage.list_projects()
+            if summaries:
+                target_proj = self.storage.load_project(summaries[0].id)
+        if target_proj is None:
+            target_proj = self.storage.create_project(tr("app.default_project_title"))
+
+        self.project = target_proj
+        self._focused_char_id = None
+        self.cfg.last_project_id = self.project.id
+        self.config_manager.save()
+        self._reload_project_ui(reset_history=True)
+
+    def _on_export_clicked(self) -> None:
+        self._commit_pending_typing()
+        dialog = ExportDialog(
+            self.project,
+            dialogue_only=self._dialogue_only,
+            focused_char_id=self._focused_char_id,
+            parent=self,
+        )
+        dialog.exec()
+
+    def _on_images_imported(self, paths: List[str]) -> None:
+        self._record_structural_before()
+        failed: List[str] = []
+        imported_any = False
+        for raw_path in paths:
+            try:
+                self.storage.import_character_image(self.project, raw_path)
+                imported_any = True
+            except (ValueError, OSError):
+                failed.append(Path(raw_path).name)
+
+        if imported_any:
+            self.mark_dirty()
+            self._refresh_sidebar_and_bindings()
+            self._refresh_project_list()
+        else:
+            if self.history.can_undo:
+                self.history._undo_stack.pop()
+        if failed:
+            StyledMessageDialog.warning(
+                self,
+                tr("sidebar.import_failed_title"),
+                tr("sidebar.import_failed_body", files="\n".join(failed)),
+            )
+
+    def _on_char_ref_insert_requested(self, char_id: str) -> None:
+        if self.project.get_character(char_id) is None:
+            return
+        self.editor_canvas.insert_inline_reference(char_id)
+
+    def _on_char_insert_requested(self, char_id: str) -> None:
+        if self.project.get_character(char_id) is None:
+            return
+        self.editor_canvas.add_block(
+            "dialogue",
+            character_id=char_id,
+            after_active=True,
+            focus=True,
+        )
+
+    def _on_char_focus_toggled(self, char_id: str) -> None:
+        if self.project.get_character(char_id) is None:
+            return
+        self._focused_char_id = None if self._focused_char_id == char_id else char_id
+        self.sidebar.set_characters(self.project.characters, self._focused_char_id)
+        self.editor_canvas.set_focused_character(self._focused_char_id)
+        self._update_status_bar()
+
+    def _on_char_renamed(self, char_id: str, new_name: str) -> None:
+        char = self.project.get_character(char_id)
+        if char is None:
+            return
+        self._record_structural_before()
+        char.name = new_name
+        clear_pill_cache()
+        self.mark_dirty()
+        self._refresh_sidebar_and_bindings()
+
+    def _on_char_alias_changed(self, char_id: str, new_alias: str) -> None:
+        char = self.project.get_character(char_id)
+        if char is None:
+            return
+        self._record_structural_before()
+        char.alias = new_alias
+        clear_pill_cache()
+        self.mark_dirty()
+        self._refresh_sidebar_and_bindings()
+
+    def _on_char_color_changed(self, char_id: str, color_key: str) -> None:
+        char = self.project.get_character(char_id)
+        if char is None:
+            return
+        self._record_structural_before()
+        char.color_key = color_key
+        clear_pill_cache()
+        self.mark_dirty()
+        self._refresh_sidebar_and_bindings()
+
+    def _on_char_avatar_cropped(
+        self,
+        char_id: str,
+        cropped_qimage: object,
+        new_source_path: Optional[Path],
+    ) -> None:
+        char = self.project.get_character(char_id)
+        if char is None or cropped_qimage is None:
+            return
+        self._record_structural_before()
+        try:
+            self.storage.save_cropped_character_avatar(
+                self.project,
+                char,
+                cropped_qimage,
+                new_source_path=new_source_path,
+            )
+            clear_avatar_cache()
+            clear_pill_cache()
+            self.mark_dirty()
+            self._refresh_sidebar_and_bindings()
+            self._refresh_project_list()
+        except (ValueError, OSError):
+            if self.history.can_undo:
+                self.history._undo_stack.pop()
+            StyledMessageDialog.warning(
+                self,
+                tr("common.warning"),
+                tr("crop.load_failed"),
+            )
+
+    def _on_char_deleted(self, char_id: str) -> None:
+        if self.project.get_character(char_id) is None:
+            return
+        self._record_structural_before()
+        self.project.characters = [c for c in self.project.characters if c.id != char_id]
+        for block in self.project.blocks:
+            if block.type == "dialogue" and block.character_id == char_id:
+                block.character_id = None
+        if self._focused_char_id == char_id:
+            self._focused_char_id = None
+            self.editor_canvas.set_focused_character(None)
+        clear_pill_cache()
+        self.mark_dirty()
+        self._refresh_sidebar_and_bindings()
+        self._refresh_project_list()
+
+    def closeEvent(self, event: QCloseEvent) -> None:  # type: ignore[override]
+        self._scale_timer.stop()
+        self._commit_pending_typing()
+        self.editor_canvas.hide_popups()
+        self.flush_save()
+        self.storage.cleanup_orphan_assets(self.project)
+        self._persist_window_geometry()
+        event.accept()
