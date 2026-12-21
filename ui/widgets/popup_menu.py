@@ -28,6 +28,7 @@ _CMD_ICON_MAP = {
     "dialogue": "message",
     "action": "feather",
     "camera": "camera",
+    "composition": "composition",
     "scene": "clapperboard",
 }
 
@@ -39,6 +40,7 @@ _CMD_KEYWORDS = {
         "动作", "描写", "旁白", "环境", "氛围", "补充", "dongzuo", "miaoxie", "pangbai",
     ),
     "camera": ("camera", "cam", "c", "镜头", "音效", "jingtou", "sfx"),
+    "composition": ("composition", "comp", "frame", "framing", "g", "构图", "構図", "画面", "goutu"),
     "scene": ("scene", "sc", "s", "场景", "changjing"),
 }
 

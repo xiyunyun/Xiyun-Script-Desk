@@ -35,6 +35,7 @@ from ui.widgets.custom_dialogs import (
     StyledMessageDialog,
 )
 from ui.widgets.hover_button import HoverIconButton
+from ui.widgets.persistent_popup import PersistentMenu
 
 
 class ColorPickerDialog(BaseStyledDialog):
@@ -200,45 +201,53 @@ class CharacterItemWidget(QFrame):
 
     def _show_context_menu(self, pos) -> None:
         p = theme_manager.palette
-        menu = QMenu(self)
 
-        act_ref = menu.addAction(
-            get_icon("link", p.accent, 14, self), tr("sidebar.menu_insert_ref")
-        )
-        act_insert = menu.addAction(
-            get_icon("message", p.text_primary, 14, self), tr("sidebar.menu_insert")
-        )
-        act_focus = menu.addAction(
-            get_icon("eye_off" if self._is_focused else "eye", p.text_primary, 14, self),
-            tr("sidebar.menu_unfocus" if self._is_focused else "sidebar.menu_focus"),
-        )
-        menu.addSeparator()
-        act_rename = menu.addAction(get_icon("edit", p.text_primary, 14, self), tr("sidebar.menu_rename"))
-        act_alias = menu.addAction(get_icon("user", p.text_primary, 14, self), tr("sidebar.menu_alias"))
-        act_color = menu.addAction(get_icon("palette", p.text_primary, 14, self), tr("sidebar.menu_color"))
-        act_img = menu.addAction(
-            get_icon("image", p.text_primary, 14, self), tr("sidebar.menu_replace_image")
-        )
-        menu.addSeparator()
-        act_del = menu.addAction(get_icon("trash", p.danger, 14, self), tr("sidebar.menu_delete"))
+        def _populate(menu: PersistentMenu) -> None:
+            menu.add_item(
+                tr("sidebar.menu_insert_ref"),
+                callback=lambda: self.insert_ref_requested.emit(self.character.id),
+                icon=get_icon("link", p.accent, 14, self),
+            )
+            menu.add_item(
+                tr("sidebar.menu_insert"),
+                callback=lambda: self.insert_requested.emit(self.character.id),
+                icon=get_icon("message", p.text_primary, 14, self),
+            )
+            menu.add_item(
+                tr("sidebar.menu_unfocus" if self._is_focused else "sidebar.menu_focus"),
+                callback=lambda: self.focus_toggled.emit(self.character.id),
+                icon=get_icon("eye_off" if self._is_focused else "eye", p.text_primary, 14, self),
+            )
+            menu.add_separator()
+            menu.add_item(
+                tr("sidebar.menu_rename"),
+                callback=lambda: self.rename_requested.emit(self.character.id),
+                icon=get_icon("edit", p.text_primary, 14, self),
+            )
+            menu.add_item(
+                tr("sidebar.menu_alias"),
+                callback=lambda: self.alias_requested.emit(self.character.id),
+                icon=get_icon("user", p.text_primary, 14, self),
+            )
+            menu.add_item(
+                tr("sidebar.menu_color"),
+                callback=lambda: self.color_requested.emit(self.character.id),
+                icon=get_icon("palette", p.text_primary, 14, self),
+            )
+            menu.add_item(
+                tr("sidebar.menu_replace_image"),
+                callback=lambda: self.replace_image_requested.emit(self.character.id),
+                icon=get_icon("image", p.text_primary, 14, self),
+            )
+            menu.add_separator()
+            menu.add_item(
+                tr("sidebar.menu_delete"),
+                callback=lambda: self.delete_requested.emit(self.character.id),
+                icon=get_icon("trash", p.danger, 14, self),
+                danger=True,
+            )
 
-        chosen = menu.exec(self.mapToGlobal(pos))
-        if chosen == act_ref:
-            self.insert_ref_requested.emit(self.character.id)
-        elif chosen == act_insert:
-            self.insert_requested.emit(self.character.id)
-        elif chosen == act_focus:
-            self.focus_toggled.emit(self.character.id)
-        elif chosen == act_rename:
-            self.rename_requested.emit(self.character.id)
-        elif chosen == act_alias:
-            self.alias_requested.emit(self.character.id)
-        elif chosen == act_color:
-            self.color_requested.emit(self.character.id)
-        elif chosen == act_img:
-            self.replace_image_requested.emit(self.character.id)
-        elif chosen == act_del:
-            self.delete_requested.emit(self.character.id)
+        PersistentMenu.show_at(self, self.mapToGlobal(pos), _populate, min_width=190)
 
     def dispose(self) -> None:
         self.focus_btn.dispose()

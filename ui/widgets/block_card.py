@@ -19,25 +19,33 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import (
     QApplication,
-    QComboBox,
     QFrame,
     QGraphicsOpacityEffect,
     QHBoxLayout,
     QLabel,
     QLineEdit,
-    QMenu,
     QSizePolicy,
     QToolButton,
     QWidget,
 )
 
-from core.i18n import CAMERA_TAG_KEYS, camera_tag_label, i18n, resolve_camera_tag_input, tr
+from core.i18n import (
+    CAMERA_TAG_KEYS,
+    COMPOSITION_TAG_KEYS,
+    camera_tag_label,
+    composition_tag_label,
+    i18n,
+    resolve_camera_tag_input,
+    resolve_composition_tag_input,
+    tr,
+)
 from core.models import VALID_BLOCK_TYPES, CharacterAsset, ScriptBlock
 from ui.icons import get_icon
 from ui.theme import get_character_color, theme_manager
 from ui.widgets.auto_text_edit import AutoTextEdit
 from ui.widgets.avatar_label import AvatarLabel, render_avatar_pixmap
 from ui.widgets.hover_button import HoverIconButton
+from ui.widgets.persistent_popup import PersistentMenu
 
 BLOCK_DRAG_MIME = "application/x-xiyun-block-id"
 
@@ -46,6 +54,7 @@ _TYPE_ICON_MAP = {
     "dialogue": "message",
     "action": "feather",
     "camera": "camera",
+    "composition": "composition",
     "scene": "clapperboard",
 }
 
@@ -114,6 +123,88 @@ class _DragHandle(QToolButton):
         drag.exec(Qt.DropAction.MoveAction)
 
 
+class _CameraTagPill(QFrame):
+    """Unified camera tag capsule combining editable text and a visible preset dropdown arrow."""
+
+    tag_edited = Signal(str)
+    preset_menu_requested = Signal()
+
+    def __init__(self, variant: str = "camera", parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self._variant = variant
+        is_comp = variant == "composition"
+        self.setObjectName("CompTagPill" if is_comp else "CameraTagPill")
+        self.setProperty("focused", "false")
+        self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(8, 2, 4, 2)
+        lay.setSpacing(2)
+        self._layout = lay
+
+        self.edit = QLineEdit(self)
+        self.edit.setObjectName("CompTagInput" if is_comp else "CameraTagInput")
+        self.edit.setFrame(False)
+        self.edit.textChanged.connect(self._on_text_changed)
+        lay.addWidget(self.edit, 0)
+
+        self.drop_btn = QToolButton(self)
+        self.drop_btn.setObjectName("CompTagDropBtn" if is_comp else "CameraTagDropBtn")
+        self.drop_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.drop_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.drop_btn.clicked.connect(self.preset_menu_requested.emit)
+        lay.addWidget(self.drop_btn, 0)
+
+        self.apply_theme()
+
+    def _on_text_changed(self, text: str) -> None:
+        self.fit_width()
+        self.tag_edited.emit(text)
+
+    def set_text_silent(self, text: str) -> None:
+        self.edit.blockSignals(True)
+        try:
+            self.edit.setText(text)
+        finally:
+            self.edit.blockSignals(False)
+        self.fit_width()
+
+    def text(self) -> str:
+        return self.edit.text()
+
+    def set_focused_visual(self, focused: bool) -> None:
+        val = "true" if focused else "false"
+        if self.property("focused") != val:
+            self.setProperty("focused", val)
+            self.style().unpolish(self)
+            self.style().polish(self)
+
+    def fit_width(self) -> None:
+        s = theme_manager.scaled
+        is_comp = self._variant == "composition"
+        sample = self.edit.text().strip() or ("三分构图" if is_comp else "中景")
+        text_w = self.edit.fontMetrics().horizontalAdvance(sample)
+        max_w = s(154, 104) if is_comp else s(128, 86)
+        self.edit.setFixedWidth(max(s(30, 24), min(max_w, text_w + s(8, 6))))
+
+    def retranslate_ui(self) -> None:
+        tip_key = "block.composition_presets_tip" if self._variant == "composition" else "block.camera_presets_tip"
+        self.drop_btn.setToolTip(tr(tip_key))
+
+    def apply_theme(self) -> None:
+        p = theme_manager.palette
+        s = theme_manager.scaled
+        self._layout.setContentsMargins(s(8, 6), s(2, 1), s(4, 3), s(2, 1))
+        self._layout.setSpacing(s(2, 1))
+        ic_sz = s(12, 10)
+        btn_sz = s(18, 15)
+        self.drop_btn.setFixedSize(btn_sz, btn_sz)
+        self.drop_btn.setIconSize(QSize(ic_sz, ic_sz))
+        arrow_color = p.comp_tag_text if self._variant == "composition" else p.camera_tag_text
+        self.drop_btn.setIcon(get_icon("chevron_down", arrow_color, ic_sz, self))
+        self.fit_width()
+
+
 class BlockCard(QFrame):
     """Ultra-compact single-row visual card for all five block types."""
 
@@ -162,7 +253,8 @@ class BlockCard(QFrame):
         self.emotion_add_btn: Optional[HoverIconButton] = None
         self.emotion_edit: Optional[QLineEdit] = None
         self.type_pill: Optional[QToolButton] = None
-        self.camera_combo: Optional[QComboBox] = None
+        self.camera_pill: Optional[_CameraTagPill] = None
+        self.composition_pill: Optional[_CameraTagPill] = None
         self.scene_pill: Optional[QLabel] = None
         self.scene_location_edit: Optional[QLineEdit] = None
         self.scene_time_edit: Optional[QLineEdit] = None
@@ -206,6 +298,9 @@ class BlockCard(QFrame):
         elif btype == "camera":
             self.setObjectName("BlockCardCamera")
             self._build_camera_ui()
+        elif btype == "composition":
+            self.setObjectName("BlockCardComposition")
+            self._build_composition_ui()
         else:
             self.setObjectName("BlockCardScene")
             self._build_scene_ui()
@@ -214,9 +309,7 @@ class BlockCard(QFrame):
         self.more_btn = HoverIconButton(
             "more", size=13, normal_color_attr="text_muted", hover_color_attr="accent", parent=self
         )
-        self.more_btn.clicked.connect(
-            lambda: self._show_context_menu(self.more_btn.mapTo(self, QPoint(0, self.more_btn.height())))
-        )
+        self.more_btn.clicked.connect(lambda: self._show_context_menu(None, anchor_btn=self.more_btn))
         parent_layout.addWidget(self.more_btn, 0, align_flag)
 
         self.delete_btn = HoverIconButton(
@@ -465,16 +558,52 @@ class BlockCard(QFrame):
         self.type_pill.clicked.connect(self._show_type_picker)
         inner.addWidget(self.type_pill, 0, Qt.AlignmentFlag.AlignTop)
 
-        self.camera_combo = QComboBox(self)
-        self.camera_combo.setObjectName("CameraTagCombo")
-        self.camera_combo.setEditable(True)
-        self.camera_combo.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
-        self.camera_combo.setMinimumWidth(84)
-        self.camera_combo.setMaximumWidth(132)
-        self.camera_combo.editTextChanged.connect(self._on_camera_tag_edited)
-        if self.camera_combo.lineEdit() is not None:
-            self.camera_combo.lineEdit().installEventFilter(self)
-        inner.addWidget(self.camera_combo, 0, Qt.AlignmentFlag.AlignTop)
+        self.camera_pill = _CameraTagPill(self)
+        self.camera_pill.tag_edited.connect(self._on_camera_tag_edited)
+        self.camera_pill.preset_menu_requested.connect(self._show_camera_presets)
+        self.camera_pill.edit.installEventFilter(self)
+        inner.addWidget(self.camera_pill, 0, Qt.AlignmentFlag.AlignTop)
+
+        self.text_edit = AutoTextEdit(min_lines=1, parent=self)
+        self._hydrate_text_edit()
+        self._wire_text_edit(self.text_edit)
+        inner.addWidget(self.text_edit, 1)
+
+        self._build_right_controls(inner, Qt.AlignmentFlag.AlignTop)
+        outer.addLayout(inner, 1)
+
+    def _build_composition_ui(self) -> None:
+        outer = QHBoxLayout(self)
+        outer.setContentsMargins(0, 0, 5, 0)
+        outer.setSpacing(0)
+
+        self.color_bar = QFrame(self)
+        self.color_bar.setFixedWidth(3)
+        self.color_bar.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Expanding)
+        outer.addWidget(self.color_bar)
+
+        inner = QHBoxLayout()
+        inner.setContentsMargins(4, 6, 2, 6)
+        inner.setSpacing(6)
+        self._inner_layout = inner
+
+        self.drag_handle = _DragHandle(self)
+        inner.addWidget(self.drag_handle, 0, Qt.AlignmentFlag.AlignTop)
+
+        self.type_pill = QToolButton(self)
+        self.type_pill.setObjectName("BlockTypePill")
+        self.type_pill.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
+        self.type_pill.setIconSize(QSize(13, 13))
+        self.type_pill.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.type_pill.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.type_pill.clicked.connect(self._show_type_picker)
+        inner.addWidget(self.type_pill, 0, Qt.AlignmentFlag.AlignTop)
+
+        self.composition_pill = _CameraTagPill(variant="composition", parent=self)
+        self.composition_pill.tag_edited.connect(self._on_composition_tag_edited)
+        self.composition_pill.preset_menu_requested.connect(self._show_composition_presets)
+        self.composition_pill.edit.installEventFilter(self)
+        inner.addWidget(self.composition_pill, 0, Qt.AlignmentFlag.AlignTop)
 
         self.text_edit = AutoTextEdit(min_lines=1, parent=self)
         self._hydrate_text_edit()
@@ -537,10 +666,18 @@ class BlockCard(QFrame):
             self.activated.emit(self.block.id)
             if watched is self.emotion_edit:
                 self._update_emotion_visibility()
+            if self.camera_pill is not None and watched is self.camera_pill.edit:
+                self.camera_pill.set_focused_visual(True)
+            if self.composition_pill is not None and watched is self.composition_pill.edit:
+                self.composition_pill.set_focused_visual(True)
         elif etype == QEvent.Type.FocusOut:
             if watched is self.emotion_edit:
                 from PySide6.QtCore import QTimer
                 QTimer.singleShot(0, self._update_emotion_visibility)
+            if self.camera_pill is not None and watched is self.camera_pill.edit:
+                self.camera_pill.set_focused_visual(False)
+            if self.composition_pill is not None and watched is self.composition_pill.edit:
+                self.composition_pill.set_focused_visual(False)
         elif etype == QEvent.Type.KeyPress and isinstance(event, QKeyEvent):
             mods = event.modifiers()
             key = event.key()
@@ -584,6 +721,28 @@ class BlockCard(QFrame):
                         watched.clearFocus()
                 return True
 
+            if (
+                self.camera_pill is not None
+                and watched is self.camera_pill.edit
+                and key == Qt.Key.Key_Down
+                and not ctrl
+                and not shift
+                and not alt
+            ):
+                self._show_camera_presets()
+                return True
+
+            if (
+                self.composition_pill is not None
+                and watched is self.composition_pill.edit
+                and key == Qt.Key.Key_Down
+                and not ctrl
+                and not shift
+                and not alt
+            ):
+                self._show_composition_presets()
+                return True
+
             if watched in (self.scene_location_edit, self.scene_time_edit):
                 if key == Qt.Key.Key_Up and not ctrl and not shift and not alt:
                     self.navigate_prev_requested.emit(self.block.id)
@@ -607,22 +766,84 @@ class BlockCard(QFrame):
                 return char
         return None
 
-    def _populate_camera_combo(self) -> None:
-        if self.camera_combo is None:
+    def _populate_camera_pill(self) -> None:
+        if self.camera_pill is None:
             return
         self._syncing = True
         try:
-            self.camera_combo.clear()
-            for key in CAMERA_TAG_KEYS:
-                self.camera_combo.addItem(camera_tag_label(key), key)
-            display_text = camera_tag_label(self.block.camera_tag)
-            idx = self.camera_combo.findData(self.block.camera_tag)
-            if idx >= 0:
-                self.camera_combo.setCurrentIndex(idx)
-            else:
-                self.camera_combo.setEditText(display_text)
+            self.camera_pill.set_text_silent(camera_tag_label(self.block.camera_tag))
         finally:
             self._syncing = False
+
+    def _select_camera_preset(self, key: str) -> None:
+        if self.camera_pill is None:
+            return
+        self.block.camera_tag = key
+        self._syncing = True
+        try:
+            self.camera_pill.set_text_silent(camera_tag_label(key))
+        finally:
+            self._syncing = False
+        self.content_changed.emit(self.block.id)
+        self.field_edited.emit(self.block.id, "camera_tag")
+
+    def _show_camera_presets(self) -> None:
+        if self.camera_pill is None:
+            return
+
+        def _populate(menu: PersistentMenu) -> None:
+            for key in CAMERA_TAG_KEYS:
+                menu.add_item(
+                    camera_tag_label(key),
+                    callback=lambda k=key: self._select_camera_preset(k),
+                    checkable=True,
+                    checked=(self.block.camera_tag == key),
+                )
+
+        PersistentMenu.toggle_for(self.camera_pill, _populate, prefer_above=False, min_width=136)
+
+    def _populate_composition_pill(self) -> None:
+        if self.composition_pill is None:
+            return
+        self._syncing = True
+        try:
+            self.composition_pill.set_text_silent(composition_tag_label(self.block.composition_tag))
+        finally:
+            self._syncing = False
+
+    def _select_composition_preset(self, key: str) -> None:
+        if self.composition_pill is None:
+            return
+        self.block.composition_tag = key
+        self._syncing = True
+        try:
+            self.composition_pill.set_text_silent(composition_tag_label(key))
+        finally:
+            self._syncing = False
+        self.content_changed.emit(self.block.id)
+        self.field_edited.emit(self.block.id, "composition_tag")
+
+    def _show_composition_presets(self) -> None:
+        if self.composition_pill is None:
+            return
+
+        def _populate(menu: PersistentMenu) -> None:
+            for key in COMPOSITION_TAG_KEYS:
+                menu.add_item(
+                    composition_tag_label(key),
+                    callback=lambda k=key: self._select_composition_preset(k),
+                    checkable=True,
+                    checked=(self.block.composition_tag == key),
+                )
+
+        PersistentMenu.toggle_for(self.composition_pill, _populate, prefer_above=False, min_width=156)
+
+    def _on_composition_tag_edited(self, text: str) -> None:
+        if self._syncing:
+            return
+        self.block.composition_tag = resolve_composition_tag_input(text)
+        self.content_changed.emit(self.block.id)
+        self.field_edited.emit(self.block.id, "composition_tag")
 
     def _on_text_changed(self) -> None:
         if self._syncing or self.text_edit is None:
@@ -664,106 +885,91 @@ class BlockCard(QFrame):
         self.field_edited.emit(self.block.id, "scene_time")
 
     def _show_character_picker(self) -> None:
-        menu = QMenu(self)
-        dpr = max(1.0, float(self.devicePixelRatioF()))
-        characters = self._characters_provider()
-        chosen_map = {}
+        anchor = self.char_btn if self.char_btn is not None else self
 
-        for char in characters:
-            img_path = self._resolve_image_path(char)
-            pm = render_avatar_pixmap(
-                image_path=img_path,
-                size=18,
-                radius=4,
-                dpr=dpr,
-                fallback_color=get_character_color(char.color_key),
-                fallback_char=char.name or char.alias or "?",
+        def _populate(menu: PersistentMenu) -> None:
+            dpr = max(1.0, float(self.devicePixelRatioF()))
+            characters = self._characters_provider()
+            for char in characters:
+                img_path = self._resolve_image_path(char)
+                pm = render_avatar_pixmap(
+                    image_path=img_path,
+                    size=18,
+                    radius=4,
+                    dpr=dpr,
+                    fallback_color=get_character_color(char.color_key),
+                    fallback_char=char.name or char.alias or "?",
+                )
+                label = f"{char.name} ({char.alias})" if char.alias else char.name
+                menu.add_item(
+                    label,
+                    callback=lambda cid=char.id: self.character_change_requested.emit(self.block.id, cid),
+                    icon=QIcon(pm),
+                    checkable=True,
+                    checked=(self.block.character_id == char.id),
+                )
+            if characters:
+                menu.add_separator()
+            menu.add_item(
+                tr("block.unassigned"),
+                callback=lambda: self.character_change_requested.emit(self.block.id, None),
+                icon=get_icon("user", theme_manager.palette.text_secondary, 15, self),
+                checkable=True,
+                checked=(self.block.character_id is None),
             )
-            label = f"{char.name} ({char.alias})" if char.alias else char.name
-            action = menu.addAction(label)
-            action.setIcon(QIcon(pm))
-            chosen_map[action] = char.id
 
-        if characters:
-            menu.addSeparator()
-        unassigned_action = menu.addAction(
-            get_icon("user", theme_manager.palette.text_secondary, 15, self),
-            tr("block.unassigned"),
-        )
-        chosen_map[unassigned_action] = None
-
-        anchor = (
-            self.char_btn.mapToGlobal(QPoint(0, self.char_btn.height()))
-            if self.char_btn
-            else self.mapToGlobal(QPoint(20, 20))
-        )
-        chosen = menu.exec(anchor)
-        if chosen in chosen_map:
-            self.character_change_requested.emit(self.block.id, chosen_map[chosen])
+        PersistentMenu.toggle_for(anchor, _populate, prefer_above=False, min_width=190)
 
     def _show_type_picker(self) -> None:
-        menu = QMenu(self)
-        p = theme_manager.palette
-        actions = {}
-        for btype in VALID_BLOCK_TYPES:
-            act = menu.addAction(
-                get_icon(_TYPE_ICON_MAP[btype], p.text_primary, 14, self),
-                tr(f"block.{btype}"),
+        anchor = self.type_pill if self.type_pill is not None else self
+
+        def _populate(menu: PersistentMenu) -> None:
+            p = theme_manager.palette
+            for btype in VALID_BLOCK_TYPES:
+                menu.add_item(
+                    tr(f"block.{btype}"),
+                    callback=lambda bt=btype: self.type_change_requested.emit(self.block.id, bt),
+                    icon=get_icon(_TYPE_ICON_MAP[btype], p.text_primary, 14, self),
+                    enabled=(btype != self.block.type),
+                )
+
+        PersistentMenu.toggle_for(anchor, _populate, prefer_above=False, min_width=170)
+
+    def _show_context_menu(self, pos: Optional[QPoint], anchor_btn: Optional[QWidget] = None) -> None:
+        def _populate(menu: PersistentMenu) -> None:
+            p = theme_manager.palette
+            switch_menu = menu.add_submenu(tr("block.switch_type"))
+            for btype in VALID_BLOCK_TYPES:
+                switch_menu.add_item(
+                    tr(f"block.{btype}"),
+                    callback=lambda bt=btype: self.type_change_requested.emit(self.block.id, bt),
+                    icon=get_icon(_TYPE_ICON_MAP[btype], p.text_primary, 14, self),
+                    enabled=(btype != self.block.type),
+                )
+
+            insert_menu = menu.add_submenu(tr("block.insert_below"))
+            for btype in VALID_BLOCK_TYPES:
+                insert_menu.add_item(
+                    tr(f"block.{btype}"),
+                    callback=lambda bt=btype: self.insert_after_requested.emit(self.block.id, bt),
+                    icon=get_icon(_TYPE_ICON_MAP[btype], p.text_primary, 14, self),
+                )
+
+            menu.add_separator()
+            menu.add_item(tr("block.move_up"), callback=lambda: self.move_up_requested.emit(self.block.id))
+            menu.add_item(tr("block.move_down"), callback=lambda: self.move_down_requested.emit(self.block.id))
+            menu.add_separator()
+            menu.add_item(
+                tr("block.delete_tip"),
+                callback=lambda: self.delete_requested.emit(self.block.id),
+                icon=get_icon("trash", p.danger, 14, self),
+                danger=True,
             )
-            act.setEnabled(btype != self.block.type)
-            actions[act] = btype
-        anchor = (
-            self.type_pill.mapToGlobal(QPoint(0, self.type_pill.height()))
-            if self.type_pill
-            else self.mapToGlobal(QPoint(20, 20))
-        )
-        chosen = menu.exec(anchor)
-        if chosen in actions:
-            self.type_change_requested.emit(self.block.id, actions[chosen])
 
-    def _show_context_menu(self, pos: QPoint) -> None:
-        p = theme_manager.palette
-        menu = QMenu(self)
-
-        switch_menu = menu.addMenu(tr("block.switch_type"))
-        switch_actions = {}
-        for btype in VALID_BLOCK_TYPES:
-            act = switch_menu.addAction(
-                get_icon(_TYPE_ICON_MAP[btype], p.text_primary, 14, self),
-                tr(f"block.{btype}"),
-            )
-            act.setEnabled(btype != self.block.type)
-            switch_actions[act] = btype
-
-        insert_menu = menu.addMenu(tr("block.insert_below"))
-        insert_actions = {}
-        for btype in VALID_BLOCK_TYPES:
-            act = insert_menu.addAction(
-                get_icon(_TYPE_ICON_MAP[btype], p.text_primary, 14, self),
-                tr(f"block.{btype}"),
-            )
-            insert_actions[act] = btype
-
-        menu.addSeparator()
-        act_up = menu.addAction(tr("block.move_up"))
-        act_down = menu.addAction(tr("block.move_down"))
-        menu.addSeparator()
-        act_del = menu.addAction(
-            get_icon("trash", p.danger, 14, self),
-            tr("block.delete_tip"),
-        )
-
-        chosen = menu.exec(self.mapToGlobal(pos))
-        if chosen in switch_actions:
-            self.type_change_requested.emit(self.block.id, switch_actions[chosen])
-        elif chosen in insert_actions:
-            self.insert_after_requested.emit(self.block.id, insert_actions[chosen])
-        elif chosen == act_up:
-            self.move_up_requested.emit(self.block.id)
-        elif chosen == act_down:
-            self.move_down_requested.emit(self.block.id)
-        elif chosen == act_del:
-            self.delete_requested.emit(self.block.id)
+        if anchor_btn is not None:
+            PersistentMenu.toggle_for(anchor_btn, _populate, prefer_above=False, min_width=190)
+        elif pos is not None:
+            PersistentMenu.show_at(self, self.mapToGlobal(pos), _populate, min_width=190)
 
     def set_active(self, active: bool) -> None:
         if self._active == active:
@@ -895,12 +1101,10 @@ class BlockCard(QFrame):
             return ("scene_location", self.scene_location_edit.cursorPosition())
         if self.scene_time_edit is not None and self.scene_time_edit.hasFocus():
             return ("scene_time", self.scene_time_edit.cursorPosition())
-        if (
-            self.camera_combo is not None
-            and self.camera_combo.lineEdit() is not None
-            and self.camera_combo.lineEdit().hasFocus()
-        ):
-            return ("camera_tag", self.camera_combo.lineEdit().cursorPosition())
+        if self.camera_pill is not None and self.camera_pill.edit.hasFocus():
+            return ("camera_tag", self.camera_pill.edit.cursorPosition())
+        if self.composition_pill is not None and self.composition_pill.edit.hasFocus():
+            return ("composition_tag", self.composition_pill.edit.cursorPosition())
         if self.text_edit is not None:
             return ("content", self.text_edit.textCursor().position())
         return ("scene_location", 0)
@@ -922,12 +1126,13 @@ class BlockCard(QFrame):
                 max(0, min(cursor_pos, len(self.scene_time_edit.text())))
             )
             return
-        if (
-            field_name == "camera_tag"
-            and self.camera_combo is not None
-            and self.camera_combo.lineEdit() is not None
-        ):
-            le = self.camera_combo.lineEdit()
+        if field_name == "camera_tag" and self.camera_pill is not None:
+            le = self.camera_pill.edit
+            le.setFocus(Qt.FocusReason.OtherFocusReason)
+            le.setCursorPosition(max(0, min(cursor_pos, len(le.text()))))
+            return
+        if field_name == "composition_tag" and self.composition_pill is not None:
+            le = self.composition_pill.edit
             le.setFocus(Qt.FocusReason.OtherFocusReason)
             le.setCursorPosition(max(0, min(cursor_pos, len(le.text()))))
             return
@@ -979,9 +1184,19 @@ class BlockCard(QFrame):
         elif self.block.type == "camera":
             if self.type_pill is not None:
                 self.type_pill.setToolTip(tr("block.camera"))
-            self._populate_camera_combo()
+            if self.camera_pill is not None:
+                self.camera_pill.retranslate_ui()
+            self._populate_camera_pill()
             if self.text_edit is not None:
                 self.text_edit.setPlaceholderText(tr("block.placeholder.camera"))
+        elif self.block.type == "composition":
+            if self.type_pill is not None:
+                self.type_pill.setToolTip(tr("block.composition"))
+            if self.composition_pill is not None:
+                self.composition_pill.retranslate_ui()
+            self._populate_composition_pill()
+            if self.text_edit is not None:
+                self.text_edit.setPlaceholderText(tr("block.placeholder.composition"))
         elif self.block.type == "scene":
             if self.scene_location_edit is not None:
                 self.scene_location_edit.setPlaceholderText(tr("block.placeholder.scene_location"))
@@ -1057,13 +1272,29 @@ class BlockCard(QFrame):
                 ic_sz = s(13, 10)
                 self.type_pill.setIconSize(QSize(ic_sz, ic_sz))
                 self.type_pill.setIcon(get_icon("camera", p.camera_tag_text, ic_sz, self))
-            if self.camera_combo is not None:
-                self.camera_combo.setMinimumWidth(s(88, 68))
-                self.camera_combo.setMaximumWidth(s(144, 100))
+            if self.camera_pill is not None:
+                self.camera_pill.apply_theme()
             if self.text_edit is not None:
                 self.text_edit.setStyleSheet(
                     f"QTextEdit#BlockTextEdit {{ background: transparent; border: none; "
                     f"color: {p.camera_text}; font-size: {sf(13)}; }}"
+                )
+        elif self.block.type == "composition":
+            if self.color_bar is not None:
+                self.color_bar.setStyleSheet(
+                    f"background-color: {p.comp_bar}; border-top-left-radius: {s(6, 4)}px; "
+                    f"border-bottom-left-radius: {s(6, 4)}px; border: none;"
+                )
+            if self.type_pill is not None:
+                ic_sz = s(13, 10)
+                self.type_pill.setIconSize(QSize(ic_sz, ic_sz))
+                self.type_pill.setIcon(get_icon("composition", p.comp_tag_text, ic_sz, self))
+            if self.composition_pill is not None:
+                self.composition_pill.apply_theme()
+            if self.text_edit is not None:
+                self.text_edit.setStyleSheet(
+                    f"QTextEdit#BlockTextEdit {{ background: transparent; border: none; "
+                    f"color: {p.comp_text}; font-size: {sf(13)}; }}"
                 )
         elif self.block.type == "scene":
             if self.scene_location_edit is not None:

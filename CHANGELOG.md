@@ -2,6 +2,23 @@
 
 All notable changes to **XiyunScriptDesk（熙云剧本台）** will be documented in this file.
 
+## [1.1.0] - 2026-12-21
+
+### Added
+- **AI Assistant & ComfyUI Prompt Workflow**: Pure stdlib + Pillow + PySide6 (zero new dependencies) collapsible right-side AI drawer (`Ctrl+Shift+A`), supporting DeepSeek (with collapsible R1 `reasoning_content` / `<think>` tags), custom OpenAI-compatible endpoints, and local Ollama / LM Studio runtimes.
+- **Structured Context & Multimodal Cast Images**: Automatically serializes active scene / selected block / full script and optionally attaches resized uncropped character reference images (`data:image/jpeg;base64,...`) with `<图片N>` mapping table.
+- **Local Pluggable Markdown Skills & Direct File Import**: `SkillManager` seeds 4 built-in `.md` templates in `ScriptData/skills/` with a frameless `SkillManagerDialog` for editing, creating, opening folder, restoring built-ins, multi-file `.md`/`.txt`/`.markdown` import (button, drag-and-drop, and `+ Skill` menu), naming skills strictly from the filename stem (reading YAML frontmatter `name` only for `SKILL.<ext>`).
+- **ComfyUI Prompt Cards, TXT Export & Script Write-Back**: Renders interactive one-click copy prompt cards, atomic UTF-8 `.txt` prompt export, and structured AI-to-`ScriptBlock` insertion (restoring `@Name` to `[[ref:<id>]]` pills) as a single `Ctrl+Z` undo step.
+- **Sixth Block Type — Composition (`composition`)**: Added emerald-teal Composition blocks with 10 starter framing presets (Rule of Thirds, Centered, Symmetrical, Over-the-Shoulder, Low Angle, High Angle, First-Person POV, Framed Foreground, Diagonal, Negative Space), available in both the sticky global bar and per-scene quick-add bar, `/composition` command popup, export, AI context serialization, and AI write-back parsing.
+- **Integrated Camera & Composition Preset Pills**: Replaced plain `QComboBox` with cohesive editable `#CameraTagPill` / `#CompTagPill` capsules displaying a permanent dropdown arrow that opens screenshot-safe `PersistentMenu` presets.
+- **AI Assistant UX Polish**: Minimal empty state (fixing stale cards when switching projects), mid-sentence `@` / `＠` Skill trigger (including IME input) with `↑`/`↓`/`Enter` navigation, Skill menu anchored cleanly above the composer box, and single-pick auto-close.
+- **System Auto Language/Theme & Japanese (`ja`)**: Added full 437-key Japanese translation (`zh` / `en` / `ja` parity), OS language auto-detection, OS light/dark theme auto-detection (`AppsUseLightTheme` + Qt `colorSchemeChanged`), moved language/theme controls into Settings to free TopBar space, and added `Yu Gothic UI` font fallback.
+- **Settings AI API & About Tabs**: Added AI API preset tab (multi-preset management, key show/hide toggle, vision capability flag, temperature control, live connection test) and About tab featuring app intro, bundled author avatar, and one-click Bilibili / GitHub links.
+- **Close to System Tray**: Added `close_to_tray` (enabled by default, toggleable in Settings) with `QSystemTrayIcon` click/double-click restore, right-click Show/Quit menu, one-time tray notice, and safe exit handling for updater installs and OS shutdown.
+- **Sticky Top Add Bar & Smooth Scrolling**: Moved the block creation bar beneath the top asset strip inside a pinned header (`#EditorStickyHeader`) with Back-to-Top / Jump-to-Bottom buttons and smooth cubic scroll animations when appending blocks.
+- **Toggle-to-Close & Screenshot-Safe Menus**: Replaced native popup menus (`QMenu` / `Qt.WindowType.Popup` / AI profile combo) with in-window `PersistentOverlay` / `PersistentMenu` widgets that toggle closed on a second anchor click and remain visible during external screenshot capture (`Ctrl+Alt+A`).
+- **Free Locked AI Panel Width, Live Markdown & Session History**: Removed AI drawer max-width cap and fixed sticky-header minimum-width & pre-show `isVisible()` splitter clamping so dragging persists freely and stays fixed during window resizes; added live styled-HTML Markdown rendering during SSE streaming (`core/ai_markdown.py`), unambiguous speaker/POV context + concise base prompt, and per-project persistent chat sessions (`core/ai_sessions.py`) with history switcher and delete confirmation.
+
 ## [1.0.0] - 2026-12-21
 
 ### Added

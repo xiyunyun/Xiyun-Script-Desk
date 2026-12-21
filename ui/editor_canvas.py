@@ -6,7 +6,7 @@ import uuid
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple
 
-from PySide6.QtCore import QEvent, QPoint, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QEasingCurve, QEvent, QPoint, QPropertyAnimation, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QDragEnterEvent,
     QDragLeaveEvent,
@@ -190,6 +190,8 @@ class _AddBlockBar(QFrame):
     """Compact smart bar inserting below active line (or appending at end when deselected)."""
 
     add_requested = Signal(str)
+    scroll_top_requested = Signal()
+    scroll_bottom_requested = Signal()
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
@@ -197,7 +199,7 @@ class _AddBlockBar(QFrame):
         self._active_index_1based: Optional[int] = None
 
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(0, 6, 0, 0)
+        layout.setContentsMargins(0, 2, 0, 2)
         layout.setSpacing(6)
 
         self._specs = (
@@ -205,6 +207,7 @@ class _AddBlockBar(QFrame):
             ("dialogue", "message", "editor.add_dialogue"),
             ("action", "feather", "editor.add_action"),
             ("camera", "camera", "editor.add_camera"),
+            ("composition", "composition", "editor.add_composition"),
             ("scene", "clapperboard", "editor.add_scene"),
         )
         self._buttons: Dict[str, QToolButton] = {}
@@ -224,6 +227,19 @@ class _AddBlockBar(QFrame):
         layout.addWidget(self._target_hint, 0, Qt.AlignmentFlag.AlignVCenter)
 
         layout.addStretch(1)
+
+        self.scroll_top_btn = HoverIconButton(
+            "to_top", size=14, normal_color_attr="text_secondary", hover_color_attr="accent", parent=self
+        )
+        self.scroll_top_btn.clicked.connect(self.scroll_top_requested.emit)
+        layout.addWidget(self.scroll_top_btn, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        self.scroll_bottom_btn = HoverIconButton(
+            "to_bottom", size=14, normal_color_attr="text_secondary", hover_color_attr="accent", parent=self
+        )
+        self.scroll_bottom_btn.clicked.connect(self.scroll_bottom_requested.emit)
+        layout.addWidget(self.scroll_bottom_btn, 0, Qt.AlignmentFlag.AlignVCenter)
+
         self.retranslate_ui()
         self.apply_theme()
 
@@ -233,15 +249,33 @@ class _AddBlockBar(QFrame):
 
     def _refresh_target_hint(self) -> None:
         if self._active_index_1based is not None:
-            self._target_hint.setText(
-                tr("editor.insert_after_hint", index=self._active_index_1based)
-            )
+            full_text = tr("editor.insert_after_hint", index=self._active_index_1based)
         else:
-            self._target_hint.setText(tr("editor.append_end_hint"))
+            full_text = tr("editor.append_end_hint")
+        self._target_hint.setToolTip(full_text)
+        btns_w = sum(b.sizeHint().width() for b in self._buttons.values()) + 6 * len(self._buttons) + 74
+        avail_w = self.width() - btns_w
+        if self.width() > 0 and avail_w < 70:
+            self._target_hint.hide()
+        else:
+            if self.width() > 0:
+                text = self._target_hint.fontMetrics().elidedText(
+                    full_text, Qt.TextElideMode.ElideRight, max(40, avail_w)
+                )
+            else:
+                text = full_text
+            self._target_hint.setText(text)
+            self._target_hint.show()
+
+    def resizeEvent(self, event) -> None:  # type: ignore[override]
+        super().resizeEvent(event)
+        self._refresh_target_hint()
 
     def retranslate_ui(self) -> None:
         for btype, _icon_name, key in self._specs:
             self._buttons[btype].setText(f"+ {tr(key)}")
+        self.scroll_top_btn.setToolTip(tr("editor.scroll_top_tip"))
+        self.scroll_bottom_btn.setToolTip(tr("editor.scroll_bottom_tip"))
         self._refresh_target_hint()
 
     def apply_theme(self) -> None:
@@ -250,6 +284,8 @@ class _AddBlockBar(QFrame):
         for btype, icon_name, _key in self._specs:
             self._buttons[btype].setIconSize(QSize(ic_sz, ic_sz))
             self._buttons[btype].setIcon(get_icon(icon_name, p.text_secondary, ic_sz, self))
+        self.scroll_top_btn.refresh_icon()
+        self.scroll_bottom_btn.refresh_icon()
 
 
 class _SceneGroupCard(QFrame):
@@ -339,6 +375,7 @@ class _SceneGroupCard(QFrame):
             ("dialogue", "editor.add_dialogue"),
             ("action", "editor.add_action"),
             ("camera", "editor.add_camera"),
+            ("composition", "editor.add_composition"),
             ("body", "editor.add_body"),
         )
         self._qa_buttons: Dict[str, QToolButton] = {}
@@ -463,8 +500,8 @@ class _SceneGroupCard(QFrame):
         self.collapse_btn.dispose()
 
 
-class EditorCanvas(QScrollArea):
-    """Compact centered document-flow canvas with top asset strip & mid-sentence inline pills."""
+class EditorCanvas(QWidget):
+    """Sticky-header document-flow canvas with top asset strip, add bar, and smooth scroll."""
 
     MAX_READING_WIDTH = 980
     SIDE_MARGIN = 14
@@ -486,11 +523,7 @@ class EditorCanvas(QScrollArea):
         parent: Optional[QWidget] = None,
     ) -> None:
         super().__init__(parent)
-        self.setObjectName("EditorScrollArea")
-        self.setWidgetResizable(True)
-        self.setFrameShape(QFrame.Shape.NoFrame)
-        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.setObjectName("EditorCanvasRoot")
 
         self._resolve_image_path = resolve_image_path
         self._project: Optional[ScriptProject] = None
@@ -520,6 +553,10 @@ class EditorCanvas(QScrollArea):
         self.command_popup.type_selected.connect(self._apply_command_type)
 
         self._build_ui()
+        self._scroll_anim = QPropertyAnimation(self._scroll.verticalScrollBar(), b"value", self)
+        self._scroll_anim.setDuration(220)
+        self._scroll_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+
         self.viewport().installEventFilter(self)
         self._host.installEventFilter(self)
         self._flow_container.installEventFilter(self)
@@ -529,8 +566,79 @@ class EditorCanvas(QScrollArea):
         theme_manager.theme_changed.connect(self.apply_theme)
         theme_manager.scale_changed.connect(self._on_scale_changed)
 
+    def viewport(self) -> QWidget:
+        return self._scroll.viewport()
+
+    def verticalScrollBar(self):
+        return self._scroll.verticalScrollBar()
+
+    def ensureWidgetVisible(self, childWidget: QWidget, xmargin: int = 50, ymargin: int = 50) -> None:
+        self._scroll.ensureWidgetVisible(childWidget, xmargin, ymargin)
+
+    def smooth_scroll_to(self, target_val: int) -> None:
+        vbar = self._scroll.verticalScrollBar()
+        clamped = max(vbar.minimum(), min(vbar.maximum(), int(target_val)))
+        if vbar.value() == clamped:
+            return
+        self._scroll_anim.stop()
+        self._scroll_anim.setStartValue(vbar.value())
+        self._scroll_anim.setEndValue(clamped)
+        self._scroll_anim.start()
+
+    def scroll_to_top(self) -> None:
+        self.smooth_scroll_to(0)
+
+    def scroll_to_bottom(self) -> None:
+        self.smooth_scroll_to(self._scroll.verticalScrollBar().maximum())
+
     def _build_ui(self) -> None:
-        self._host = QWidget(self)
+        outer_root = QVBoxLayout(self)
+        outer_root.setContentsMargins(0, 0, 0, 0)
+        outer_root.setSpacing(0)
+
+        # Sticky top header holding Asset Strip + Add Block Bar + Top/Bottom jump buttons
+        self._sticky_header = QFrame(self)
+        self._sticky_header.setObjectName("EditorStickyHeader")
+        self._sticky_header.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self._sticky_header.setMinimumWidth(260)
+        sh_outer = QHBoxLayout(self._sticky_header)
+        sh_outer.setContentsMargins(self.SIDE_MARGIN, 8, self.SIDE_MARGIN, 6)
+        sh_outer.setSpacing(0)
+        sh_outer.addStretch(1)
+
+        self._sticky_inner = QWidget(self._sticky_header)
+        self._sticky_inner.setObjectName("TransparentHost")
+        self._sticky_inner.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        self._sticky_inner.setMinimumWidth(0)
+        self._sticky_inner.setMaximumWidth(self.MAX_READING_WIDTH)
+        sticky_col = QVBoxLayout(self._sticky_inner)
+        sticky_col.setContentsMargins(0, 0, 0, 0)
+        sticky_col.setSpacing(4)
+
+        self._asset_strip = _AssetStrip(self._resolve_image_path, self._sticky_inner)
+        self._asset_strip.asset_clicked.connect(self.insert_inline_reference)
+        self._asset_strip.add_clicked.connect(self.import_images_requested.emit)
+        sticky_col.addWidget(self._asset_strip)
+
+        self._add_bar = _AddBlockBar(self._sticky_inner)
+        self._add_bar.add_requested.connect(self._on_add_bar_clicked)
+        self._add_bar.scroll_top_requested.connect(self.scroll_to_top)
+        self._add_bar.scroll_bottom_requested.connect(self.scroll_to_bottom)
+        sticky_col.addWidget(self._add_bar)
+
+        sh_outer.addWidget(self._sticky_inner, 0)
+        sh_outer.addStretch(1)
+        outer_root.addWidget(self._sticky_header)
+
+        # Scrollable script flow below sticky header
+        self._scroll = QScrollArea(self)
+        self._scroll.setObjectName("EditorScrollArea")
+        self._scroll.setWidgetResizable(True)
+        self._scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+
+        self._host = QWidget(self._scroll)
         self._host.setObjectName("EditorViewportHost")
         host_layout = QHBoxLayout(self._host)
         host_layout.setContentsMargins(
@@ -548,12 +656,6 @@ class EditorCanvas(QScrollArea):
         self._flow_layout = QVBoxLayout(self._flow_container)
         self._flow_layout.setContentsMargins(0, 0, 0, 0)
         self._flow_layout.setSpacing(6)
-
-        # Top compact asset reference thumbnail strip
-        self._asset_strip = _AssetStrip(self._resolve_image_path, self._flow_container)
-        self._asset_strip.asset_clicked.connect(self.insert_inline_reference)
-        self._asset_strip.add_clicked.connect(self.import_images_requested.emit)
-        self._flow_layout.addWidget(self._asset_strip)
 
         # Active filter banner
         self._filter_banner = QFrame(self._flow_container)
@@ -604,10 +706,6 @@ class EditorCanvas(QScrollArea):
 
         self._flow_layout.addWidget(self._empty_box)
 
-        self._add_bar = _AddBlockBar(self._flow_container)
-        self._add_bar.add_requested.connect(self._on_add_bar_clicked)
-        self._flow_layout.addWidget(self._add_bar)
-
         self._flow_layout.addStretch(1)
 
         self._drop_indicator = QFrame(self._flow_container)
@@ -618,7 +716,8 @@ class EditorCanvas(QScrollArea):
         host_layout.addWidget(self._flow_container, 0, Qt.AlignmentFlag.AlignTop)
         host_layout.addStretch(1)
 
-        self.setWidget(self._host)
+        self._scroll.setWidget(self._host)
+        outer_root.addWidget(self._scroll, 1)
         self.retranslate_ui()
 
     def _characters_provider(self) -> List[CharacterAsset]:
@@ -1085,6 +1184,7 @@ class EditorCanvas(QScrollArea):
         target_w = max(240, min(max_w, vp_w - self.SIDE_MARGIN * 2))
         if self._flow_container.width() != target_w:
             self._flow_container.setFixedWidth(target_w)
+        self._sticky_inner.setMaximumWidth(target_w)
         if target_w != self._last_reflow_width:
             self._reflow_timer.start()
 
@@ -1295,19 +1395,35 @@ class EditorCanvas(QScrollArea):
         self._refresh_add_bar_hint()
         card.recalculate_height()
 
+        appended_at_end = (insert_idx == len(self._project.blocks) - 1)
         if focus:
             self.set_active_block(new_block.id)
-            QTimer.singleShot(0, lambda c=card: self._focus_and_reveal(c))
+            QTimer.singleShot(
+                20 if appended_at_end else 0,
+                lambda c=card, end=appended_at_end: self._focus_and_reveal(c, smooth_to_end=end),
+            )
 
         self.project_modified.emit()
         return new_block
 
-    def _focus_and_reveal(self, card: BlockCard) -> None:
+    def _focus_and_reveal(self, card: BlockCard, smooth_to_end: bool = False) -> None:
         if card.block.id not in self._cards_by_id:
             return
         card.recalculate_height()
         card.focus_primary_input(cursor_at_end=True)
-        self.ensureWidgetVisible(card, 0, 32)
+        if smooth_to_end:
+            self.scroll_to_bottom()
+            return
+        # Smoothly bring non-end cards into view if outside the visible viewport
+        vp_h = self.viewport().height()
+        top_y = card.mapTo(self._host, QPoint(0, 0)).y()
+        bot_y = top_y + card.height()
+        vbar = self.verticalScrollBar()
+        cur = vbar.value()
+        if top_y < cur + 16:
+            self.smooth_scroll_to(max(0, top_y - 24))
+        elif bot_y > cur + vp_h - 24:
+            self.smooth_scroll_to(bot_y - vp_h + 48)
 
     def _on_insert_after(self, after_block_id: str, block_type: str) -> None:
         default_char_id: Optional[str] = None
@@ -1484,6 +1600,62 @@ class EditorCanvas(QScrollArea):
         self.ensureWidgetVisible(card, 0, 32)
         self.project_modified.emit()
         return True
+
+    def get_active_block_id(self) -> Optional[str]:
+        return self._active_block_id
+
+    def insert_blocks_batch(
+        self,
+        blocks: List[ScriptBlock],
+        after_active: bool = True,
+        focus_first: bool = True,
+    ) -> int:
+        """Insert multiple blocks sequentially as a single Undo/Redo structural step."""
+        if self._project is None or not blocks:
+            return 0
+        self.before_structural_change.emit()
+        self.hide_popups()
+
+        insert_idx = len(self._project.blocks)
+        if after_active and self._active_block_id:
+            for idx, b in enumerate(self._project.blocks):
+                if b.id == self._active_block_id:
+                    insert_idx = idx + 1
+                    break
+
+        first_card: Optional[BlockCard] = None
+        for offset, blk in enumerate(blocks):
+            pos = insert_idx + offset
+            self._project.blocks.insert(pos, blk)
+            card = self._create_card(blk)
+            self._cards.insert(pos, card)
+            self._cards_by_id[blk.id] = card
+            if first_card is None:
+                first_card = card
+
+        # Expand enclosing scene if collapsed so newly inserted blocks are visible
+        if any(b.type != "scene" for b in blocks):
+            for back_i in range(insert_idx - 1, -1, -1):
+                if self._project.blocks[back_i].type == "scene":
+                    self._collapsed_scenes.discard(self._project.blocks[back_i].id)
+                    break
+
+        self._sync_scene_groups()
+        self.refresh_scene_numbers()
+        self._update_empty_hint()
+        self.apply_view_filters()
+        self._refresh_add_bar_hint()
+        for blk in blocks:
+            c = self._cards_by_id.get(blk.id)
+            if c is not None:
+                c.recalculate_height()
+
+        if focus_first and first_card is not None:
+            self.set_active_block(first_card.block.id)
+            QTimer.singleShot(0, lambda c=first_card: self._focus_and_reveal(c))
+
+        self.project_modified.emit()
+        return len(blocks)
 
     def get_active_focus_state(self) -> Tuple[Optional[str], str, int]:
         if self._active_block_id and self._active_block_id in self._cards_by_id:

@@ -1,69 +1,107 @@
-"""Unified frameless settings dialog: portable storage path, migration, language & theme."""
+"""Unified frameless settings dialog: general/storage/updates and AI API presets."""
 
 from __future__ import annotations
 
+import uuid
 from pathlib import Path
-from typing import Optional
+from typing import List, Optional
 
 from PySide6.QtCore import QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
+    QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
+    QFrame,
     QGroupBox,
     QHBoxLayout,
     QLabel,
     QLineEdit,
     QPushButton,
     QSlider,
+    QTabWidget,
+    QVBoxLayout,
     QWidget,
 )
 
+from core.ai_client import AIClientService, AIProfile, default_ai_profiles
 from core.config import ConfigManager
 from core.i18n import i18n, tr
+from core.paths import get_resource_path
 from core.storage import StorageManager
 from core.updater import CloudUpdater, UpdateState
-from core.version import APP_VERSION, GITHUB_RELEASES_URL
+from core.version import (
+    APP_VERSION,
+    AUTHOR_BILIBILI_URL,
+    AUTHOR_HANDLE,
+    AUTHOR_NAME,
+    GITHUB_RELEASES_URL,
+    GITHUB_REPO_URL,
+)
 from ui.icons import get_icon
 from ui.theme import MAX_UI_SCALE, MIN_UI_SCALE, theme_manager
+from ui.widgets.avatar_label import AvatarLabel
 from ui.widgets.custom_dialogs import (
     BaseStyledDialog,
     StyledChoiceDialog,
     StyledMessageDialog,
 )
+from ui.widgets.persistent_popup import PersistentMenu
 
 
 class SettingsDialog(BaseStyledDialog):
-    """Frameless settings modal with live language/theme switching and safe migration."""
+    """Frameless settings modal with General/Updates tab and AI API configuration tab."""
 
     storage_dir_changed = Signal(str, bool)
     open_update_modal_requested = Signal()
+    ai_config_changed = Signal()
 
     def __init__(
         self,
         storage_manager: StorageManager,
         config_manager: Optional[ConfigManager] = None,
         updater: Optional[CloudUpdater] = None,
+        initial_tab: str = "general",
         parent: Optional[QWidget] = None,
     ) -> None:
         super().__init__(tr("settings.title"), parent)
         self._storage = storage_manager
         self._config_manager = config_manager
         self._updater = updater
+        self._initial_tab = initial_tab
         self._syncing_combos = False
         self._syncing_scale = False
+        self._syncing_ai = False
         self._pending_scale = theme_manager.scale
         self._scale_timer = QTimer(self)
         self._scale_timer.setSingleShot(True)
         self._scale_timer.setInterval(40)
         self._scale_timer.timeout.connect(lambda: theme_manager.set_scale(self._pending_scale))
-        self.setMinimumWidth(540)
+
+        self._ai_client = AIClientService(self)
+        self._ai_client.test_connection_finished.connect(self._on_ai_test_finished)
+        self._ai_profiles: List[AIProfile] = []
+        if self._config_manager is not None:
+            self._ai_profiles = [
+                AIProfile.from_dict(p) for p in self._config_manager.config.ai_profiles
+            ]
+        if not self._ai_profiles:
+            self._ai_profiles = default_ai_profiles()
+        self._key_visible = False
+
+        self.setMinimumWidth(580)
 
         self._build_ui()
+        self._load_ai_profiles_into_combo()
         self.retranslate_ui()
         self.apply_theme()
+
+        if self._initial_tab == "ai":
+            self.tabs.setCurrentIndex(1)
+        elif self._initial_tab == "about":
+            self.tabs.setCurrentIndex(2)
 
         i18n.language_changed.connect(self.retranslate_ui)
         theme_manager.theme_changed.connect(self.apply_theme)
@@ -73,7 +111,16 @@ class SettingsDialog(BaseStyledDialog):
             self._render_update_status(self._updater.get_state())
 
     def _build_ui(self) -> None:
-        self.storage_group = QGroupBox(self._body_widget)
+        self.tabs = QTabWidget(self._body_widget)
+        self.tabs.setObjectName("SettingsTabs")
+
+        # ---- Tab 0: General & Updates ----
+        general_page = QWidget(self.tabs)
+        gen_layout = QVBoxLayout(general_page)
+        gen_layout.setContentsMargins(0, 4, 0, 0)
+        gen_layout.setSpacing(10)
+
+        self.storage_group = QGroupBox(general_page)
         storage_layout = self._group_vbox(self.storage_group)
 
         self.storage_label = QLabel(self.storage_group)
@@ -101,9 +148,9 @@ class SettingsDialog(BaseStyledDialog):
         self.storage_note = QLabel(self.storage_group)
         self.storage_note.setWordWrap(True)
         storage_layout.addWidget(self.storage_note)
-        self.content_layout.addWidget(self.storage_group)
+        gen_layout.addWidget(self.storage_group)
 
-        self.appearance_group = QGroupBox(self._body_widget)
+        self.appearance_group = QGroupBox(general_page)
         form = QFormLayout(self.appearance_group)
         form.setSpacing(10)
 
@@ -142,10 +189,16 @@ class SettingsDialog(BaseStyledDialog):
         scale_row.addWidget(self.scale_reset_btn)
         form.addRow(self.scale_label, scale_row)
 
-        self.content_layout.addWidget(self.appearance_group)
+        self.close_to_tray_cb = QCheckBox(self.appearance_group)
+        if self._config_manager is not None:
+            self.close_to_tray_cb.setChecked(self._config_manager.config.close_to_tray)
+        else:
+            self.close_to_tray_cb.setChecked(True)
+        self.close_to_tray_cb.toggled.connect(self._on_close_to_tray_toggled)
+        form.addRow("", self.close_to_tray_cb)
+        gen_layout.addWidget(self.appearance_group)
 
-        # Cloud Update & About group
-        self.update_group = QGroupBox(self._body_widget)
+        self.update_group = QGroupBox(general_page)
         upd_layout = self._group_vbox(self.update_group)
 
         self.version_lbl = QLabel(self.update_group)
@@ -185,8 +238,203 @@ class SettingsDialog(BaseStyledDialog):
         upd_btn_row.addWidget(self.releases_btn)
         upd_btn_row.addWidget(self.update_status_lbl, 1)
         upd_layout.addLayout(upd_btn_row)
+        gen_layout.addWidget(self.update_group)
+        gen_layout.addStretch(1)
 
-        self.content_layout.addWidget(self.update_group)
+        # ---- Tab 1: AI API ----
+        ai_page = QWidget(self.tabs)
+        ai_layout = QVBoxLayout(ai_page)
+        ai_layout.setContentsMargins(0, 4, 0, 0)
+        ai_layout.setSpacing(10)
+
+        self.ai_group = QGroupBox(ai_page)
+        ai_inner = self._group_vbox(self.ai_group)
+
+        sel_row = QHBoxLayout()
+        sel_row.setSpacing(8)
+        self.ai_profile_lbl = QLabel(self.ai_group)
+        self.ai_profile_combo = QComboBox(self.ai_group)
+        self.ai_profile_combo.currentIndexChanged.connect(self._on_ai_profile_selected)
+        self.ai_add_btn = QPushButton(self.ai_group)
+        self.ai_add_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.ai_add_btn.clicked.connect(self._show_add_preset_menu)
+        self.ai_del_btn = QPushButton(self.ai_group)
+        self.ai_del_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.ai_del_btn.clicked.connect(self._on_delete_ai_profile)
+        sel_row.addWidget(self.ai_profile_lbl)
+        sel_row.addWidget(self.ai_profile_combo, 1)
+        sel_row.addWidget(self.ai_add_btn)
+        sel_row.addWidget(self.ai_del_btn)
+        ai_inner.addLayout(sel_row)
+
+        ai_form = QFormLayout()
+        ai_form.setSpacing(9)
+
+        self.ai_name_lbl = QLabel(self.ai_group)
+        self.ai_name_edit = QLineEdit(self.ai_group)
+        self.ai_name_edit.textChanged.connect(self._on_ai_field_changed)
+        ai_form.addRow(self.ai_name_lbl, self.ai_name_edit)
+
+        self.ai_url_lbl = QLabel(self.ai_group)
+        self.ai_url_edit = QLineEdit(self.ai_group)
+        self.ai_url_edit.textChanged.connect(self._on_ai_field_changed)
+        ai_form.addRow(self.ai_url_lbl, self.ai_url_edit)
+
+        self.ai_key_lbl = QLabel(self.ai_group)
+        key_row = QHBoxLayout()
+        key_row.setSpacing(6)
+        self.ai_key_edit = QLineEdit(self.ai_group)
+        self.ai_key_edit.setEchoMode(QLineEdit.EchoMode.Password)
+        self.ai_key_edit.textChanged.connect(self._on_ai_field_changed)
+        self.ai_key_toggle_btn = QPushButton(self.ai_group)
+        self.ai_key_toggle_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.ai_key_toggle_btn.clicked.connect(self._toggle_api_key_visibility)
+        key_row.addWidget(self.ai_key_edit, 1)
+        key_row.addWidget(self.ai_key_toggle_btn)
+        ai_form.addRow(self.ai_key_lbl, key_row)
+
+        self.ai_model_lbl = QLabel(self.ai_group)
+        self.ai_model_edit = QLineEdit(self.ai_group)
+        self.ai_model_edit.textChanged.connect(self._on_ai_field_changed)
+        ai_form.addRow(self.ai_model_lbl, self.ai_model_edit)
+
+        self.ai_temp_lbl = QLabel(self.ai_group)
+        self.ai_temp_spin = QDoubleSpinBox(self.ai_group)
+        self.ai_temp_spin.setRange(0.0, 2.0)
+        self.ai_temp_spin.setSingleStep(0.1)
+        self.ai_temp_spin.setDecimals(2)
+        self.ai_temp_spin.valueChanged.connect(self._on_ai_field_changed)
+        ai_form.addRow(self.ai_temp_lbl, self.ai_temp_spin)
+        ai_inner.addLayout(ai_form)
+
+        self.ai_vision_cb = QCheckBox(self.ai_group)
+        self.ai_vision_cb.toggled.connect(self._on_ai_field_changed)
+        ai_inner.addWidget(self.ai_vision_cb)
+
+        test_row = QHBoxLayout()
+        test_row.setSpacing(8)
+        self.ai_test_btn = QPushButton(self.ai_group)
+        self.ai_test_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.ai_test_btn.clicked.connect(self._on_test_ai_connection)
+        self.ai_test_status_lbl = QLabel(self.ai_group)
+        self.ai_test_status_lbl.setWordWrap(True)
+        test_row.addWidget(self.ai_test_btn)
+        test_row.addWidget(self.ai_test_status_lbl, 1)
+        ai_inner.addLayout(test_row)
+
+        self.ai_note_lbl = QLabel(self.ai_group)
+        self.ai_note_lbl.setWordWrap(True)
+        ai_inner.addWidget(self.ai_note_lbl)
+
+        ai_layout.addWidget(self.ai_group)
+        ai_layout.addStretch(1)
+
+        # ---- Tab 2: About ----
+        about_page = QWidget(self.tabs)
+        about_layout = QVBoxLayout(about_page)
+        about_layout.setContentsMargins(0, 6, 0, 0)
+        about_layout.setSpacing(12)
+
+        app_card = QFrame(about_page)
+        app_card.setObjectName("AboutAppCard")
+        app_card_lay = QVBoxLayout(app_card)
+        app_card_lay.setContentsMargins(18, 16, 18, 16)
+        app_card_lay.setSpacing(10)
+
+        app_hdr = QHBoxLayout()
+        app_hdr.setSpacing(14)
+
+        self.about_app_icon = QLabel(app_card)
+        self.about_app_icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        app_hdr.addWidget(self.about_app_icon, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        app_meta = QVBoxLayout()
+        app_meta.setSpacing(3)
+        title_row = QHBoxLayout()
+        title_row.setSpacing(8)
+        self.about_app_title = QLabel(app_card)
+        self.about_app_title.setObjectName("AboutAppTitle")
+        self.about_brand_en = QLabel("XiyunScriptDesk", app_card)
+        self.about_brand_en.setObjectName("AboutAuthorHandle")
+        self.about_badge = QLabel(app_card)
+        self.about_badge.setObjectName("AboutBadge")
+        title_row.addWidget(self.about_app_title)
+        title_row.addWidget(self.about_brand_en)
+        title_row.addStretch(1)
+        title_row.addWidget(self.about_badge)
+        app_meta.addLayout(title_row)
+
+        self.about_app_subtitle = QLabel(app_card)
+        self.about_app_subtitle.setObjectName("AboutSubtitle")
+        self.about_app_subtitle.setWordWrap(True)
+        app_meta.addWidget(self.about_app_subtitle)
+        app_hdr.addLayout(app_meta, 1)
+        app_card_lay.addLayout(app_hdr)
+
+        self.about_intro_lbl = QLabel(app_card)
+        self.about_intro_lbl.setObjectName("AboutIntro")
+        self.about_intro_lbl.setWordWrap(True)
+        app_card_lay.addWidget(self.about_intro_lbl)
+        about_layout.addWidget(app_card)
+
+        author_card = QFrame(about_page)
+        author_card.setObjectName("AboutAuthorCard")
+        author_lay = QHBoxLayout(author_card)
+        author_lay.setContentsMargins(18, 16, 18, 16)
+        author_lay.setSpacing(16)
+
+        self.about_author_avatar = AvatarLabel(size=64, radius=32, parent=author_card)
+        avatar_path = get_resource_path("assets/author_avatar.png")
+        self.about_author_avatar.set_avatar(
+            image_path=avatar_path if avatar_path.is_file() else None,
+            fallback_color="#4A6FA5",
+            fallback_char="熙",
+        )
+        author_lay.addWidget(self.about_author_avatar, 0, Qt.AlignmentFlag.AlignTop)
+
+        author_info = QVBoxLayout()
+        author_info.setSpacing(6)
+        self.about_author_role = QLabel(author_card)
+        self.about_author_role.setObjectName("AboutAuthorRole")
+        author_info.addWidget(self.about_author_role)
+
+        name_row = QHBoxLayout()
+        name_row.setSpacing(8)
+        self.about_author_name = QLabel(AUTHOR_NAME, author_card)
+        self.about_author_name.setObjectName("AboutAuthorName")
+        self.about_author_handle = QLabel(AUTHOR_HANDLE, author_card)
+        self.about_author_handle.setObjectName("AboutAuthorHandle")
+        name_row.addWidget(self.about_author_name)
+        name_row.addWidget(self.about_author_handle)
+        name_row.addStretch(1)
+        author_info.addLayout(name_row)
+
+        self.about_bilibili_btn = QPushButton(author_card)
+        self.about_bilibili_btn.setObjectName("AboutLinkBtn")
+        self.about_bilibili_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.about_bilibili_btn.setToolTip(AUTHOR_BILIBILI_URL)
+        self.about_bilibili_btn.clicked.connect(
+            lambda: QDesktopServices.openUrl(QUrl(AUTHOR_BILIBILI_URL))
+        )
+        author_info.addWidget(self.about_bilibili_btn)
+
+        self.about_github_btn = QPushButton(author_card)
+        self.about_github_btn.setObjectName("AboutLinkBtn")
+        self.about_github_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.about_github_btn.setToolTip(GITHUB_REPO_URL)
+        self.about_github_btn.clicked.connect(
+            lambda: QDesktopServices.openUrl(QUrl(GITHUB_REPO_URL))
+        )
+        author_info.addWidget(self.about_github_btn)
+
+        author_lay.addLayout(author_info, 1)
+        about_layout.addWidget(author_card)
+        about_layout.addStretch(1)
+
+        self.tabs.addTab(general_page, "")
+        self.tabs.addTab(ai_page, "")
+        self.tabs.addTab(about_page, "")
+        self.content_layout.addWidget(self.tabs, 1)
 
         footer = QHBoxLayout()
         footer.addStretch(1)
@@ -198,24 +446,30 @@ class SettingsDialog(BaseStyledDialog):
         self.content_layout.addLayout(footer)
 
     @staticmethod
-    def _group_vbox(group: QGroupBox):
-        from PySide6.QtWidgets import QVBoxLayout
+    def _group_vbox(group: QGroupBox) -> QVBoxLayout:
         lay = QVBoxLayout(group)
         lay.setSpacing(10)
         return lay
+
+    # ---- General / Appearance / Updates ----
 
     def _populate_combos(self) -> None:
         self._syncing_combos = True
         try:
             self.lang_combo.clear()
+            self.lang_combo.addItem(tr("settings.lang_auto"), "auto")
             self.lang_combo.addItem(tr("settings.lang_zh"), "zh")
             self.lang_combo.addItem(tr("settings.lang_en"), "en")
-            self.lang_combo.setCurrentIndex(0 if i18n.language == "zh" else 1)
+            self.lang_combo.addItem(tr("settings.lang_ja"), "ja")
+            lang_idx = self.lang_combo.findData(i18n.mode)
+            self.lang_combo.setCurrentIndex(lang_idx if lang_idx >= 0 else 0)
 
             self.theme_combo.clear()
+            self.theme_combo.addItem(tr("settings.theme_auto"), "auto")
             self.theme_combo.addItem(tr("settings.theme_light"), "light")
             self.theme_combo.addItem(tr("settings.theme_dark"), "dark")
-            self.theme_combo.setCurrentIndex(0 if theme_manager.theme == "light" else 1)
+            theme_idx = self.theme_combo.findData(theme_manager.mode)
+            self.theme_combo.setCurrentIndex(theme_idx if theme_idx >= 0 else 0)
         finally:
             self._syncing_combos = False
 
@@ -239,6 +493,11 @@ class SettingsDialog(BaseStyledDialog):
             return
         self._pending_scale = value / 100.0
         self._scale_timer.start()
+
+    def _on_close_to_tray_toggled(self, checked: bool) -> None:
+        if self._config_manager is not None:
+            self._config_manager.config.close_to_tray = bool(checked)
+            self._config_manager.save()
 
     def _on_auto_check_toggled(self, checked: bool) -> None:
         if self._config_manager is not None:
@@ -274,7 +533,7 @@ class SettingsDialog(BaseStyledDialog):
             self.check_update_btn.setEnabled(False)
         elif state.status == "up-to-date":
             self.update_status_lbl.setText(tr("updater.up_to_date", version=APP_VERSION))
-            self.update_status_lbl.setStyleSheet(f"font-size: 11.5px; color: #258A5D;")
+            self.update_status_lbl.setStyleSheet("font-size: 11.5px; color: #258A5D;")
             self.check_update_btn.setEnabled(True)
         elif state.status in ("available", "downloading", "downloaded") and state.release is not None:
             txt = (
@@ -364,8 +623,163 @@ class SettingsDialog(BaseStyledDialog):
                 tr("settings.migrate_done_body"),
             )
 
+    # ---- AI API Presets ----
+
+    def _current_ai_profile(self) -> Optional[AIProfile]:
+        idx = self.ai_profile_combo.currentIndex()
+        if 0 <= idx < len(self._ai_profiles):
+            return self._ai_profiles[idx]
+        return None
+
+    def _load_ai_profiles_into_combo(self, select_id: Optional[str] = None) -> None:
+        target_id = select_id or (
+            self._config_manager.config.active_ai_profile_id if self._config_manager else ""
+        )
+        self._syncing_ai = True
+        try:
+            self.ai_profile_combo.clear()
+            target_idx = 0
+            for idx, prof in enumerate(self._ai_profiles):
+                self.ai_profile_combo.addItem(prof.name, prof.id)
+                if prof.id == target_id:
+                    target_idx = idx
+            if self._ai_profiles:
+                self.ai_profile_combo.setCurrentIndex(target_idx)
+        finally:
+            self._syncing_ai = False
+        self._populate_ai_form()
+
+    def _populate_ai_form(self) -> None:
+        prof = self._current_ai_profile()
+        self._syncing_ai = True
+        try:
+            if prof is None:
+                return
+            self.ai_name_edit.setText(prof.name)
+            self.ai_url_edit.setText(prof.base_url)
+            self.ai_key_edit.setText(prof.api_key)
+            self.ai_model_edit.setText(prof.model)
+            self.ai_temp_spin.setValue(float(prof.temperature))
+            self.ai_vision_cb.setChecked(bool(prof.supports_vision))
+            self.ai_del_btn.setEnabled(len(self._ai_profiles) > 1)
+            self.ai_test_status_lbl.clear()
+        finally:
+            self._syncing_ai = False
+
+    def _on_ai_profile_selected(self, index: int) -> None:
+        if self._syncing_ai or index < 0 or index >= len(self._ai_profiles):
+            return
+        self._populate_ai_form()
+        self._persist_ai_profiles(active_id=self._ai_profiles[index].id)
+
+    def _on_ai_field_changed(self, *_: object) -> None:
+        if self._syncing_ai:
+            return
+        prof = self._current_ai_profile()
+        if prof is None:
+            return
+        prof.name = self.ai_name_edit.text().strip() or prof.id
+        prof.base_url = self.ai_url_edit.text().strip()
+        prof.api_key = self.ai_key_edit.text().strip()
+        prof.model = self.ai_model_edit.text().strip()
+        prof.temperature = round(float(self.ai_temp_spin.value()), 2)
+        prof.supports_vision = bool(self.ai_vision_cb.isChecked())
+        idx = self.ai_profile_combo.currentIndex()
+        if idx >= 0:
+            self._syncing_ai = True
+            self.ai_profile_combo.setItemText(idx, prof.name)
+            self._syncing_ai = False
+        self._persist_ai_profiles(active_id=prof.id)
+
+    def _persist_ai_profiles(self, active_id: Optional[str] = None) -> None:
+        if self._config_manager is None:
+            return
+        self._config_manager.config.ai_profiles = [p.to_dict() for p in self._ai_profiles]
+        if active_id:
+            self._config_manager.config.active_ai_profile_id = active_id
+        self._config_manager.save()
+        self.ai_config_changed.emit()
+
+    def _show_add_preset_menu(self) -> None:
+        templates = [
+            ("ai.cfg_add_deepseek", "DeepSeek Chat", "https://api.deepseek.com/v1", "deepseek-chat", False),
+            ("ai.cfg_add_ollama", "Ollama 本地模型", "http://127.0.0.1:11434/v1", "qwen2.5vl:7b", True),
+            ("ai.cfg_add_lmstudio", "LM Studio 本地模型", "http://127.0.0.1:1234/v1", "local-model", True),
+            ("ai.cfg_add_custom", "Custom OpenAI API", "https://api.openai.com/v1", "", False),
+        ]
+
+        def _populate(menu: PersistentMenu) -> None:
+            for key, name, url, model, vision in templates:
+                menu.add_item(
+                    tr(key),
+                    callback=lambda n=name, u=url, m=model, v=vision: self._add_ai_preset(n, u, m, v),
+                )
+
+        PersistentMenu.toggle_for(self.ai_add_btn, _populate, prefer_above=False, min_width=210)
+
+    def _add_ai_preset(self, name: str, base_url: str, model: str, vision: bool) -> None:
+        new_prof = AIProfile(
+            id=f"prof_{uuid.uuid4().hex[:8]}",
+            name=name,
+            base_url=base_url,
+            api_key="",
+            model=model,
+            supports_vision=vision,
+            temperature=0.7,
+        )
+        self._ai_profiles.append(new_prof)
+        self._load_ai_profiles_into_combo(select_id=new_prof.id)
+        self._persist_ai_profiles(active_id=new_prof.id)
+
+    def _on_delete_ai_profile(self) -> None:
+        if len(self._ai_profiles) <= 1:
+            return
+        prof = self._current_ai_profile()
+        if prof is None:
+            return
+        if not StyledMessageDialog.confirm(
+            self,
+            tr("ai.cfg_delete_preset"),
+            tr("ai.cfg_delete_confirm", name=prof.name),
+            confirm_text=tr("ai.cfg_delete_preset"),
+            danger=True,
+        ):
+            return
+        self._ai_profiles = [p for p in self._ai_profiles if p.id != prof.id]
+        next_id = self._ai_profiles[0].id
+        self._load_ai_profiles_into_combo(select_id=next_id)
+        self._persist_ai_profiles(active_id=next_id)
+
+    def _toggle_api_key_visibility(self) -> None:
+        self._key_visible = not self._key_visible
+        self.ai_key_edit.setEchoMode(
+            QLineEdit.EchoMode.Normal if self._key_visible else QLineEdit.EchoMode.Password
+        )
+        self.ai_key_toggle_btn.setText(tr("ai.cfg_hide_key" if self._key_visible else "ai.cfg_show_key"))
+
+    def _on_test_ai_connection(self) -> None:
+        prof = self._current_ai_profile()
+        if prof is None:
+            return
+        p = theme_manager.palette
+        self.ai_test_btn.setEnabled(False)
+        self.ai_test_status_lbl.setText(tr("ai.cfg_testing"))
+        self.ai_test_status_lbl.setStyleSheet(f"font-size: 11.5px; color: {p.accent};")
+        self._ai_client.test_connection_async(prof)
+
+    def _on_ai_test_finished(self, ok: bool, message: str) -> None:
+        p = theme_manager.palette
+        self.ai_test_btn.setEnabled(True)
+        self.ai_test_status_lbl.setText(message)
+        color = "#258A5D" if ok else p.danger
+        self.ai_test_status_lbl.setStyleSheet(f"font-size: 11.5px; color: {color};")
+
     def retranslate_ui(self, *_: object) -> None:
         self.setWindowTitle(tr("settings.title"))
+        self.tabs.setTabText(0, tr("settings.tab_general"))
+        self.tabs.setTabText(1, tr("settings.tab_ai"))
+        self.tabs.setTabText(2, tr("settings.tab_about"))
+
         self.storage_group.setTitle(tr("settings.group_storage"))
         self.storage_label.setText(tr("settings.storage_label"))
         self.open_folder_btn.setText(tr("settings.open_folder"))
@@ -378,6 +792,7 @@ class SettingsDialog(BaseStyledDialog):
         self.scale_slider.setToolTip(tr("scale.tooltip"))
         self.scale_reset_btn.setText(tr("scale.reset"))
         self.scale_reset_btn.setToolTip(tr("scale.reset_tip"))
+        self.close_to_tray_cb.setText(tr("settings.close_to_tray"))
         self.update_group.setTitle(tr("settings.group_update"))
         self.auto_check_cb.setText(tr("updater.auto_check"))
         self.mirror_lbl.setText(tr("updater.mirror_label"))
@@ -390,15 +805,61 @@ class SettingsDialog(BaseStyledDialog):
             self.version_lbl.setText(
                 tr("updater.current_version", version=APP_VERSION, mode=tr("updater.mode_dev"))
             )
+
+        self.ai_group.setTitle(tr("ai.cfg_group_profile"))
+        self.ai_profile_lbl.setText(tr("ai.cfg_profile_label"))
+        self.ai_add_btn.setText(tr("ai.cfg_add_preset"))
+        self.ai_del_btn.setText(tr("ai.cfg_delete_preset"))
+        self.ai_name_lbl.setText(tr("ai.cfg_name_label"))
+        self.ai_url_lbl.setText(tr("ai.cfg_base_url_label"))
+        self.ai_url_edit.setPlaceholderText(tr("ai.cfg_base_url_tip"))
+        self.ai_key_lbl.setText(tr("ai.cfg_api_key_label"))
+        self.ai_key_edit.setPlaceholderText(tr("ai.cfg_api_key_placeholder"))
+        self.ai_key_toggle_btn.setText(tr("ai.cfg_hide_key" if self._key_visible else "ai.cfg_show_key"))
+        self.ai_model_lbl.setText(tr("ai.cfg_model_label"))
+        self.ai_model_edit.setPlaceholderText(tr("ai.cfg_model_placeholder"))
+        self.ai_temp_lbl.setText(tr("ai.cfg_temp_label"))
+        self.ai_vision_cb.setText(tr("ai.cfg_vision_check"))
+        self.ai_test_btn.setText(tr("ai.cfg_test_btn"))
+        self.ai_note_lbl.setText(tr("ai.cfg_note"))
+
+        self.about_app_title.setText(tr("app.brand"))
+        self.about_badge.setText(f"v{APP_VERSION} · {tr('about.license_badge')}")
+        self.about_app_subtitle.setText(tr("about.app_subtitle"))
+        self.about_intro_lbl.setText(tr("about.app_intro"))
+        self.about_author_role.setText(tr("about.author_section"))
+        bili_short = AUTHOR_BILIBILI_URL.removeprefix("https://")
+        gh_short = GITHUB_REPO_URL.removeprefix("https://")
+        self.about_bilibili_btn.setText(f"  {tr('about.link_bilibili')}   ·   {bili_short}")
+        self.about_github_btn.setText(f"  {tr('about.link_github')}   ·   {gh_short}")
+
         self.close_btn.setText(tr("settings.close"))
         self._populate_combos()
 
     def apply_theme(self, *_: object) -> None:
         p = theme_manager.palette
+        s = theme_manager.scaled
         self.open_folder_btn.setIcon(get_icon("folder", p.text_primary, 15, self))
         self.check_update_btn.setIcon(get_icon("refresh", p.text_primary, 14, self))
         self.releases_btn.setIcon(get_icon("external_link", p.text_secondary, 14, self))
+        self.ai_test_btn.setIcon(get_icon("sparkles", p.accent, 14, self))
         self.storage_note.setStyleSheet(f"font-size: 11px; color: {p.text_secondary};")
+        self.ai_note_lbl.setStyleSheet(f"font-size: 11px; color: {p.text_secondary};")
+
+        app_icon_sz = s(56, 44)
+        self.about_app_icon.setFixedSize(app_icon_sz, app_icon_sz)
+        icon_path = get_resource_path("assets/app_icon.png")
+        if icon_path.is_file():
+            from PySide6.QtGui import QIcon
+
+            self.about_app_icon.setPixmap(QIcon(str(icon_path)).pixmap(QSize(app_icon_sz, app_icon_sz)))
+        av_sz = s(64, 52)
+        self.about_author_avatar.set_avatar_size(av_sz, av_sz // 2)
+        ic_link = s(16, 13)
+        self.about_bilibili_btn.setIconSize(QSize(ic_link, ic_link))
+        self.about_bilibili_btn.setIcon(get_icon("bilibili", p.accent, ic_link, self))
+        self.about_github_btn.setIconSize(QSize(ic_link, ic_link))
+        self.about_github_btn.setIcon(get_icon("github", p.text_primary, ic_link, self))
 
     def done(self, result: int) -> None:  # type: ignore[override]
         self._scale_timer.stop()

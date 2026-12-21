@@ -12,6 +12,7 @@ python -m PyInstaller ^
   --icon assets\app_icon.ico ^
   --add-data "assets\app_icon.ico;assets" ^
   --add-data "assets\app_icon.png;assets" ^
+  --add-data "assets\author_avatar.png;assets" ^
   --hidden-import PySide6.QtSvg ^
   --exclude-module PySide6.QtWebEngineCore ^
   --exclude-module PySide6.QtWebEngineWidgets ^

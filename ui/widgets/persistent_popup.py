@@ -1,0 +1,652 @@
+"""Screenshot-safe in-window overlays and toggleable menus (survive Ctrl+Alt+A).
+
+Unlike Win32 Qt.WindowType.Popup / QMenu windows, PersistentOverlay widgets are
+child frames raised inside the top-level QMainWindow/QDialog. Because they do not
+rely on native popup grab semantics, ApplicationDeactivate / WindowDeactivate
+events triggered by external screenshot tools (WeChat, QQ, Snipaste, Snipping
+Tool) never dismiss them prematurely.
+"""
+
+from __future__ import annotations
+
+import time
+from typing import Callable, List, Optional, Tuple
+
+from PySide6.QtCore import QEvent, QPoint, QRect, QSize, Qt
+from PySide6.QtGui import QColor, QGuiApplication, QIcon, QKeyEvent, QMouseEvent
+from PySide6.QtWidgets import (
+    QApplication,
+    QFrame,
+    QGraphicsDropShadowEffect,
+    QHBoxLayout,
+    QLabel,
+    QScrollArea,
+    QSizePolicy,
+    QVBoxLayout,
+    QWidget,
+)
+
+from ui.icons import get_icon
+from ui.theme import theme_manager
+
+_ACTIVE_OVERLAYS: List["PersistentOverlay"] = []
+_LAST_ANCHOR_DISMISS: Tuple[int, float] = (0, 0.0)
+_SUPPRESS_RELEASE_UNTIL: Tuple[int, float] = (0, 0.0)
+
+
+def _is_same_or_descendant(widget: Optional[QWidget], ancestor: Optional[QWidget]) -> bool:
+    if widget is None or ancestor is None:
+        return False
+    cur: Optional[QWidget] = widget
+    while cur is not None:
+        if cur is ancestor:
+            return True
+        cur = cur.parentWidget()
+    return False
+
+
+def _widget_at_global(global_pos: QPoint) -> Optional[QWidget]:
+    app = QApplication.instance()
+    if app is None:
+        return None
+    return app.widgetAt(global_pos)
+
+
+class PersistentOverlay(QFrame):
+    """In-window floating overlay immune to ApplicationDeactivate / screenshot focus loss."""
+
+    def __init__(self, host_window: QWidget, anchor: Optional[QWidget] = None) -> None:
+        super().__init__(host_window)
+        self._host_window = host_window
+        self._anchor_widget = anchor
+        self._position_widget: Optional[QWidget] = None
+        self._child_overlays: List["PersistentOverlay"] = []
+        self._parent_overlay: Optional["PersistentOverlay"] = None
+        self._installed_filter = False
+        self._is_closing = False
+        self._auto_destroy_on_close = False
+        self._last_prefer_above = False
+        self._last_offset_y = 4
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+
+    @classmethod
+    def close_all(cls) -> None:
+        for ov in list(_ACTIVE_OVERLAYS):
+            ov.dismiss()
+
+    @classmethod
+    def is_open_for(cls, anchor: QWidget) -> bool:
+        return any(
+            ov.isVisible() and ov._anchor_widget is anchor for ov in _ACTIVE_OVERLAYS
+        )
+
+    @classmethod
+    def was_just_toggled_closed(cls, anchor: QWidget, window_sec: float = 0.28) -> bool:
+        aid, ts = _LAST_ANCHOR_DISMISS
+        return aid == id(anchor) and (time.monotonic() - ts) < window_sec
+
+    def _register_overlay(self) -> None:
+        if self not in _ACTIVE_OVERLAYS:
+            _ACTIVE_OVERLAYS.append(self)
+        app = QApplication.instance()
+        if app is not None and not self._installed_filter:
+            app.installEventFilter(self)
+            self._installed_filter = True
+
+    def _unregister_overlay(self) -> None:
+        if self in _ACTIVE_OVERLAYS:
+            _ACTIVE_OVERLAYS.remove(self)
+        app = QApplication.instance()
+        if app is not None and self._installed_filter:
+            try:
+                app.removeEventFilter(self)
+            except RuntimeError:
+                pass
+            self._installed_filter = False
+
+    def attach_child_overlay(self, child: "PersistentOverlay") -> None:
+        child._parent_overlay = self
+        if child not in self._child_overlays:
+            self._child_overlays.append(child)
+
+    def _contains_widget_in_tree(self, target: Optional[QWidget]) -> bool:
+        if _is_same_or_descendant(target, self):
+            return True
+        return any(child._contains_widget_in_tree(target) for child in self._child_overlays)
+
+    def _close_children(self) -> None:
+        for child in list(self._child_overlays):
+            child.dismiss()
+        self._child_overlays.clear()
+
+    def root_overlay(self) -> "PersistentOverlay":
+        cur: PersistentOverlay = self
+        while cur._parent_overlay is not None:
+            cur = cur._parent_overlay
+        return cur
+
+    def dismiss(self, from_anchor_click: bool = False) -> None:
+        global _LAST_ANCHOR_DISMISS, _SUPPRESS_RELEASE_UNTIL
+        if self._is_closing:
+            return
+        self._is_closing = True
+        try:
+            self._close_children()
+            if from_anchor_click and self._anchor_widget is not None:
+                now = time.monotonic()
+                _LAST_ANCHOR_DISMISS = (id(self._anchor_widget), now)
+                _SUPPRESS_RELEASE_UNTIL = (id(self._anchor_widget), now + 0.35)
+            self._unregister_overlay()
+            self.hide()
+            if self._auto_destroy_on_close:
+                self.setParent(None)
+                self.deleteLater()
+        finally:
+            self._is_closing = False
+
+    def dismiss_tree(self, from_anchor_click: bool = False) -> None:
+        self.root_overlay().dismiss(from_anchor_click=from_anchor_click)
+
+    def position_near(
+        self,
+        anchor: QWidget,
+        prefer_above: bool = False,
+        offset_y: int = 4,
+        position_anchor: Optional[QWidget] = None,
+    ) -> None:
+        self._anchor_widget = anchor
+        self._position_widget = position_anchor or anchor
+        self._last_prefer_above = prefer_above
+        self._last_offset_y = offset_y
+        self.adjustSize()
+
+        host = self._host_window
+        host_rect = host.rect()
+        ref = self._position_widget
+        top_left_global = ref.mapToGlobal(QPoint(0, 0))
+        top_left_host = host.mapFromGlobal(top_left_global)
+        anchor_rect = QRect(top_left_host, ref.size())
+
+        ov_w = self.width()
+        ov_h = self.height()
+        margin = 8
+
+        x = anchor_rect.left()
+        if x + ov_w > host_rect.right() - margin:
+            x = anchor_rect.right() - ov_w
+        x = max(host_rect.left() + margin, min(x, host_rect.right() - ov_w - margin))
+
+        space_below = host_rect.bottom() - anchor_rect.bottom() - offset_y - margin
+        space_above = anchor_rect.top() - host_rect.top() - offset_y - margin
+        if prefer_above:
+            if space_above >= ov_h or space_above >= space_below:
+                y = anchor_rect.top() - ov_h - offset_y
+            else:
+                y = anchor_rect.bottom() + offset_y
+        else:
+            if space_below >= ov_h or space_below >= space_above:
+                y = anchor_rect.bottom() + offset_y
+            else:
+                y = anchor_rect.top() - ov_h - offset_y
+
+        y = max(host_rect.top() + margin, min(y, host_rect.bottom() - ov_h - margin))
+        self.move(QPoint(x, y))
+        self._register_overlay()
+        self.show()
+        self.raise_()
+
+    def position_at_global(self, global_pos: QPoint) -> None:
+        self.adjustSize()
+        host = self._host_window
+        host_rect = host.rect()
+        pt = host.mapFromGlobal(global_pos)
+        margin = 8
+        x = max(host_rect.left() + margin, min(pt.x(), host_rect.right() - self.width() - margin))
+        y = max(host_rect.top() + margin, min(pt.y(), host_rect.bottom() - self.height() - margin))
+        self.move(QPoint(x, y))
+        self._register_overlay()
+        self.show()
+        self.raise_()
+
+    def position_beside_row(self, row_widget: QWidget) -> None:
+        self.adjustSize()
+        host = self._host_window
+        host_rect = host.rect()
+        tl = host.mapFromGlobal(row_widget.mapToGlobal(QPoint(0, 0)))
+        row_rect = QRect(tl, row_widget.size())
+        margin = 8
+        x = row_rect.right() + 2
+        if x + self.width() > host_rect.right() - margin:
+            x = row_rect.left() - self.width() - 2
+        x = max(host_rect.left() + margin, min(x, host_rect.right() - self.width() - margin))
+        y = max(host_rect.top() + margin, min(row_rect.top() - 4, host_rect.bottom() - self.height() - margin))
+        self.move(QPoint(x, y))
+        self._register_overlay()
+        self.show()
+        self.raise_()
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:  # type: ignore[override]
+        # Consume clicks on overlay background/padding so they never bubble up to host_window
+        event.accept()
+
+    def eventFilter(self, watched, event) -> bool:  # type: ignore[override]
+        if not self.isVisible() or self._is_closing:
+            return False
+        etype = event.type()
+
+        # Deliberately IGNORE ApplicationDeactivate / WindowDeactivate so screenshots keep menus open!
+        if etype in (QEvent.Type.ApplicationDeactivate, QEvent.Type.WindowDeactivate):
+            return False
+
+        # Only root overlay manages global click/Escape dismissal
+        if self._parent_overlay is not None:
+            return False
+
+        if etype == QEvent.Type.Resize and watched is self._host_window:
+            if self._anchor_widget is not None and self._anchor_widget.isVisible():
+                self.position_near(
+                    self._anchor_widget,
+                    prefer_above=self._last_prefer_above,
+                    offset_y=self._last_offset_y,
+                    position_anchor=self._position_widget,
+                )
+            else:
+                self.dismiss_tree()
+            return False
+
+        if etype == QEvent.Type.KeyPress and isinstance(event, QKeyEvent):
+            if event.key() == Qt.Key.Key_Escape:
+                self.dismiss_tree()
+                return True
+
+        if etype == QEvent.Type.MouseButtonRelease and isinstance(event, QMouseEvent):
+            aid, until_ts = _SUPPRESS_RELEASE_UNTIL
+            if aid and time.monotonic() < until_ts:
+                if isinstance(watched, QWidget) and id(watched) == aid:
+                    return True
+                hit = _widget_at_global(event.globalPosition().toPoint())
+                if self._anchor_widget is not None and _is_same_or_descendant(hit, self._anchor_widget):
+                    return True
+
+        if etype == QEvent.Type.MouseButtonPress and isinstance(event, QMouseEvent):
+            global_pt = event.globalPosition().toPoint()
+            hit = _widget_at_global(global_pt)
+            if self._contains_widget_in_tree(hit):
+                return False
+            # Also tolerate Qt dispatching to child window coordinates directly
+            if isinstance(watched, QWidget) and self._contains_widget_in_tree(watched):
+                return False
+            if self._anchor_widget is not None and (
+                _is_same_or_descendant(hit, self._anchor_widget)
+                or (isinstance(watched, QWidget) and _is_same_or_descendant(watched, self._anchor_widget))
+            ):
+                # Toggle closed on second click; swallow press & matching release
+                self.dismiss_tree(from_anchor_click=True)
+                return True
+            self.dismiss_tree(from_anchor_click=False)
+            return False
+
+        return False
+
+
+class _PersistentMenuItem(QFrame):
+    """Single clickable row inside a PersistentMenu."""
+
+    def __init__(
+        self,
+        menu: "PersistentMenu",
+        text: str,
+        callback: Optional[Callable[[], None]] = None,
+        icon: Optional[QIcon] = None,
+        checkable: bool = False,
+        checked: bool = False,
+        enabled: bool = True,
+        danger: bool = False,
+        keep_open: bool = False,
+        tooltip: str = "",
+        submenu: Optional["PersistentMenu"] = None,
+    ) -> None:
+        super().__init__(menu._list_host)
+        self._menu = menu
+        self._callback = callback
+        self._checkable = checkable
+        self._checked = checked
+        self._enabled = enabled
+        self._keep_open = keep_open
+        self._submenu = submenu
+
+        self.setObjectName("PersistentMenuItem")
+        self.setProperty("danger", "true" if danger else "false")
+        self.setProperty("enabled_state", "true" if enabled else "false")
+        self.setProperty("hovered", "false")
+        if tooltip:
+            self.setToolTip(tooltip)
+        if enabled:
+            self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(8, 6, 8, 6)
+        lay.setSpacing(7)
+
+        self._check_lbl = QLabel(self)
+        self._check_lbl.setFixedSize(14, 14)
+        self._check_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        if not checkable:
+            self._check_lbl.hide()
+        lay.addWidget(self._check_lbl, 0)
+
+        self._icon_lbl = QLabel(self)
+        self._icon_lbl.setFixedSize(16, 16)
+        self._icon_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        if icon is not None and not icon.isNull():
+            self._icon_lbl.setPixmap(icon.pixmap(QSize(15, 15)))
+        else:
+            self._icon_lbl.hide()
+        lay.addWidget(self._icon_lbl, 0)
+
+        self._text_lbl = QLabel(text, self)
+        self._text_lbl.setObjectName("PersistentMenuItemText")
+        self._text_lbl.setProperty("danger", "true" if danger else "false")
+        self._text_lbl.setProperty("enabled_state", "true" if enabled else "false")
+        lay.addWidget(self._text_lbl, 1)
+
+        if submenu is not None:
+            chev = QLabel(self)
+            chev.setFixedSize(12, 12)
+            chev.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            chev.setPixmap(
+                get_icon("chevron_right", theme_manager.palette.text_secondary, 12, self).pixmap(QSize(12, 12))
+            )
+            lay.addWidget(chev, 0)
+
+        self._refresh_check_icon()
+
+    def _refresh_check_icon(self) -> None:
+        if not self._checkable:
+            return
+        if self._checked:
+            self._check_lbl.setPixmap(
+                get_icon("check", theme_manager.palette.accent, 13, self).pixmap(QSize(13, 13))
+            )
+        else:
+            self._check_lbl.clear()
+
+    def enterEvent(self, event) -> None:  # type: ignore[override]
+        if self._enabled:
+            self.setProperty("hovered", "true")
+            self.style().unpolish(self)
+            self.style().polish(self)
+            if self._submenu is not None:
+                self._menu._open_submenu_for_row(self, self._submenu)
+            else:
+                self._menu._close_children()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:  # type: ignore[override]
+        self.setProperty("hovered", "false")
+        self.style().unpolish(self)
+        self.style().polish(self)
+        super().leaveEvent(event)
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:  # type: ignore[override]
+        # Accept press so Qt delivers the matching mouseReleaseEvent to this row instead of bubbling
+        event.accept()
+
+    def trigger(self) -> None:
+        if not self._enabled:
+            return
+        if self._submenu is not None:
+            self._menu._open_submenu_for_row(self, self._submenu)
+            return
+        if self._checkable:
+            self._checked = not self._checked
+            self._refresh_check_icon()
+        cb = self._callback
+        if self._keep_open:
+            if cb is not None:
+                cb()
+        else:
+            self._menu.dismiss_tree(from_anchor_click=False)
+            if cb is not None:
+                cb()
+
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:  # type: ignore[override]
+        if event.button() != Qt.MouseButton.LeftButton or not self._enabled:
+            return
+        self.trigger()
+        event.accept()
+
+
+class PersistentMenu(PersistentOverlay):
+    """Themed, scrollable, screenshot-safe in-window menu with optional flyout submenus."""
+
+    MAX_HEIGHT = 420
+
+    def __init__(
+        self,
+        host_window: QWidget,
+        anchor: Optional[QWidget] = None,
+        min_width: int = 190,
+        max_width: int = 380,
+    ) -> None:
+        super().__init__(host_window, anchor=anchor)
+        self._auto_destroy_on_close = True
+        self._min_width = min_width
+        self._max_width = max_width
+        self._active_submenu: Optional[PersistentMenu] = None
+        self._nav_items: List[_PersistentMenuItem] = []
+        self._focused_index: int = -1
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(6, 4, 6, 8)
+        outer.setSpacing(0)
+
+        self._surface = QFrame(self)
+        self._surface.setObjectName("PersistentMenu")
+        shadow = QGraphicsDropShadowEffect(self._surface)
+        shadow.setBlurRadius(18)
+        shadow.setOffset(0, 5)
+        shadow.setColor(QColor(0, 0, 0, 50 if theme_manager.theme == "light" else 130))
+        self._surface.setGraphicsEffect(shadow)
+
+        surf_lay = QVBoxLayout(self._surface)
+        surf_lay.setContentsMargins(4, 4, 4, 4)
+        surf_lay.setSpacing(0)
+
+        self._scroll = QScrollArea(self._surface)
+        self._scroll.setObjectName("TransparentScroll")
+        self._scroll.setWidgetResizable(True)
+        self._scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+
+        self._list_host = QWidget(self._scroll)
+        self._list_host.setObjectName("TransparentHost")
+        self._list_layout = QVBoxLayout(self._list_host)
+        self._list_layout.setContentsMargins(1, 1, 1, 1)
+        self._list_layout.setSpacing(2)
+        self._scroll.setWidget(self._list_host)
+        surf_lay.addWidget(self._scroll)
+        outer.addWidget(self._surface)
+
+    def add_item(
+        self,
+        text: str,
+        callback: Optional[Callable[[], None]] = None,
+        icon: Optional[QIcon] = None,
+        checkable: bool = False,
+        checked: bool = False,
+        enabled: bool = True,
+        danger: bool = False,
+        keep_open: bool = False,
+        tooltip: str = "",
+    ) -> _PersistentMenuItem:
+        row = _PersistentMenuItem(
+            self,
+            text=text,
+            callback=callback,
+            icon=icon,
+            checkable=checkable,
+            checked=checked,
+            enabled=enabled,
+            danger=danger,
+            keep_open=keep_open,
+            tooltip=tooltip,
+        )
+        self._list_layout.addWidget(row)
+        if enabled:
+            self._nav_items.append(row)
+        return row
+
+    def _set_focused_index(self, idx: int) -> None:
+        if not self._nav_items:
+            return
+        if 0 <= self._focused_index < len(self._nav_items):
+            prev = self._nav_items[self._focused_index]
+            prev.setProperty("hovered", "false")
+            prev.style().unpolish(prev)
+            prev.style().polish(prev)
+        self._focused_index = idx
+        cur = self._nav_items[idx]
+        cur.setProperty("hovered", "true")
+        cur.style().unpolish(cur)
+        cur.style().polish(cur)
+        self._scroll.ensureWidgetVisible(cur)
+
+    def eventFilter(self, watched, event) -> bool:  # type: ignore[override]
+        if (
+            self.isVisible()
+            and not self._is_closing
+            and self._parent_overlay is None
+            and event.type() == QEvent.Type.KeyPress
+            and isinstance(event, QKeyEvent)
+        ):
+            mods = event.modifiers()
+            if not (mods & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier)):
+                key = event.key()
+                if key == Qt.Key.Key_Down and self._nav_items:
+                    nxt = (self._focused_index + 1) % len(self._nav_items)
+                    self._set_focused_index(nxt)
+                    return True
+                if key == Qt.Key.Key_Up and self._nav_items:
+                    nxt = (
+                        (self._focused_index - 1) % len(self._nav_items)
+                        if self._focused_index >= 0
+                        else len(self._nav_items) - 1
+                    )
+                    self._set_focused_index(nxt)
+                    return True
+                if (
+                    key in (Qt.Key.Key_Return, Qt.Key.Key_Enter)
+                    and 0 <= self._focused_index < len(self._nav_items)
+                ):
+                    self._nav_items[self._focused_index].trigger()
+                    return True
+        return super().eventFilter(watched, event)
+
+    def add_section(self, title: str) -> QLabel:
+        lbl = QLabel(title, self._list_host)
+        lbl.setObjectName("PersistentMenuSection")
+        self._list_layout.addWidget(lbl)
+        return lbl
+
+    def add_separator(self) -> QFrame:
+        line = QFrame(self._list_host)
+        line.setObjectName("PersistentMenuDivider")
+        line.setFixedHeight(1)
+        self._list_layout.addWidget(line)
+        return line
+
+    def add_submenu(self, title: str, icon: Optional[QIcon] = None) -> "PersistentMenu":
+        sub = PersistentMenu(self._host_window, anchor=None, min_width=165, max_width=280)
+        sub._auto_destroy_on_close = False
+        sub.hide()
+        self.attach_child_overlay(sub)
+        row = _PersistentMenuItem(self, text=title, icon=icon, submenu=sub)
+        self._list_layout.addWidget(row)
+        return sub
+
+    def _open_submenu_for_row(self, row: _PersistentMenuItem, submenu: "PersistentMenu") -> None:
+        if self._active_submenu is submenu and submenu.isVisible():
+            return
+        if self._active_submenu is not None and self._active_submenu is not submenu:
+            self._active_submenu.hide()
+        self._active_submenu = submenu
+        submenu._prepare_geometry()
+        submenu.position_beside_row(row)
+
+    def _close_children(self) -> None:
+        for child in list(self._child_overlays):
+            child.hide()
+        self._active_submenu = None
+
+    def dismiss(self, from_anchor_click: bool = False) -> None:
+        for child in list(self._child_overlays):
+            child.hide()
+            child.setParent(None)
+            child.deleteLater()
+        self._child_overlays.clear()
+        self._active_submenu = None
+        super().dismiss(from_anchor_click=from_anchor_click)
+
+    def _prepare_geometry(self) -> None:
+        self._list_layout.activate()
+        self._list_host.adjustSize()
+        natural_w = max(self._min_width, min(self._max_width, self._list_host.sizeHint().width() + 24))
+        natural_h = self._list_host.sizeHint().height() + 12
+        clamped_h = min(self.MAX_HEIGHT, max(40, natural_h))
+        self._surface.setFixedWidth(natural_w)
+        self._surface.setFixedHeight(clamped_h)
+        self.adjustSize()
+
+    @classmethod
+    def toggle_for(
+        cls,
+        anchor: QWidget,
+        populate_fn: Callable[["PersistentMenu"], None],
+        prefer_above: bool = False,
+        min_width: int = 190,
+        max_width: int = 380,
+        offset_y: int = 4,
+        position_anchor: Optional[QWidget] = None,
+        select_first: bool = False,
+    ) -> Optional["PersistentMenu"]:
+        # If menu is already open for this anchor (or just dismissed by its click), close cleanly!
+        for ov in list(_ACTIVE_OVERLAYS):
+            if ov.isVisible() and ov._anchor_widget is anchor:
+                ov.dismiss_tree(from_anchor_click=True)
+                return None
+        if cls.was_just_toggled_closed(anchor):
+            return None
+
+        cls.close_all()
+        host = anchor.window()
+        menu = cls(host, anchor=anchor, min_width=min_width, max_width=max_width)
+        populate_fn(menu)
+        menu._prepare_geometry()
+        menu.position_near(
+            anchor,
+            prefer_above=prefer_above,
+            offset_y=offset_y,
+            position_anchor=position_anchor,
+        )
+        if select_first and menu._nav_items:
+            menu._set_focused_index(0)
+        return menu
+
+    @classmethod
+    def show_at(
+        cls,
+        context_widget: QWidget,
+        global_pos: QPoint,
+        populate_fn: Callable[["PersistentMenu"], None],
+        min_width: int = 180,
+        max_width: int = 320,
+    ) -> "PersistentMenu":
+        cls.close_all()
+        host = context_widget.window()
+        menu = cls(host, anchor=None, min_width=min_width, max_width=max_width)
+        populate_fn(menu)
+        menu._prepare_geometry()
+        menu.position_at_global(global_pos)
+        return menu

@@ -30,11 +30,12 @@ Designed for short-drama, animation storyboard, game dialogue, and AI video scri
 ## Key Features
 
 - **Floating Scene Group Cards**: `S01 / S02 / S03` render as elevated rounded containers wrapping every subsequent block, with collapse/expand toggles, item counts, and empty-scene guidance while keeping a flat underlying model for seamless cross-scene drag-and-drop.
-- **Five Focused Block Types**:
+- **Six Focused Block Types**:
   - **Text (`body`)**: Borderless prose flow for paragraphs or AI prompt notes.
   - **Dialogue (`dialogue`)**: Character color accent bar, rounded avatar, speaker pill, and a calm always-on mood icon (zero hover flicker; turns into a soft rounded capsule once filled).
   - **Direction (`action`)**: Muted panel for actions, environment, atmosphere, and supplementary descriptions.
-  - **Camera (`camera`)**: Shot/SFX tag presets (Close-Up, Medium, Wide, Push In, Transition, SFX, etc.) plus custom text.
+  - **Camera (`camera`)**: Integrated blue camera tag pill with permanent dropdown arrow (Close-Up, Medium, Wide, Push In, Transition, SFX, etc.) plus custom text.
+  - **Composition (`composition`)**: Integrated emerald-teal framing pill available in both the sticky global bar and per-scene quick-add bar (10 presets: Rule of Thirds, Centered, Symmetrical, Over-the-Shoulder, Low/High Angle, First-Person POV, Framed Foreground, Diagonal, Negative Space, plus custom text).
   - **Scene (`scene`)**: Auto-numbered `S01 / S02 / ...` headers with inline location and time fields.
 - **Inline `[Avatar + Name]` Reference Pills & Top Asset Strip**: Type `@` / `＠` anywhere in a line, click `+` in the character sidebar, or click a thumbnail in the top asset strip to insert a crisp high-DPI reference pill. Stored as `[[ref:<id>]]` and resolved to `@Name` on export.
 - **Social-Media-Style 1:1 Avatar Cropper**: Right-click any character to pan (with 3×3 rule-of-thirds grid while dragging), zoom (`1.0x–5.0x` via slider or mouse wheel), and preview the cropped avatar at `72×72`, `32×32`, and inline pill sizes. The full original image is preserved for future re-cropping.
@@ -42,8 +43,9 @@ Designed for short-drama, animation storyboard, game dialogue, and AI video scri
 - **Progressive Disclosure & Clean Reading Flow**: Row drag handles and right-hand action icons stay hidden until hovered or selected (retaining layout space with zero horizontal shift). Clicking blank canvas space or pressing `Esc` exits editing cleanly; adding from the bottom bar or scene quick-add bar inserts directly below the selected row.
 - **True Win32 Frameless Title Bar**: Keeps native Windows Aero Snap, double-click maximize, 8-way edge resizing, taskbar-safe maximize, and Qt 6 `PassThrough` High-DPI sharpness.
 - **Portable Offline Storage with Readable Folders**: Scripts and Copy-on-Import images live beside the executable inside `ScriptData/projects/<Project Title>/` (Windows-safe sanitization, `(2)` collision suffix, automatic migration from legacy `proj_xxx` IDs, and atomic `.tmp -> os.replace` writes).
-- **Filtering, Undo/Redo, Live Bilingual UI & Export**: Dialogue-only preview, character focus highlighting (including inline pills), live counts, 80-step global `Ctrl+Z/Y` with 800ms typing coalescing and deferred asset cleanup, instant `zh`/`en` switching, and Markdown (`.md`) / Plain Text (`.txt`) export.
+- **Filtering, Undo/Redo, Live Multilingual UI & Tray**: Dialogue-only preview, character focus highlighting (including inline pills), live counts, 80-step global `Ctrl+Z/Y` with 800ms typing coalescing and deferred asset cleanup, **instant `zh`/`en`/`ja` switching with OS auto-detection**, **Light/Dark/System theme**, **close-to-system-tray by default** (toggleable in Settings), and Markdown (`.md`) / Plain Text (`.txt`) export.
 - **Cloud Auto-Updater**: Checks static `latest.json` across jsDelivr CDNs, built-in mirrors, and GitHub Raw (zero API rate limits, falls back to GitHub Releases API), probes fastest download routes concurrently, resumes downloads via HTTP Range (`.part`), verifies SHA-256 checksums, and supports custom mirrors plus one-click installer/portable switching.
+- **Built-in AI Assistant & ComfyUI Prompt Workflow (Zero New Dependencies)**: Connects to DeepSeek (with collapsible R1 reasoning), any OpenAI-compatible API, or local Ollama / LM Studio runtimes. Features live styled Markdown streaming, per-project persistent chat history, freely locked panel width, active scene/block/full script context (including Composition blocks and optional **multimodal character reference images**), mid-sentence `@`/`＠` Skill trigger, direct `.md`/`.txt` Skill file import (filename-first naming), interactive one-click copy prompt cards with ComfyUI `.txt` export, and write-back under a single `Ctrl+Z` undo step.
 
 ## Keyboard Shortcuts
 
@@ -60,6 +62,7 @@ Designed for short-drama, animation storyboard, game dialogue, and AI video scri
 | `Ctrl+Z` / `Ctrl+Y` / `Ctrl+Shift+Z` | Global Undo / Redo (up to 80 steps) |
 | `Ctrl+S` | Save immediately to disk |
 | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` | Zoom UI in / out / reset to `100%` |
+| `Ctrl+Shift+A` | Toggle right-side AI Assistant & ComfyUI prompt drawer |
 
 ## Getting Started
 
@@ -67,8 +70,8 @@ Designed for short-drama, animation storyboard, game dialogue, and AI video scri
 
 Grab the latest build from [GitHub Releases](https://github.com/xiyunyun/Xiyun-Script-Desk/releases/latest):
 
-- **`XiyunScriptDesk-v1.0.0-win64-setup.exe`** (Installer): Per-user install without admin rights, adds Start Menu & Desktop shortcuts, clean uninstall that **preserves your `ScriptData/` scripts**.
-- **`XiyunScriptDesk-v1.0.0-win64-portable.zip`** (Portable): Extract and run, zero registry writes, keeps all projects and config inside the folder.
+- **`XiyunScriptDesk-v1.1.0-win64-setup.exe`** (Installer): Per-user install without admin rights, adds Start Menu & Desktop shortcuts, clean uninstall that **preserves your `ScriptData/` scripts**.
+- **`XiyunScriptDesk-v1.1.0-win64-portable.zip`** (Portable): Extract and run, zero registry writes, keeps all projects and config inside the folder.
 
 ### Requirements (From Source)
 - Windows 10 / 11 (64-bit)

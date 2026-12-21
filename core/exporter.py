@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
-from core.i18n import CAMERA_TAG_KEYS, TRANSLATIONS, i18n
+from core.i18n import CAMERA_TAG_KEYS, COMPOSITION_TAG_KEYS, TRANSLATIONS, i18n
 from core.models import ScriptProject
 
 INLINE_REF_RE = re.compile(r"\[\[ref:([A-Za-z0-9_-]+)\]\]")
@@ -21,6 +21,7 @@ class ScriptStats:
     dialogue_blocks: int = 0
     action_blocks: int = 0
     camera_blocks: int = 0
+    composition_blocks: int = 0
     scene_blocks: int = 0
     total_blocks: int = 0
     focused_lines: int = 0
@@ -42,9 +43,15 @@ def _camera_tag_for_lang(tag_key: str, lang: str) -> str:
     return tag_key
 
 
+def _composition_tag_for_lang(tag_key: str, lang: str) -> str:
+    if tag_key in COMPOSITION_TAG_KEYS:
+        return _tr_lang(f"composition.{tag_key}", lang)
+    return tag_key
+
+
 def resolve_inline_refs(text: str, project: ScriptProject, lang: Optional[str] = None) -> str:
     """Replace [[ref:<char_id>]] inline tokens with readable @Name text."""
-    target_lang = lang if lang in ("zh", "en") else i18n.language
+    target_lang = lang if lang in ("zh", "en", "ja") else i18n.language
     unassigned = _tr_lang("block.unassigned", target_lang)
 
     def _replace(match: re.Match[str]) -> str:
@@ -104,6 +111,14 @@ def compute_script_stats(
             if focused_char_id and block_references_character(block.content, focused_char_id):
                 stats.focused_lines += 1
                 stats.focused_chars += c
+        elif block.type == "composition":
+            stats.composition_blocks += 1
+            resolved = resolve_inline_refs(block.content, project)
+            c = _count_non_ws(resolved)
+            stats.total_chars += c
+            if focused_char_id and block_references_character(block.content, focused_char_id):
+                stats.focused_lines += 1
+                stats.focused_chars += c
         elif block.type == "scene":
             stats.scene_blocks += 1
             stats.total_chars += _count_non_ws(block.scene_location) + _count_non_ws(block.scene_time)
@@ -132,7 +147,7 @@ def export_to_markdown(
     dialogue_only: bool = False,
     focused_char_id: Optional[str] = None,
 ) -> str:
-    target_lang = lang if lang in ("zh", "en") else i18n.language
+    target_lang = lang if lang in ("zh", "en", "ja") else i18n.language
     lines = [f"# {project.title}", ""]
 
     if project.characters:
@@ -140,8 +155,8 @@ def export_to_markdown(
         cast_names = [
             f"{c.name} ({c.alias})" if c.alias else c.name for c in project.characters
         ]
-        sep = "、" if target_lang == "zh" else ", "
-        colon = "：" if target_lang == "zh" else ": "
+        sep = "、" if target_lang in ("zh", "ja") else ", "
+        colon = "：" if target_lang in ("zh", "ja") else ": "
         lines.append(f"**{cast_label}**{colon}{sep.join(cast_names)}")
         lines.append("")
 
@@ -175,6 +190,16 @@ def export_to_markdown(
             content = resolve_inline_refs(block.content, project, target_lang).strip()
             lines.append(f"**[{tag}]** {content}" if content else f"**[{tag}]**")
             lines.append("")
+        elif block.type == "composition":
+            if dialogue_only:
+                continue
+            if focused_char_id and not block_references_character(block.content, focused_char_id):
+                continue
+            label = _tr_lang("block.composition", target_lang)
+            tag = _composition_tag_for_lang(block.composition_tag, target_lang)
+            content = resolve_inline_refs(block.content, project, target_lang).strip()
+            lines.append(f"**[{label} · {tag}]** {content}" if content else f"**[{label} · {tag}]**")
+            lines.append("")
         elif block.type == "action":
             if dialogue_only:
                 continue
@@ -197,11 +222,11 @@ def export_to_markdown(
             if emotion:
                 header = (
                     f"**{speaker}**（{emotion}）："
-                    if target_lang == "zh"
+                    if target_lang in ("zh", "ja")
                     else f"**{speaker}** ({emotion}): "
                 )
             else:
-                header = f"**{speaker}**：" if target_lang == "zh" else f"**{speaker}**: "
+                header = f"**{speaker}**：" if target_lang in ("zh", "ja") else f"**{speaker}**: "
             content = resolve_inline_refs(block.content, project, target_lang).strip()
             if "\n" in content:
                 sub_lines = content.splitlines()
@@ -221,10 +246,10 @@ def export_to_text(
     dialogue_only: bool = False,
     focused_char_id: Optional[str] = None,
 ) -> str:
-    target_lang = lang if lang in ("zh", "en") else i18n.language
+    target_lang = lang if lang in ("zh", "en", "ja") else i18n.language
     lines = [
         project.title,
-        "=" * max(12, len(project.title) * 2 if target_lang == "zh" else len(project.title)),
+        "=" * max(12, len(project.title) * 2 if target_lang in ("zh", "ja") else len(project.title)),
         "",
     ]
 
@@ -233,8 +258,8 @@ def export_to_text(
         cast_names = [
             f"{c.name} ({c.alias})" if c.alias else c.name for c in project.characters
         ]
-        sep = "、" if target_lang == "zh" else ", "
-        colon = "：" if target_lang == "zh" else ": "
+        sep = "、" if target_lang in ("zh", "ja") else ", "
+        colon = "：" if target_lang in ("zh", "ja") else ": "
         lines.append(f"{cast_label}{colon}{sep.join(cast_names)}")
         lines.append("")
 
@@ -264,6 +289,16 @@ def export_to_text(
             content = resolve_inline_refs(block.content, project, target_lang).strip()
             lines.append(f"[{tag}] {content}" if content else f"[{tag}]")
             lines.append("")
+        elif block.type == "composition":
+            if dialogue_only:
+                continue
+            if focused_char_id and not block_references_character(block.content, focused_char_id):
+                continue
+            label = _tr_lang("block.composition", target_lang)
+            tag = _composition_tag_for_lang(block.composition_tag, target_lang)
+            content = resolve_inline_refs(block.content, project, target_lang).strip()
+            lines.append(f"[{label} · {tag}] {content}" if content else f"[{label} · {tag}]")
+            lines.append("")
         elif block.type == "action":
             if dialogue_only:
                 continue
@@ -284,11 +319,11 @@ def export_to_text(
             if emotion:
                 header = (
                     f"{speaker}（{emotion}）："
-                    if target_lang == "zh"
+                    if target_lang in ("zh", "ja")
                     else f"{speaker} ({emotion}): "
                 )
             else:
-                header = f"{speaker}：" if target_lang == "zh" else f"{speaker}: "
+                header = f"{speaker}：" if target_lang in ("zh", "ja") else f"{speaker}: "
             lines.append(f"{header}{resolve_inline_refs(block.content, project, target_lang).strip()}")
             lines.append("")
 

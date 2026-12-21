@@ -25,6 +25,7 @@ from ui.icons import get_icon
 from ui.theme import get_character_color, theme_manager
 from ui.widgets.avatar_label import AvatarLabel
 from ui.widgets.hover_button import HoverIconButton
+from ui.widgets.persistent_popup import PersistentOverlay
 
 
 class _ProjectPreviewCard(QFrame):
@@ -150,8 +151,8 @@ class _ProjectPreviewCard(QFrame):
         self.delete_btn.dispose()
 
 
-class ProjectSwitcherPopup(QFrame):
-    """Themed popup listing all scripts with previews, image thumbnails, and quick actions."""
+class ProjectSwitcherPopup(PersistentOverlay):
+    """Screenshot-safe in-window popup listing all scripts with previews & quick actions."""
 
     project_selected = Signal(str)
     new_project_requested = Signal()
@@ -161,8 +162,8 @@ class ProjectSwitcherPopup(QFrame):
     POPUP_WIDTH = 390
     MAX_HEIGHT = 480
 
-    def __init__(self, parent: Optional[QWidget] = None) -> None:
-        super().__init__(parent, Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint)
+    def __init__(self, host_window: QWidget) -> None:
+        super().__init__(host_window, anchor=None)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self._cards: List[_ProjectPreviewCard] = []
 
@@ -217,26 +218,43 @@ class ProjectSwitcherPopup(QFrame):
         outer.addWidget(self._surface)
 
     def _on_new(self) -> None:
-        self.close()
+        self.dismiss_tree()
         self.new_project_requested.emit()
 
     def _on_select(self, project_id: str) -> None:
-        self.close()
+        self.dismiss_tree()
         self.project_selected.emit(project_id)
 
     def _on_rename(self, project_id: str) -> None:
-        self.close()
+        self.dismiss_tree()
         self.rename_project_requested.emit(project_id)
 
     def _on_delete(self, project_id: str) -> None:
-        self.close()
+        self.dismiss_tree()
         self.delete_project_requested.emit(project_id)
+
+    def toggle_for_anchor(
+        self,
+        projects: List[ProjectSummary],
+        active_id: Optional[str],
+        anchor: QWidget,
+    ) -> None:
+        if self.isVisible() and self._anchor_widget is anchor:
+            self.dismiss_tree(from_anchor_click=True)
+            return
+        if PersistentOverlay.was_just_toggled_closed(anchor):
+            return
+        PersistentOverlay.close_all()
+        self._host_window = anchor.window()
+        if self.parentWidget() is not self._host_window:
+            self.setParent(self._host_window)
+        self.populate_and_show(projects, active_id, anchor)
 
     def populate_and_show(
         self,
         projects: List[ProjectSummary],
         active_id: Optional[str],
-        anchor_global_rect: QRect,
+        anchor: QWidget,
     ) -> None:
         for card in self._cards:
             card.dispose()
@@ -265,18 +283,4 @@ class ProjectSwitcherPopup(QFrame):
         target_h = max(160, min(self.MAX_HEIGHT, content_h))
         self._surface.setFixedHeight(target_h)
         self.adjustSize()
-
-        screen = QGuiApplication.screenAt(anchor_global_rect.center()) or QGuiApplication.primaryScreen()
-        avail = screen.availableGeometry() if screen else QRect(0, 0, 1920, 1080)
-        x = anchor_global_rect.left() - 6
-        y = anchor_global_rect.bottom() + 2
-        if x + self.width() > avail.right() - 4:
-            x = avail.right() - self.width() - 4
-        if x < avail.left() + 4:
-            x = avail.left() + 4
-        if y + self.height() > avail.bottom() - 4:
-            y = max(avail.top() + 4, avail.bottom() - self.height() - 4)
-
-        self.move(QPoint(x, y))
-        self.show()
-        self.raise_()
+        self.position_near(anchor, prefer_above=False, offset_y=4)

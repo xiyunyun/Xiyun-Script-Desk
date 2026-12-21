@@ -5,8 +5,8 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, field
 from typing import List, Literal, Optional
 
-BlockType = Literal["body", "dialogue", "action", "camera", "scene"]
-VALID_BLOCK_TYPES = ("body", "dialogue", "action", "camera", "scene")
+BlockType = Literal["body", "dialogue", "action", "camera", "composition", "scene"]
+VALID_BLOCK_TYPES = ("body", "dialogue", "action", "camera", "composition", "scene")
 SUPPORTED_IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
 
 
@@ -52,6 +52,7 @@ class ScriptBlock:
     character_id: Optional[str] = None
     emotion: str = ""
     camera_tag: str = "medium"
+    composition_tag: str = "rule_of_thirds"
     scene_location: str = ""
     scene_time: str = ""
 
@@ -72,6 +73,7 @@ class ScriptBlock:
             character_id=str(char_id) if char_id else None,
             emotion=str(data.get("emotion", "") or ""),
             camera_tag=str(data.get("camera_tag", "medium") or "medium"),
+            composition_tag=str(data.get("composition_tag", "rule_of_thirds") or "rule_of_thirds"),
             scene_location=str(data.get("scene_location", "") or ""),
             scene_time=str(data.get("scene_time", "") or ""),
         )
@@ -84,6 +86,7 @@ class ScriptBlock:
             character_id=self.character_id,
             emotion=self.emotion,
             camera_tag=self.camera_tag,
+            composition_tag=self.composition_tag,
             scene_location=self.scene_location,
             scene_time=self.scene_time,
         )

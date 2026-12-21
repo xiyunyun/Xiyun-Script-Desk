@@ -8,8 +8,10 @@ from typing import List, Optional, Tuple
 
 from PySide6.QtCore import QEvent, QRect, Qt, QTimer
 from PySide6.QtGui import (
+    QAction,
     QCloseEvent,
     QGuiApplication,
+    QIcon,
     QKeySequence,
     QResizeEvent,
     QShortcut,
@@ -22,21 +24,25 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QMainWindow,
+    QMenu,
     QPushButton,
     QSlider,
     QSplitter,
+    QSystemTrayIcon,
     QVBoxLayout,
     QWidget,
 )
 
+from core.ai_parser import parse_ai_text_to_blocks
 from core.config import ConfigManager
 from core.exporter import compute_script_stats
 from core.history import HistoryEntry, HistoryStack
 from core.i18n import i18n, tr
 from core.models import CharacterAsset, ScriptProject
-from core.paths import get_fallback_storage_dir, is_dir_writable
+from core.paths import get_fallback_storage_dir, get_resource_path, is_dir_writable
 from core.storage import StorageManager
 from core.updater import CloudUpdater, UpdateState
+from ui.ai_panel import AIAssistantPanel
 from ui.character_sidebar import CharacterSidebar
 from ui.editor_canvas import EditorCanvas
 from ui.export_dialog import ExportDialog
@@ -51,6 +57,7 @@ from ui.widgets.custom_dialogs import (
     StyledMessageDialog,
 )
 from ui.widgets.inline_pill import clear_pill_cache
+from ui.widgets.persistent_popup import PersistentOverlay
 from ui.win_frameless import (
     IS_WINDOWS,
     enable_win_frameless,
@@ -102,6 +109,9 @@ class MainWindow(QMainWindow):
         self._user_collapsed_sidebar: bool = self.cfg.sidebar_collapsed
         self._auto_collapsed_by_width: bool = False
         self._dirty: bool = False
+        self._user_sidebar_width: int = max(210, min(340, int(self.cfg.splitter_sizes[0])))
+        self._user_ai_panel_width: int = max(280, int(self.cfg.ai_panel_width))
+        self._applying_splitter_lock: bool = False
 
         self.history = HistoryStack(max_steps=80)
         self._committed_entry = HistoryEntry(project_snapshot=self.project.clone())
@@ -128,8 +138,17 @@ class MainWindow(QMainWindow):
         self._scale_timer.setInterval(40)
         self._scale_timer.timeout.connect(lambda: theme_manager.set_scale(self._pending_scale))
 
+        self._force_quit: bool = False
+        self._was_maximized_before_tray: bool = False
+        self._tray_notified_once: bool = False
+        self._tray_icon: Optional[QSystemTrayIcon] = None
+        self._tray_menu: Optional[QMenu] = None
+        self._tray_show_action: Optional[QAction] = None
+        self._tray_quit_action: Optional[QAction] = None
+
         self.setMinimumSize(640, 480)
         self._build_ui()
+        self._setup_system_tray()
         self._setup_shortcuts()
         self._restore_window_geometry()
         self._reload_project_ui(reset_history=True)
@@ -210,9 +229,8 @@ class MainWindow(QMainWindow):
         self.top_bar.delete_project_clicked.connect(self._on_delete_project)
         self.top_bar.dialogue_only_toggled.connect(self._on_dialogue_only_toggled)
         self.top_bar.auto_alternate_toggled.connect(self._on_auto_alternate_toggled)
-        self.top_bar.theme_toggle_clicked.connect(theme_manager.toggle_theme)
-        self.top_bar.language_toggle_clicked.connect(i18n.toggle_language)
-        self.top_bar.settings_clicked.connect(self._on_open_settings)
+        self.top_bar.toggle_ai_panel_clicked.connect(self._on_toggle_ai_panel)
+        self.top_bar.settings_clicked.connect(lambda: self._on_open_settings("general"))
         self.top_bar.export_clicked.connect(self._on_export_clicked)
         self.top_bar.update_badge_clicked.connect(self.show_update_dialog)
         self.top_bar.minimize_clicked.connect(self.showMinimized)
@@ -252,14 +270,31 @@ class MainWindow(QMainWindow):
         self.editor_canvas.redo_requested.connect(self.perform_redo)
         self.editor_canvas.clear_filters_requested.connect(self._on_clear_filters)
         self.editor_canvas.import_images_requested.connect(self.sidebar._on_pick_images)
+        self.editor_canvas.active_block_changed.connect(
+            lambda _bid: self.ai_panel.refresh_context_preview()
+        )
+        self.editor_canvas.project_modified.connect(
+            lambda: self.ai_panel.refresh_context_preview()
+        )
+
+        self.ai_panel = AIAssistantPanel(
+            config_manager=self.config_manager,
+            get_project=lambda: self.project,
+            get_storage=lambda: self.storage,
+            get_active_block_id=self.editor_canvas.get_active_block_id,
+            parent=self.splitter,
+        )
+        self.ai_panel.open_ai_settings_requested.connect(lambda: self._on_open_settings("ai"))
+        self.ai_panel.close_requested.connect(self._on_close_ai_panel)
+        self.ai_panel.insert_text_requested.connect(self._on_ai_insert_text)
 
         self.splitter.addWidget(self.sidebar)
         self.splitter.addWidget(self.editor_canvas)
+        self.splitter.addWidget(self.ai_panel)
         self.splitter.setStretchFactor(0, 0)
         self.splitter.setStretchFactor(1, 1)
-        self.splitter.splitterMoved.connect(
-            lambda _pos, _idx: self.editor_canvas.schedule_reflow()
-        )
+        self.splitter.setStretchFactor(2, 0)
+        self.splitter.splitterMoved.connect(self._on_splitter_moved)
 
         root.addWidget(self.splitter, 1)
 
@@ -340,6 +375,10 @@ class MainWindow(QMainWindow):
         self._zoom_reset.setContext(Qt.ShortcutContext.WindowShortcut)
         self._zoom_reset.activated.connect(lambda: theme_manager.set_scale(1.0))
 
+        self._ai_toggle_shortcut = QShortcut(QKeySequence("Ctrl+Shift+A"), self)
+        self._ai_toggle_shortcut.setContext(Qt.ShortcutContext.WindowShortcut)
+        self._ai_toggle_shortcut.activated.connect(self._on_toggle_ai_panel)
+
     def _toggle_maximize_restore(self) -> None:
         if self.isMaximized():
             self.showNormal()
@@ -363,6 +402,7 @@ class MainWindow(QMainWindow):
             and os.environ.get("QT_QPA_PLATFORM") != "offscreen"
         ):
             self._win_style_applied = enable_win_frameless(self)
+        self._apply_locked_splitter_sizes()
         self._sync_maximized_state()
 
     def changeEvent(self, event: QEvent) -> None:  # type: ignore[override]
@@ -499,13 +539,16 @@ class MainWindow(QMainWindow):
             self._center_on_rect(avail, w, h)
 
         sizes = self.cfg.splitter_sizes
-        left_w = max(210, min(340, sizes[0]))
-        right_w = max(400, sizes[1])
-        self.splitter.setSizes([left_w, right_w])
+        self._user_sidebar_width = max(210, min(340, int(sizes[0])))
+        self._user_ai_panel_width = max(280, int(self.cfg.ai_panel_width))
 
         if self.cfg.sidebar_collapsed:
             self.sidebar.setVisible(False)
             self.top_bar.set_sidebar_checked(False)
+
+        self.ai_panel.setVisible(bool(self.cfg.ai_panel_open))
+        self.top_bar.set_ai_panel_checked(bool(self.cfg.ai_panel_open))
+        self._apply_locked_splitter_sizes()
 
         if self.cfg.window_maximized:
             self.showMaximized()
@@ -517,6 +560,42 @@ class MainWindow(QMainWindow):
         y = avail.y() + max(0, (avail.height() - h) // 2)
         self.setGeometry(x, y, w, h)
 
+    def _on_splitter_moved(self, _pos: int, _idx: int) -> None:
+        if self._applying_splitter_lock:
+            return
+        cur = self.splitter.sizes()
+        if self.sidebar.isVisible() and len(cur) >= 1 and cur[0] >= 180:
+            self._user_sidebar_width = int(cur[0])
+            self.cfg.splitter_sizes = [self._user_sidebar_width, max(320, cur[1])]
+        if self.ai_panel.isVisible() and len(cur) >= 3 and cur[2] >= 280:
+            self._user_ai_panel_width = int(cur[2])
+            self.cfg.ai_panel_width = self._user_ai_panel_width
+        self.config_manager.save()
+        self.editor_canvas.schedule_reflow()
+
+    def _apply_locked_splitter_sizes(self) -> None:
+        if self._applying_splitter_lock:
+            return
+        total_w = max(self.splitter.width(), self.width())
+        if total_w <= 0:
+            return
+        self._applying_splitter_lock = True
+        try:
+            sidebar_shown = not self.sidebar.isHidden()
+            ai_shown = not self.ai_panel.isHidden()
+            left_w = self._user_sidebar_width if sidebar_shown else 0
+            if ai_shown:
+                # Lock AI panel to user's chosen width; center canvas absorbs window resize
+                max_ai = max(280, total_w - left_w - 320)
+                ai_w = max(280, min(self._user_ai_panel_width, max_ai))
+                mid_w = max(320, total_w - left_w - ai_w)
+                self.splitter.setSizes([left_w, mid_w, ai_w])
+            else:
+                mid_w = max(320, total_w - left_w)
+                self.splitter.setSizes([left_w, mid_w, 0])
+        finally:
+            self._applying_splitter_lock = False
+
     def _persist_window_geometry(self) -> None:
         self.cfg.window_maximized = self.isMaximized()
         if not self.isMaximized():
@@ -525,8 +604,12 @@ class MainWindow(QMainWindow):
             self.cfg.window_y = geo.y()
             self.cfg.window_width = geo.width()
             self.cfg.window_height = geo.height()
-        if self.sidebar.isVisible():
-            self.cfg.splitter_sizes = self.splitter.sizes()
+        cur_sizes = self.splitter.sizes()
+        if self.sidebar.isVisible() and len(cur_sizes) >= 2:
+            self.cfg.splitter_sizes = [cur_sizes[0], cur_sizes[1]]
+        if self.ai_panel.isVisible() and len(cur_sizes) >= 3 and cur_sizes[2] >= 280:
+            self.cfg.ai_panel_width = int(cur_sizes[2])
+        self.cfg.ai_panel_open = bool(self.ai_panel.isVisible())
         self.cfg.sidebar_collapsed = self._user_collapsed_sidebar
         self.config_manager.save()
 
@@ -554,10 +637,12 @@ class MainWindow(QMainWindow):
                 sidebar_changed = True
 
         if sidebar_changed:
+            self._apply_locked_splitter_sizes()
             self.editor_canvas.schedule_reflow()
 
     def resizeEvent(self, event: QResizeEvent) -> None:  # type: ignore[override]
         super().resizeEvent(event)
+        self._apply_locked_splitter_sizes()
         self._resize_timer.start()
 
     def _resolve_character_image(self, char: CharacterAsset) -> Optional[Path]:
@@ -621,6 +706,9 @@ class MainWindow(QMainWindow):
         self.editor_canvas.set_dialogue_only(self._dialogue_only)
         self.editor_canvas.load_project(self.project)
         self._update_status_bar()
+        if hasattr(self, "ai_panel"):
+            self.ai_panel.load_project_sessions()
+            self.ai_panel.refresh_context_preview()
         if reset_history:
             self._reset_history_baseline()
 
@@ -646,14 +734,74 @@ class MainWindow(QMainWindow):
         except OSError:
             self.top_bar.set_save_status("topbar.save_failed")
 
-    def _on_language_changed(self, lang: str) -> None:
-        self.cfg.language = lang
+    def _setup_system_tray(self) -> None:
+        if not QSystemTrayIcon.isSystemTrayAvailable():
+            return
+        icon_ico = get_resource_path("assets/app_icon.ico")
+        icon_png = get_resource_path("assets/app_icon.png")
+        if icon_ico.is_file():
+            tray_img = QIcon(str(icon_ico))
+        elif icon_png.is_file():
+            tray_img = QIcon(str(icon_png))
+        else:
+            tray_img = self.windowIcon()
+
+        tray = QSystemTrayIcon(tray_img, self)
+        menu = QMenu(self)
+        show_act = QAction(menu)
+        show_act.triggered.connect(self.restore_from_tray)
+        quit_act = QAction(menu)
+        quit_act.triggered.connect(self.quit_application)
+        menu.addAction(show_act)
+        menu.addSeparator()
+        menu.addAction(quit_act)
+
+        tray.setContextMenu(menu)
+        tray.activated.connect(self._on_tray_activated)
+
+        self._tray_icon = tray
+        self._tray_menu = menu
+        self._tray_show_action = show_act
+        self._tray_quit_action = quit_act
+        self._retranslate_tray()
+        tray.show()
+
+    def _retranslate_tray(self) -> None:
+        if self._tray_icon is not None:
+            self._tray_icon.setToolTip(tr("app.brand"))
+        if self._tray_show_action is not None:
+            self._tray_show_action.setText(tr("tray.show_window"))
+        if self._tray_quit_action is not None:
+            self._tray_quit_action.setText(tr("tray.quit"))
+
+    def _on_tray_activated(self, reason: QSystemTrayIcon.ActivationReason) -> None:
+        if reason in (
+            QSystemTrayIcon.ActivationReason.Trigger,
+            QSystemTrayIcon.ActivationReason.DoubleClick,
+        ):
+            self.restore_from_tray()
+
+    def restore_from_tray(self) -> None:
+        if self._was_maximized_before_tray:
+            self.showMaximized()
+        else:
+            self.showNormal()
+        self.raise_()
+        self.activateWindow()
+
+    def quit_application(self) -> None:
+        self._force_quit = True
+        self.close()
+
+    def _on_language_changed(self, _lang: str) -> None:
+        self.cfg.language = i18n.mode
         self.config_manager.save()
         self._refresh_window_title()
         self._update_status_bar()
+        self._retranslate_tray()
 
-    def _on_theme_changed(self, theme_name: str) -> None:
-        self.cfg.theme = theme_name
+    def _on_theme_changed(self, _theme_name: str) -> None:
+        self.cfg.theme = theme_manager.mode
         self.config_manager.save()
 
     def _step_ui_scale(self, delta: float) -> None:
@@ -690,6 +838,7 @@ class MainWindow(QMainWindow):
     def _on_project_selected(self, project_id: str) -> None:
         if project_id == self.project.id:
             return
+        PersistentOverlay.close_all()
         self._commit_pending_typing()
         self.flush_save()
         self.storage.cleanup_orphan_assets(self.project)
@@ -712,6 +861,7 @@ class MainWindow(QMainWindow):
         if not ok:
             return
         self._commit_pending_typing()
+        PersistentOverlay.close_all()
         self.flush_save()
         self.storage.cleanup_orphan_assets(self.project)
         self.project = self.storage.create_project(
@@ -786,6 +936,7 @@ class MainWindow(QMainWindow):
         self._typing_timer.stop()
         self._save_timer.stop()
         self._typing_active_key = None
+        PersistentOverlay.close_all()
         self.editor_canvas.hide_popups()
         clear_avatar_cache()
         clear_pill_cache()
@@ -823,15 +974,43 @@ class MainWindow(QMainWindow):
         self.editor_canvas.set_auto_alternate_speaker(checked)
         self.config_manager.save()
 
-    def _on_open_settings(self) -> None:
+    def _on_toggle_ai_panel(self) -> None:
+        new_visible = not self.ai_panel.isVisible()
+        self.ai_panel.setVisible(new_visible)
+        self.top_bar.set_ai_panel_checked(new_visible)
+        self.top_bar.apply_theme()
+        self.cfg.ai_panel_open = new_visible
+        self._apply_locked_splitter_sizes()
+        if new_visible:
+            self.ai_panel.refresh_context_preview()
+        self.config_manager.save()
+        self.editor_canvas.schedule_reflow()
+
+    def _on_close_ai_panel(self) -> None:
+        if self.ai_panel.isVisible():
+            self._on_toggle_ai_panel()
+
+    def _on_ai_insert_text(self, raw_text: str) -> None:
+        blocks = parse_ai_text_to_blocks(raw_text, self.project)
+        if not blocks:
+            self.ai_panel.show_feedback_banner(tr("ai.insert_empty_warn"))
+            return
+        count = self.editor_canvas.insert_blocks_batch(blocks, after_active=True, focus_first=True)
+        if count > 0:
+            self._sync_committed_after_structural()
+            self.ai_panel.show_feedback_banner(tr("ai.inserted_toast", count=count))
+
+    def _on_open_settings(self, initial_tab: str = "general") -> None:
         dialog = SettingsDialog(
             self.storage,
             config_manager=self.config_manager,
             updater=self.updater,
+            initial_tab=initial_tab,
             parent=self,
         )
         dialog.storage_dir_changed.connect(self._on_storage_dir_changed)
         dialog.open_update_modal_requested.connect(lambda: (dialog.accept(), self.show_update_dialog()))
+        dialog.ai_config_changed.connect(self.ai_panel.reload_profiles)
         dialog.exec()
 
     def show_update_dialog(self) -> None:
@@ -866,7 +1045,8 @@ class MainWindow(QMainWindow):
     def _quit_for_update_install(self) -> None:
         self._commit_pending_typing()
         self.flush_save()
-        QTimer.singleShot(450, self.close)
+        self._force_quit = True
+        QTimer.singleShot(450, self.quit_application)
 
     def _on_storage_dir_changed(self, new_dir_str: str, migrated: bool) -> None:
         self._commit_pending_typing()
@@ -894,6 +1074,7 @@ class MainWindow(QMainWindow):
         self._focused_char_id = None
         self.cfg.last_project_id = self.project.id
         self.config_manager.save()
+        self.ai_panel.set_storage_root(new_root)
         self._reload_project_ui(reset_history=True)
 
     def _on_export_clicked(self) -> None:
@@ -1032,7 +1213,40 @@ class MainWindow(QMainWindow):
         self._refresh_project_list()
 
     def closeEvent(self, event: QCloseEvent) -> None:  # type: ignore[override]
+        if (
+            self.cfg.close_to_tray
+            and not self._force_quit
+            and self._tray_icon is not None
+            and QSystemTrayIcon.isSystemTrayAvailable()
+        ):
+            PersistentOverlay.close_all()
+            self._commit_pending_typing()
+            self.editor_canvas.hide_popups()
+            self.flush_save()
+            self._persist_window_geometry()
+            self._was_maximized_before_tray = self.isMaximized()
+            self._tray_icon.show()
+            self.hide()
+            event.ignore()
+            if (
+                not self._tray_notified_once
+                and os.environ.get("XIYUN_SUPPRESS_TRAY_NOTIFY", "").strip() != "1"
+            ):
+                self._tray_notified_once = True
+                self._tray_icon.showMessage(
+                    tr("app.brand"),
+                    tr("tray.minimized_notice"),
+                    self._tray_icon.icon(),
+                    2600,
+                )
+            return
+
+        if self._tray_icon is not None:
+            self._tray_icon.hide()
         self._scale_timer.stop()
+        PersistentOverlay.close_all()
+        if hasattr(self, "ai_panel"):
+            self.ai_panel.dispose()
         if self._update_dialog is not None:
             self._update_dialog.dispose()
             self._update_dialog.deleteLater()
@@ -1043,3 +1257,6 @@ class MainWindow(QMainWindow):
         self.storage.cleanup_orphan_assets(self.project)
         self._persist_window_geometry()
         event.accept()
+        app = QApplication.instance()
+        if app is not None and not app.quitOnLastWindowClosed():
+            app.quit()

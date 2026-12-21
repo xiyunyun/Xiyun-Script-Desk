@@ -38,8 +38,7 @@ class TopBar(QFrame):
     delete_project_clicked = Signal(str)    # project_id
     dialogue_only_toggled = Signal(bool)
     auto_alternate_toggled = Signal(bool)
-    theme_toggle_clicked = Signal()
-    language_toggle_clicked = Signal()
+    toggle_ai_panel_clicked = Signal()
     settings_clicked = Signal()
     export_clicked = Signal()
     update_badge_clicked = Signal()
@@ -62,7 +61,8 @@ class TopBar(QFrame):
         self._update_badge_text: str = ""
         self._update_badge_ready: bool = False
 
-        self.switcher_popup = ProjectSwitcherPopup(self)
+        self.switcher_popup = ProjectSwitcherPopup(self.window())
+        self.switcher_popup.hide()
         self.switcher_popup.project_selected.connect(self.project_selected.emit)
         self.switcher_popup.new_project_requested.connect(self.new_project_clicked.emit)
         self.switcher_popup.rename_project_requested.connect(self.rename_project_clicked.emit)
@@ -153,13 +153,9 @@ class TopBar(QFrame):
         self.auto_alternate_btn.toggled.connect(self.auto_alternate_toggled.emit)
         layout.addWidget(self.auto_alternate_btn)
 
-        self.theme_btn = self._make_tool_btn()
-        self.theme_btn.clicked.connect(self.theme_toggle_clicked.emit)
-        layout.addWidget(self.theme_btn)
-
-        self.lang_btn = self._make_tool_btn(object_name="LangButton")
-        self.lang_btn.clicked.connect(self.language_toggle_clicked.emit)
-        layout.addWidget(self.lang_btn)
+        self.ai_btn = self._make_tool_btn(checkable=True)
+        self.ai_btn.clicked.connect(self.toggle_ai_panel_clicked.emit)
+        layout.addWidget(self.ai_btn)
 
         self.settings_btn = self._make_tool_btn()
         self.settings_btn.clicked.connect(self.settings_clicked.emit)
@@ -194,9 +190,9 @@ class TopBar(QFrame):
         layout.addWidget(self.close_btn)
 
     def _open_project_switcher(self) -> None:
-        top_left = self.project_btn.mapToGlobal(QPoint(0, 0))
-        rect = QRect(top_left, self.project_btn.size())
-        self.switcher_popup.populate_and_show(self._projects, self._active_project_id, rect)
+        self.switcher_popup.toggle_for_anchor(
+            self._projects, self._active_project_id, self.project_btn
+        )
 
     def _refresh_project_btn_text(self) -> None:
         title = self._active_project_title or tr("app.untitled")
@@ -291,6 +287,11 @@ class TopBar(QFrame):
         self.auto_alternate_btn.setChecked(enabled)
         self.auto_alternate_btn.blockSignals(False)
 
+    def set_ai_panel_checked(self, visible: bool) -> None:
+        self.ai_btn.blockSignals(True)
+        self.ai_btn.setChecked(visible)
+        self.ai_btn.blockSignals(False)
+
     def set_compact_mode(self, compact: bool, ultra_compact: bool = False) -> None:
         if self._compact == compact and self._ultra_compact == ultra_compact:
             return
@@ -305,16 +306,11 @@ class TopBar(QFrame):
             self.sidebar_btn,
             self.dialogue_only_btn,
             self.auto_alternate_btn,
-            self.theme_btn,
+            self.ai_btn,
             self.settings_btn,
             self.export_btn,
         ):
             btn.setToolButtonStyle(style)
-        self.lang_btn.setToolButtonStyle(
-            Qt.ToolButtonStyle.ToolButtonTextOnly
-            if compact
-            else Qt.ToolButtonStyle.ToolButtonTextBesideIcon
-        )
         self.save_status_label.setVisible(not compact)
         self.brand_icon_label.setVisible(not ultra_compact)
         self.brand_label.setVisible(not ultra_compact)
@@ -335,12 +331,8 @@ class TopBar(QFrame):
         self.auto_alternate_btn.setText(tr("topbar.auto_alternate"))
         self.auto_alternate_btn.setToolTip(tr("topbar.auto_alternate_tip"))
 
-        is_dark = theme_manager.theme == "dark"
-        self.theme_btn.setText(tr("topbar.theme_dark" if is_dark else "topbar.theme_light"))
-        self.theme_btn.setToolTip(tr("topbar.theme_tip"))
-
-        self.lang_btn.setText(tr("topbar.lang_btn"))
-        self.lang_btn.setToolTip(tr("topbar.lang_tip"))
+        self.ai_btn.setText(tr("topbar.ai_assistant"))
+        self.ai_btn.setToolTip(tr("topbar.ai_assistant_tip"))
 
         self.settings_btn.setText(tr("topbar.settings"))
         self.settings_btn.setToolTip(tr("topbar.settings_tip"))
@@ -354,7 +346,6 @@ class TopBar(QFrame):
     def apply_theme(self, *_: object) -> None:
         p = theme_manager.palette
         s = theme_manager.scaled
-        is_dark = theme_manager.theme == "dark"
         sz_lg = s(15, 12)
         sz_md = s(14, 11)
         sz_sm = s(13, 10)
@@ -363,8 +354,7 @@ class TopBar(QFrame):
             self.new_project_btn,
             self.dialogue_only_btn,
             self.auto_alternate_btn,
-            self.theme_btn,
-            self.lang_btn,
+            self.ai_btn,
             self.settings_btn,
             self.export_btn,
         ):
@@ -388,11 +378,9 @@ class TopBar(QFrame):
         self.new_project_btn.setIcon(get_icon("plus", p.text_primary, sz_lg, self))
         self.dialogue_only_btn.setIcon(get_icon("filter", p.text_primary, sz_md, self))
         self.auto_alternate_btn.setIcon(get_icon("repeat", p.text_primary, sz_md, self))
-        self.theme_btn.setIcon(get_icon("moon" if is_dark else "sun", p.text_primary, sz_md, self))
-        self.lang_btn.setIcon(get_icon("globe", p.text_primary, sz_md, self))
+        self.ai_btn.setIcon(get_icon("sparkles", p.accent if self.ai_btn.isChecked() else p.text_primary, sz_md, self))
         self.settings_btn.setIcon(get_icon("settings", p.text_primary, sz_md, self))
         self.export_btn.setIcon(get_icon("download", "#FFFFFF", sz_md, self))
-        self.theme_btn.setText(tr("topbar.theme_dark" if is_dark else "topbar.theme_light"))
         if self.update_badge_btn.isVisible():
             self.set_update_badge(True, self._update_badge_text, self._update_badge_ready)
         self._refresh_project_btn_text()

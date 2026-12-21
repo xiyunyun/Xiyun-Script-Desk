@@ -1,10 +1,10 @@
 {
-  "version": "1.0.0",
-  "tagName": "v1.0.0",
-  "name": "XiyunScriptDesk v1.0.0",
-  "publishedAt": "2026-12-21T06:53:39.440116Z",
-  "htmlUrl": "https://github.com/xiyunyun/Xiyun-Script-Desk/releases/tag/v1.0.0",
-  "notes": "### XiyunScriptDesk v1.0.0\n\n- **云端自动更新**：静态清单多源加速（jsDelivr / 国内镜像 / GitHub Raw）、并发测速断点续传与 SHA-256 校验\n- **悬浮场景分组卡片**：`S01 / S02 / ...` 圆角板块容器，支持折叠/展开与跨场景拖拽\n- **五类剧本块**：正文 / 台词 / 描写（旁白）/ 镜头 / 场景\n- **行内引用胶囊 & 顶部素材条**：`@` / `＠` 即时插入 `[头像 + 名称]` 引用\n- **1:1 头像框选裁切器**：拖动缩放并永久保留原图\n- **全局实时 UI 比例滑块（`80%`–`160%`）** 与 **Readable 本地工程目录**\n- **定制品牌图标**（暖纸云笺 × 极简场记）",
+  "version": "1.1.0",
+  "tagName": "v1.1.0",
+  "name": "XiyunScriptDesk v1.1.0",
+  "publishedAt": "2026-12-21T09:11:39.650286Z",
+  "htmlUrl": "https://github.com/xiyunyun/Xiyun-Script-Desk/releases/tag/v1.1.0",
+  "notes": "### XiyunScriptDesk v1.1.0\n\n- **内置 AI 创作助手与 ComfyUI 提示词工作流**（`Ctrl+Shift+A`，零新增依赖）：支持 DeepSeek（含 R1 思考过程折叠）、自定义 OpenAI 兼容接口及本地 Ollama / LM Studio；可选附加未裁切角色原图（多模态视觉）并输出可一键复制 / 导出 TXT 的提示词卡片与剧本回写（单步 `Ctrl+Z` 撤销）。\n- **流式富文本 Markdown、多会话历史与自由锁宽**：输出期间实时渲染带层级的富文本排版；每个剧本独立持久化聊天记录并支持历史切换与二次确认删除；AI 侧栏支持自由拖拽且窗口缩放时宽度锁定。\n- **本地 Skill 直接导入与 `@` 随时呼出**：支持按钮、拖入或菜单导入 `.md` / `.txt` / `.markdown`（默认按文件名命名，仅 `SKILL.*` 读取 frontmatter `name`）；输入框任意位置敲 `@` / `＠` 即可呼出并显示在输入框上方，单选即关。\n- **新增第 6 类剧本块：构图（`composition`）**：青绿配色区分于镜头块，全局吸顶栏与场景快捷栏均已加入按钮，内置 10 套构图预设并打通导出、AI 上下文与回写解析；同时将镜头标签升级为带下拉箭头的**一体化预设胶囊**。\n- **系统自动语言 / 主题 + 完整日语（`ja`）**：顶栏精简并将语言/主题移入设置，支持跟随系统自动检测、`zh` / `en` / `ja` 三语 437 键实时切换；设置新增「关于」页（含软件简介、作者头像与 B 站 / GitHub 一键跳转）。\n- **关闭窗口默认最小化到系统托盘**：可在设置中关闭，支持点击恢复与右键退出，更新安装与系统关机自动安全退出。\n- **吸顶添加栏与防截图持久化菜单**：新增置顶 / 置底与平滑滚动；所有下拉菜单支持二次点击关闭且 `Ctrl+Alt+A` 截图不收起。",
   "mirrors": [
     "https://ghfast.top/",
     "https://gh-proxy.com/",
@@ -13,16 +13,16 @@
   ],
   "assets": {
     "installer": {
-      "name": "XiyunScriptDesk-v1.0.0-win64-setup.exe",
-      "size": 34734238,
-      "sha256": "82ac5b13fd215c863344bdbe954bb5b44296337bf22b951a6790a66c0d9c38e6",
-      "downloadUrl": "https://github.com/xiyunyun/Xiyun-Script-Desk/releases/download/v1.0.0/XiyunScriptDesk-v1.0.0-win64-setup.exe"
+      "name": "XiyunScriptDesk-v1.1.0-win64-setup.exe",
+      "size": 34936038,
+      "sha256": "509cfb336e82759fc7ed9e3f0245803964525048cf6829efe9bad8229e9a2dbf",
+      "downloadUrl": "https://github.com/xiyunyun/Xiyun-Script-Desk/releases/download/v1.1.0/XiyunScriptDesk-v1.1.0-win64-setup.exe"
     },
     "portable": {
-      "name": "XiyunScriptDesk-v1.0.0-win64-portable.zip",
-      "size": 51275761,
-      "sha256": "0ee6346c697fffc5904cecb0162f20161605b3d9de82cdb68cb111d572796fea",
-      "downloadUrl": "https://github.com/xiyunyun/Xiyun-Script-Desk/releases/download/v1.0.0/XiyunScriptDesk-v1.0.0-win64-portable.zip"
+      "name": "XiyunScriptDesk-v1.1.0-win64-portable.zip",
+      "size": 51485233,
+      "sha256": "4de816cc3751e40146bb5c99117b62492f51c2c4bd89ed59da6c35876f0c624a",
+      "downloadUrl": "https://github.com/xiyunyun/Xiyun-Script-Desk/releases/download/v1.1.0/XiyunScriptDesk-v1.1.0-win64-portable.zip"
     }
   }
 }

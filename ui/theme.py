@@ -3,9 +3,36 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import sys
 from typing import Dict, Tuple
 
-from PySide6.QtCore import QObject, Signal
+from PySide6.QtCore import QObject, Qt, Signal
+from PySide6.QtGui import QGuiApplication
+
+THEME_MODES = ("auto", "light", "dark")
+
+
+def detect_system_theme() -> str:
+    """Detect OS light/dark preference on Windows (registry) or Qt colorScheme."""
+    if sys.platform == "win32":
+        try:
+            import winreg
+
+            with winreg.OpenKey(
+                winreg.HKEY_CURRENT_USER,
+                r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+            ) as key:
+                val, _ = winreg.QueryValueEx(key, "AppsUseLightTheme")
+                return "light" if int(val) else "dark"
+        except OSError:
+            pass
+    try:
+        hints = QGuiApplication.styleHints()
+        if hasattr(hints, "colorScheme") and hints.colorScheme() == Qt.ColorScheme.Dark:
+            return "dark"
+    except Exception:
+        pass
+    return "light"
 
 CHARACTER_COLORS: Tuple[Tuple[str, str], ...] = (
     ("coral", "#E07A7A"),
@@ -57,6 +84,12 @@ class ThemePalette:
     camera_tag_bg: str
     camera_tag_text: str
     camera_text: str
+    comp_bg: str
+    comp_border: str
+    comp_bar: str
+    comp_tag_bg: str
+    comp_tag_text: str
+    comp_text: str
     scene_line: str
     scene_pill_bg: str
     scene_pill_text: str
@@ -105,6 +138,12 @@ LIGHT_PALETTE = ThemePalette(
     camera_tag_bg="#DCE8FA",
     camera_tag_text="#2563EB",
     camera_text="#334155",
+    comp_bg="#EAF4F0",
+    comp_border="#CCE3DA",
+    comp_bar="#3A9B7E",
+    comp_tag_bg="#D7EDE5",
+    comp_tag_text="#1D6F57",
+    comp_text="#2B403A",
     scene_line="#D6D3CB",
     scene_pill_bg="#292524",
     scene_pill_text="#FAF9F6",
@@ -153,6 +192,12 @@ DARK_PALETTE = ThemePalette(
     camera_tag_bg="#24344D",
     camera_tag_text="#93C5FD",
     camera_text="#CBD5E1",
+    comp_bg="#182522",
+    comp_border="#263D37",
+    comp_bar="#4CC3A1",
+    comp_tag_bg="#1F3831",
+    comp_tag_text="#82DEC2",
+    comp_text="#CBE0D9",
     scene_line="#33333C",
     scene_pill_bg="#E4E4E7",
     scene_pill_text="#18181B",
@@ -701,6 +746,17 @@ def build_stylesheet(theme_name: str, scale: float = 1.0) -> str:
     #BlockCardCamera[active="true"] {{
         border-color: {p.accent};
     }}
+    #BlockCardComposition {{
+        background-color: {p.comp_bg};
+        border: 1px solid transparent;
+        border-radius: {s(7, 4)}px;
+    }}
+    #BlockCardComposition:hover {{
+        border-color: {p.comp_border};
+    }}
+    #BlockCardComposition[active="true"] {{
+        border-color: {p.accent};
+    }}
     #BlockCardScene {{
         background-color: transparent;
         border: none;
@@ -767,28 +823,63 @@ def build_stylesheet(theme_name: str, scale: float = 1.0) -> str:
     #BlockTypePill:hover {{
         background-color: {p.surface_hover};
     }}
-    #CameraTagCombo {{
+    #CameraTagPill {{
         background-color: {p.camera_tag_bg};
-        color: {p.camera_tag_text};
-        border: 1px solid transparent;
-        border-radius: {s(6, 4)}px;
-        padding: {s(2)}px {s(8)}px;
-        font-size: {sf(12)};
-        font-weight: 600;
+        border: 1px solid {p.camera_border};
+        border-radius: {s(7, 4)}px;
     }}
-    #CameraTagCombo:focus {{
+    #CameraTagPill:hover {{
         border-color: {p.camera_bar};
     }}
-    #CameraTagCombo QLineEdit {{
+    #CameraTagPill[focused="true"] {{
+        background-color: {p.input_bg};
+        border-color: {p.camera_bar};
+    }}
+    #CameraTagInput {{
         background: transparent;
         border: none;
         padding: 0px;
         color: {p.camera_tag_text};
+        font-size: {sf(12)};
         font-weight: 600;
     }}
-    #CameraTagCombo::drop-down {{
+    QToolButton#CameraTagDropBtn {{
+        background: transparent;
         border: none;
-        width: {s(18)}px;
+        border-radius: {s(4, 3)}px;
+        padding: {s(2, 1)}px;
+    }}
+    QToolButton#CameraTagDropBtn:hover {{
+        background-color: rgba(61, 108, 179, 0.14);
+    }}
+    #CompTagPill {{
+        background-color: {p.comp_tag_bg};
+        border: 1px solid {p.comp_border};
+        border-radius: {s(7, 4)}px;
+    }}
+    #CompTagPill:hover {{
+        border-color: {p.comp_bar};
+    }}
+    #CompTagPill[focused="true"] {{
+        background-color: {p.input_bg};
+        border-color: {p.comp_bar};
+    }}
+    #CompTagInput {{
+        background: transparent;
+        border: none;
+        padding: 0px;
+        color: {p.comp_tag_text};
+        font-size: {sf(12)};
+        font-weight: 600;
+    }}
+    QToolButton#CompTagDropBtn {{
+        background: transparent;
+        border: none;
+        border-radius: {s(4, 3)}px;
+        padding: {s(2, 1)}px;
+    }}
+    QToolButton#CompTagDropBtn:hover {{
+        background-color: rgba(58, 155, 126, 0.16);
     }}
     #SceneNumberPill {{
         background-color: {p.scene_pill_bg};
@@ -1029,6 +1120,564 @@ def build_stylesheet(theme_name: str, scale: float = 1.0) -> str:
         color: {p.text_primary};
     }}
 
+    /* Settings Tabs */
+    #SettingsTabs::pane {{
+        border: none;
+        background: transparent;
+        margin-top: {s(8, 5)}px;
+    }}
+    #SettingsTabs QTabBar::tab {{
+        background-color: transparent;
+        border: 1px solid transparent;
+        border-bottom: 2px solid transparent;
+        padding: {s(6, 4)}px {s(14, 10)}px;
+        margin-right: {s(4, 2)}px;
+        color: {p.text_secondary};
+        font-size: {sf(12.5)};
+        font-weight: 600;
+        border-top-left-radius: {s(7, 4)}px;
+        border-top-right-radius: {s(7, 4)}px;
+    }}
+    #SettingsTabs QTabBar::tab:hover {{
+        background-color: {p.surface_hover};
+        color: {p.text_primary};
+    }}
+    #SettingsTabs QTabBar::tab:selected {{
+        color: {p.accent};
+        border-bottom: 2px solid {p.accent};
+        background-color: {p.accent_soft};
+    }}
+
+    /* AI Assistant Drawer */
+    #AIPanel {{
+        background-color: {p.sidebar_bg};
+        border-left: 1px solid {p.divider};
+    }}
+    #AIPanelHeader {{
+        background-color: {p.topbar_bg};
+        border-bottom: 1px solid {p.divider};
+    }}
+    #AIPanelTitle {{
+        font-size: {sf(13)};
+        font-weight: 700;
+        color: {p.text_primary};
+    }}
+    #AIProfileCombo {{
+        background-color: {p.surface_bg};
+        border: 1px solid {p.divider};
+        border-radius: {s(7, 4)}px;
+        padding: {s(2)}px {s(8)}px;
+        font-size: {sf(11.5)};
+        color: {p.text_primary};
+    }}
+    #AIProfileCombo:hover {{
+        border-color: {p.accent};
+    }}
+    #AIChatScroll {{
+        background-color: {p.sidebar_bg};
+        border: none;
+    }}
+    #AIChatHost {{
+        background-color: {p.sidebar_bg};
+    }}
+    #AIWelcomeCard {{
+        background-color: {p.surface_bg};
+        border: 1px solid {p.divider};
+        border-radius: {s(12, 8)}px;
+    }}
+    #AIWelcomeTitle {{
+        font-size: {sf(13.5)};
+        font-weight: 700;
+        color: {p.text_primary};
+    }}
+    #AIWelcomeDesc {{
+        font-size: {sf(11.5)};
+        color: {p.text_secondary};
+    }}
+    QPushButton#AIQuickSkillBtn {{
+        background-color: {p.canvas_bg};
+        border: 1px solid {p.divider};
+        border-radius: {s(9, 6)}px;
+        padding: {s(8, 5)}px {s(10, 7)}px;
+        text-align: left;
+        color: {p.text_primary};
+        font-size: {sf(12)};
+    }}
+    QPushButton#AIQuickSkillBtn:hover {{
+        background-color: {p.accent_soft};
+        border-color: {p.accent};
+        color: {p.accent};
+    }}
+    #AIQuickSkillCard {{
+        background-color: {p.canvas_bg};
+        border: 1px solid {p.divider};
+        border-radius: {s(9, 6)}px;
+    }}
+    #AIQuickSkillCard:hover {{
+        background-color: {p.accent_soft};
+        border-color: {p.accent};
+    }}
+    #AIQuickSkillCard[selected="true"] {{
+        background-color: {p.accent_soft};
+        border: 1px solid {p.accent};
+    }}
+    #AIQuickSkillTitle {{
+        font-size: {sf(12)};
+        font-weight: 700;
+        color: {p.text_primary};
+    }}
+    #AIQuickSkillDesc {{
+        font-size: {sf(11)};
+        color: {p.text_secondary};
+    }}
+    #AIQuickSkillBadge {{
+        background-color: {p.surface_bg};
+        border: 1px solid {p.divider};
+        border-radius: {s(8, 5)}px;
+        padding: {s(1)}px {s(6)}px;
+        font-size: {sf(10.5)};
+        color: {p.text_secondary};
+        font-weight: 600;
+    }}
+    #AIQuickSkillBadge[selected="true"] {{
+        background-color: {p.accent};
+        border-color: {p.accent};
+        color: #FFFFFF;
+    }}
+    #AIEmptyHint {{
+        color: {p.text_muted};
+        font-size: {sf(12)};
+    }}
+    #AIContextBar {{
+        background-color: {p.surface_bg};
+        border: 1px solid {p.divider};
+        border-radius: {s(9, 6)}px;
+    }}
+    #AIContextBar:hover {{
+        border-color: {p.accent};
+        background-color: {p.surface_hover};
+    }}
+    #AIContextBadge {{
+        background-color: {p.accent_soft};
+        color: {p.accent};
+        border: 1px solid {p.accent};
+        border-radius: {s(6, 4)}px;
+        padding: {s(1)}px {s(6)}px;
+        font-size: {sf(10.5)};
+        font-weight: 700;
+    }}
+    #AIContextBadge[pinned="true"] {{
+        background-color: {p.accent};
+        color: #FFFFFF;
+    }}
+    #AIContextTitle {{
+        font-size: {sf(11.5)};
+        font-weight: 600;
+        color: {p.text_primary};
+    }}
+    #AIContextMeta {{
+        font-size: {sf(10.5)};
+        color: {p.text_muted};
+    }}
+    #AIComposerBox {{
+        background-color: {p.input_bg};
+        border: 1px solid {p.input_border};
+        border-radius: {s(11, 7)}px;
+    }}
+    #AIComposerBox[focused="true"] {{
+        border-color: {p.input_focus};
+    }}
+    #AIChatInputInner {{
+        background-color: transparent;
+        border: none;
+        padding: {s(2)}px {s(4)}px;
+        color: {p.text_primary};
+        font-size: {sf(12.5)};
+        selection-background-color: {p.accent};
+        selection-color: #FFFFFF;
+    }}
+    #AISkillTagPill {{
+        background-color: {p.accent_soft};
+        border: 1px solid {p.accent};
+        border-radius: {s(8, 5)}px;
+    }}
+    #AISkillTagLabel {{
+        color: {p.accent};
+        font-size: {sf(11)};
+        font-weight: 600;
+    }}
+    QToolButton#AISkillTagRemove {{
+        background-color: transparent;
+        border: none;
+        border-radius: {s(6, 4)}px;
+        padding: 0px;
+    }}
+    QToolButton#AISkillTagRemove:hover {{
+        background-color: rgba(217, 83, 79, 0.16);
+    }}
+    QToolButton#AIComposerToolBtn {{
+        background-color: {p.surface_bg};
+        border: 1px solid {p.divider};
+        border-radius: {s(8, 5)}px;
+        padding: {s(2, 2)}px {s(8, 5)}px;
+        color: {p.text_secondary};
+        font-size: {sf(11)};
+        font-weight: 600;
+    }}
+    QToolButton#AIComposerToolBtn:hover {{
+        border-color: {p.accent};
+        color: {p.accent};
+        background-color: {p.accent_soft};
+    }}
+    #AIUserBubble {{
+        background-color: {p.accent_soft};
+        border: 1px solid {p.divider};
+        border-radius: {s(11, 7)}px;
+    }}
+    #AIUserMeta {{
+        font-size: {sf(10.5)};
+        color: {p.text_secondary};
+    }}
+    #AIUserText {{
+        font-size: {sf(12.5)};
+        color: {p.text_primary};
+    }}
+    #AIAssistantCard {{
+        background-color: {p.surface_bg};
+        border: 1px solid {p.divider};
+        border-radius: {s(11, 7)}px;
+    }}
+    #AIReasoningToggle {{
+        background-color: transparent;
+        border: none;
+        padding: {s(2)}px {s(4)}px;
+        color: {p.text_secondary};
+        font-size: {sf(11.5)};
+        font-weight: 600;
+        text-align: left;
+    }}
+    #AIReasoningToggle:hover {{
+        color: {p.accent};
+    }}
+    #AIReasoningBox {{
+        background-color: {p.canvas_bg};
+        border: 1px solid {p.divider};
+        border-left: 3px solid {p.accent};
+        border-radius: {s(6, 4)}px;
+        padding: {s(6, 4)}px {s(8, 6)}px;
+        color: {p.text_secondary};
+        font-size: {sf(11.5)};
+    }}
+    #AIAssistantText {{
+        color: {p.text_primary};
+        font-size: {sf(12.5)};
+    }}
+    #AIErrorCard {{
+        background-color: {p.danger_soft};
+        border: 1px solid {p.danger};
+        border-radius: {s(8, 5)}px;
+        padding: {s(6, 4)}px {s(9, 6)}px;
+        color: {p.danger};
+        font-size: {sf(11.5)};
+    }}
+    #AIPromptCard {{
+        background-color: {p.canvas_bg};
+        border: 1px solid {p.scene_card_border};
+        border-radius: {s(9, 6)}px;
+    }}
+    #AIPromptHeader {{
+        background-color: {p.scene_card_header_bg};
+        border-bottom: 1px solid {p.divider};
+        border-top-left-radius: {s(8, 5)}px;
+        border-top-right-radius: {s(8, 5)}px;
+    }}
+    #AIPromptTitle {{
+        font-size: {sf(11.5)};
+        font-weight: 700;
+        color: {p.text_primary};
+    }}
+    #AIPromptText {{
+        background-color: transparent;
+        border: none;
+        padding: {s(7, 5)}px {s(9, 6)}px;
+        color: {p.text_primary};
+        font-family: "Consolas", "Cascadia Mono", "Microsoft YaHei UI", monospace;
+        font-size: {sf(11.5)};
+    }}
+    QToolButton#AIPromptCopyBtn, QToolButton#AIMsgActionBtn {{
+        background-color: {p.surface_bg};
+        border: 1px solid {p.divider};
+        border-radius: {s(6, 4)}px;
+        padding: {s(3, 2)}px {s(8, 5)}px;
+        color: {p.text_secondary};
+        font-size: {sf(11)};
+        font-weight: 600;
+    }}
+    QToolButton#AIPromptCopyBtn:hover, QToolButton#AIMsgActionBtn:hover {{
+        background-color: {p.accent_soft};
+        border-color: {p.accent};
+        color: {p.accent};
+    }}
+    QToolButton#AIPromptCopyBtn[copied="true"] {{
+        background-color: rgba(46, 155, 107, 0.16);
+        border-color: rgba(46, 155, 107, 0.45);
+        color: #1F7A52;
+    }}
+    #AIComposer {{
+        background-color: {p.topbar_bg};
+        border-top: 1px solid {p.divider};
+    }}
+    QToolButton#AIContextChip, QToolButton#AIVisionChip, QToolButton#AISkillChip {{
+        background-color: {p.surface_bg};
+        border: 1px solid {p.divider};
+        border-radius: {s(10, 6)}px;
+        padding: {s(2, 2)}px {s(8, 5)}px;
+        color: {p.text_secondary};
+        font-size: {sf(11)};
+    }}
+    QToolButton#AIContextChip:hover, QToolButton#AIVisionChip:hover, QToolButton#AISkillChip:hover {{
+        border-color: {p.accent};
+        color: {p.accent};
+        background-color: {p.accent_soft};
+    }}
+    QToolButton#AIVisionChip:checked, QToolButton#AISkillChip[active="true"] {{
+        background-color: {p.accent_soft};
+        border-color: {p.accent};
+        color: {p.accent};
+        font-weight: 600;
+    }}
+    #AIWarnBanner {{
+        background-color: rgba(217, 155, 82, 0.14);
+        border: 1px solid rgba(217, 155, 82, 0.45);
+        border-radius: {s(7, 4)}px;
+        padding: {s(4, 3)}px {s(8, 5)}px;
+        font-size: {sf(11)};
+        color: {p.text_primary};
+    }}
+    #AIChatInput {{
+        background-color: {p.input_bg};
+        border: 1px solid {p.input_border};
+        border-radius: {s(9, 6)}px;
+        padding: {s(6, 4)}px {s(9, 6)}px;
+        color: {p.text_primary};
+        font-size: {sf(12.5)};
+        selection-background-color: {p.accent};
+        selection-color: #FFFFFF;
+    }}
+    #AIChatInput:focus {{
+        border-color: {p.input_focus};
+    }}
+    QToolButton#AISendBtn {{
+        background-color: {p.accent};
+        border: 1px solid {p.accent};
+        border-radius: {s(8, 5)}px;
+        padding: {s(6, 4)}px;
+    }}
+    QToolButton#AISendBtn:hover {{
+        background-color: {p.accent_hover};
+        border-color: {p.accent_hover};
+    }}
+    QToolButton#AISendBtn:disabled {{
+        background-color: {p.divider};
+        border-color: {p.divider};
+    }}
+    QToolButton#AIStopBtn {{
+        background-color: {p.danger};
+        border: 1px solid {p.danger};
+        border-radius: {s(8, 5)}px;
+        padding: {s(6, 4)}px;
+    }}
+    QToolButton#AIStopBtn:hover {{
+        background-color: #C84D4D;
+    }}
+    #SkillListWidget {{
+        background-color: {p.surface_bg};
+        border: 1px solid {p.divider};
+        border-radius: {s(8, 5)}px;
+        padding: {s(4, 3)}px;
+        color: {p.text_primary};
+    }}
+    #SkillListWidget::item {{
+        padding: {s(7, 5)}px {s(9, 6)}px;
+        border-radius: {s(6, 4)}px;
+    }}
+    #SkillListWidget::item:selected {{
+        background-color: {p.accent_soft};
+        color: {p.accent};
+    }}
+    #SkillPromptEdit {{
+        background-color: {p.input_bg};
+        border: 1px solid {p.input_border};
+        border-radius: {s(8, 5)}px;
+        padding: {s(7, 5)}px;
+        color: {p.text_primary};
+        font-size: {sf(12)};
+    }}
+    #SkillPromptEdit:focus {{
+        border-color: {p.input_focus};
+    }}
+
+    /* Sticky Top Add-Block Header */
+    #EditorStickyHeader {{
+        background-color: {p.canvas_bg};
+        border-bottom: 1px solid {p.divider};
+    }}
+
+    /* Screenshot-Safe In-Window Persistent Menus */
+    #PersistentMenu {{
+        background-color: {p.surface_bg};
+        border: 1px solid {p.surface_border};
+        border-radius: {s(10, 6)}px;
+    }}
+    #PersistentMenuItem {{
+        background-color: transparent;
+        border-radius: {s(6, 4)}px;
+    }}
+    #PersistentMenuItem[hovered="true"] {{
+        background-color: {p.accent_soft};
+    }}
+    #PersistentMenuItem[danger="true"][hovered="true"] {{
+        background-color: {p.danger_soft};
+    }}
+    #PersistentMenuItemText {{
+        color: {p.text_primary};
+        font-size: {sf(12)};
+    }}
+    #PersistentMenuItemText[danger="true"] {{
+        color: {p.danger};
+    }}
+    #PersistentMenuItemText[enabled_state="false"] {{
+        color: {p.text_muted};
+    }}
+    #PersistentMenuSection {{
+        color: {p.text_muted};
+        font-size: {sf(10.5)};
+        font-weight: 700;
+        padding: {s(4, 3)}px {s(8, 5)}px {s(2, 1)}px {s(8, 5)}px;
+    }}
+    #PersistentMenuDivider {{
+        background-color: {p.divider};
+        margin: {s(3, 2)}px {s(6, 4)}px;
+    }}
+
+    /* AI Profile Toggle Button (replaces QComboBox for toggle + screenshot persistence) */
+    QPushButton#AIProfileBtn {{
+        background-color: {p.surface_bg};
+        border: 1px solid {p.divider};
+        border-radius: {s(7, 4)}px;
+        padding: {s(3, 2)}px {s(9, 6)}px;
+        font-size: {sf(11.5)};
+        color: {p.text_primary};
+        text-align: left;
+    }}
+    QPushButton#AIProfileBtn:hover {{
+        border-color: {p.accent};
+        background-color: {p.surface_hover};
+    }}
+
+    /* AI Multi-Session History Bar */
+    #AISessionBar {{
+        background-color: {p.canvas_bg};
+        border-bottom: 1px solid {p.divider};
+    }}
+    QPushButton#AISessionSwitcherBtn {{
+        background-color: transparent;
+        border: 1px solid transparent;
+        border-radius: {s(6, 4)}px;
+        padding: {s(2, 2)}px {s(7, 5)}px;
+        color: {p.text_primary};
+        font-size: {sf(11.5)};
+        font-weight: 600;
+        text-align: left;
+    }}
+    QPushButton#AISessionSwitcherBtn:hover {{
+        background-color: {p.surface_hover};
+        border-color: {p.divider};
+    }}
+    QToolButton#AISessionNewBtn {{
+        background-color: {p.surface_bg};
+        border: 1px solid {p.divider};
+        border-radius: {s(6, 4)}px;
+        padding: {s(2, 2)}px {s(7, 5)}px;
+        color: {p.text_secondary};
+        font-size: {sf(11)};
+        font-weight: 600;
+    }}
+    QToolButton#AISessionNewBtn:hover {{
+        border-color: {p.accent};
+        color: {p.accent};
+        background-color: {p.accent_soft};
+    }}
+    #AISessionRow {{
+        background-color: transparent;
+        border-radius: {s(7, 4)}px;
+    }}
+    #AISessionRow[hovered="true"] {{
+        background-color: {p.accent_soft};
+    }}
+    #AISessionRow[active="true"] {{
+        background-color: {p.surface_hover};
+    }}
+
+    /* About Tab Cards */
+    #AboutAppCard, #AboutAuthorCard {{
+        background-color: {p.surface_bg};
+        border: 1px solid {p.divider};
+        border-radius: {s(12, 8)}px;
+    }}
+    #AboutAppTitle {{
+        font-size: {sf(16)};
+        font-weight: 700;
+        color: {p.text_primary};
+    }}
+    #AboutBadge {{
+        background-color: {p.accent_soft};
+        color: {p.accent};
+        border: 1px solid {p.accent};
+        border-radius: {s(6, 4)}px;
+        padding: {s(1)}px {s(7)}px;
+        font-size: {sf(10.5)};
+        font-weight: 600;
+    }}
+    #AboutSubtitle {{
+        font-size: {sf(11.5)};
+        font-weight: 600;
+        color: {p.text_secondary};
+    }}
+    #AboutIntro {{
+        font-size: {sf(12)};
+        color: {p.text_secondary};
+    }}
+    #AboutAuthorRole {{
+        font-size: {sf(10.5)};
+        font-weight: 600;
+        color: {p.text_muted};
+    }}
+    #AboutAuthorName {{
+        font-size: {sf(15)};
+        font-weight: 700;
+        color: {p.text_primary};
+    }}
+    #AboutAuthorHandle {{
+        font-size: {sf(11.5)};
+        color: {p.text_muted};
+    }}
+    QPushButton#AboutLinkBtn {{
+        background-color: {p.canvas_bg};
+        border: 1px solid {p.divider};
+        border-radius: {s(8, 5)}px;
+        padding: {s(7, 5)}px {s(12, 8)}px;
+        color: {p.text_primary};
+        font-size: {sf(12)};
+        font-weight: 600;
+        text-align: left;
+    }}
+    QPushButton#AboutLinkBtn:hover {{
+        background-color: {p.accent_soft};
+        border-color: {p.accent};
+        color: {p.accent};
+    }}
+
     /* Phase 1 Central Placeholder (kept harmlessly for compat) */
     #CanvasArea {{
         background-color: {p.canvas_bg};
@@ -1185,10 +1834,15 @@ class ThemeManager(QObject):
     theme_changed = Signal(str)
     scale_changed = Signal(float)
 
-    def __init__(self, initial_theme: str = "light", initial_scale: float = 1.0) -> None:
+    def __init__(self, initial_theme: str = "auto", initial_scale: float = 1.0) -> None:
         super().__init__()
-        self._theme = initial_theme if initial_theme in PALETTES else "light"
+        self._mode = initial_theme if initial_theme in THEME_MODES else "auto"
+        self._theme = detect_system_theme() if self._mode == "auto" else self._mode
         self._scale = round(max(MIN_UI_SCALE, min(MAX_UI_SCALE, float(initial_scale))), 2)
+
+    @property
+    def mode(self) -> str:
+        return self._mode
 
     @property
     def theme(self) -> str:
@@ -1206,12 +1860,21 @@ class ThemeManager(QObject):
         return PALETTES.get(self._theme, LIGHT_PALETTE)
 
     def set_theme(self, theme_name: str) -> None:
-        if theme_name not in PALETTES:
-            theme_name = "light"
-        if theme_name == self._theme:
+        mode = theme_name if theme_name in THEME_MODES else "auto"
+        resolved = detect_system_theme() if mode == "auto" else mode
+        if mode == self._mode and resolved == self._theme:
             return
-        self._theme = theme_name
+        self._mode = mode
+        self._theme = resolved
         self.theme_changed.emit(self._theme)
+
+    def refresh_system_theme(self) -> None:
+        if self._mode != "auto":
+            return
+        resolved = detect_system_theme()
+        if resolved != self._theme:
+            self._theme = resolved
+            self.theme_changed.emit(self._theme)
 
     def toggle_theme(self) -> str:
         next_theme = "dark" if self._theme == "light" else "light"

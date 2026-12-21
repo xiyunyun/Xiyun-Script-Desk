@@ -6,8 +6,9 @@ import json
 import os
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 
+from core.ai_client import AIProfile, default_ai_profiles
 from core.paths import (
     get_app_dir,
     get_config_path,
@@ -17,11 +18,15 @@ from core.paths import (
 )
 
 
+def _default_profile_dicts() -> List[Dict[str, Any]]:
+    return [p.to_dict() for p in default_ai_profiles()]
+
+
 @dataclass
 class AppConfig:
     storage_dir: str = ""
-    language: str = "zh"
-    theme: str = "light"
+    language: str = "auto"
+    theme: str = "auto"
     last_project_id: Optional[str] = None
     window_x: Optional[int] = None
     window_y: Optional[int] = None
@@ -34,22 +39,31 @@ class AppConfig:
     ui_scale: float = 1.0
     auto_check_update: bool = True
     update_mirror_url: str = ""
+    close_to_tray: bool = True
+    # AI Assistant settings (all backward-compatible)
+    ai_panel_open: bool = False
+    ai_panel_width: int = 380
+    ai_profiles: List[Dict[str, Any]] = field(default_factory=_default_profile_dicts)
+    active_ai_profile_id: str = "deepseek_chat"
+    ai_context_scope: str = "scene"
+    ai_include_images: bool = False
+    ai_active_skill_ids: List[str] = field(default_factory=list)
 
     @classmethod
     def from_dict(cls, data: dict) -> "AppConfig":
         raw_sizes = data.get("splitter_sizes", [260, 960])
         if (
             not isinstance(raw_sizes, list)
-            or len(raw_sizes) != 2
-            or not all(isinstance(v, (int, float)) and v > 0 for v in raw_sizes)
+            or len(raw_sizes) < 2
+            or not all(isinstance(v, (int, float)) and v > 0 for v in raw_sizes[:2])
         ):
             raw_sizes = [260, 960]
-        lang = data.get("language", "zh")
-        if lang not in ("zh", "en"):
-            lang = "zh"
-        theme = data.get("theme", "light")
-        if theme not in ("light", "dark"):
-            theme = "light"
+        lang = data.get("language", "auto")
+        if lang not in ("auto", "zh", "en", "ja"):
+            lang = "auto"
+        theme = data.get("theme", "auto")
+        if theme not in ("auto", "light", "dark"):
+            theme = "auto"
 
         def _opt_int(val: object) -> Optional[int]:
             return int(val) if isinstance(val, (int, float)) and not isinstance(val, bool) else None
@@ -60,6 +74,38 @@ class AppConfig:
         except (TypeError, ValueError):
             ui_scale = 1.0
         ui_scale = round(max(0.80, min(1.60, ui_scale)), 2)
+
+        raw_ai_w = _opt_int(data.get("ai_panel_width"))
+        ai_panel_width = max(280, min(2000, raw_ai_w if raw_ai_w is not None else 380))
+
+        raw_profiles = data.get("ai_profiles")
+        profiles: List[Dict[str, Any]] = []
+        if isinstance(raw_profiles, list):
+            for item in raw_profiles:
+                if isinstance(item, dict):
+                    profiles.append(AIProfile.from_dict(item).to_dict())
+        if not profiles:
+            profiles = _default_profile_dicts()
+
+        active_prof_id = str(data.get("active_ai_profile_id", "") or "").strip()
+        if not any(p.get("id") == active_prof_id for p in profiles):
+            active_prof_id = str(profiles[0]["id"])
+
+        scope = str(data.get("ai_context_scope", "scene") or "scene").lower()
+        if scope not in ("scene", "pin_scene", "block", "full", "none"):
+            scope = "scene"
+
+        raw_skill_ids = data.get("ai_active_skill_ids")
+        skill_ids: List[str] = []
+        if isinstance(raw_skill_ids, list):
+            for item in raw_skill_ids:
+                sid = str(item or "").strip()
+                if sid and sid not in skill_ids:
+                    skill_ids.append(sid)
+        else:
+            legacy_sid = str(data.get("ai_active_skill_id", "") or "").strip()
+            if legacy_sid:
+                skill_ids.append(legacy_sid)
 
         return cls(
             storage_dir=str(data.get("storage_dir", "") or ""),
@@ -79,6 +125,14 @@ class AppConfig:
             ui_scale=ui_scale,
             auto_check_update=bool(data.get("auto_check_update", True)),
             update_mirror_url=str(data.get("update_mirror_url", "") or "").strip(),
+            close_to_tray=bool(data.get("close_to_tray", True)),
+            ai_panel_open=bool(data.get("ai_panel_open", False)),
+            ai_panel_width=ai_panel_width,
+            ai_profiles=profiles,
+            active_ai_profile_id=active_prof_id,
+            ai_context_scope=scope,
+            ai_include_images=bool(data.get("ai_include_images", False)),
+            ai_active_skill_ids=skill_ids,
         )
 
 
