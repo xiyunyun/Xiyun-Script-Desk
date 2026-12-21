@@ -20,7 +20,6 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
-    QGraphicsOpacityEffect,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -246,6 +245,7 @@ class BlockCard(QFrame):
         self._dimmed = False
         self._speaker_highlighted = False
         self._syncing = False
+        self._char_style_key: Optional[tuple] = None
 
         self.color_bar: Optional[QFrame] = None
         self.avatar: Optional[AvatarLabel] = None
@@ -266,6 +266,7 @@ class BlockCard(QFrame):
         self.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
         self.setProperty("active", "false")
         self.setProperty("focusedSpeaker", "false")
+        self.setProperty("dimmed", "false")
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.customContextMenuRequested.connect(self._show_context_menu)
@@ -982,15 +983,17 @@ class BlockCard(QFrame):
         self._update_emotion_visibility()
 
     def set_dimmed(self, dimmed: bool) -> None:
+        dimmed = bool(dimmed)
         if self._dimmed == dimmed:
             return
         self._dimmed = dimmed
-        if dimmed:
-            effect = QGraphicsOpacityEffect(self)
-            effect.setOpacity(0.28)
-            self.setGraphicsEffect(effect)
-        else:
-            self.setGraphicsEffect(None)
+        self.setProperty("dimmed", "true" if dimmed else "false")
+        self.style().unpolish(self)
+        self.style().polish(self)
+        if self.avatar is not None:
+            self.avatar.set_dimmed(dimmed)
+        if self.block.type == "dialogue":
+            self.refresh_character_display(refresh_pills=False)
 
     def set_speaker_highlighted(self, highlighted: bool) -> None:
         if self._speaker_highlighted == highlighted:
@@ -1005,8 +1008,8 @@ class BlockCard(QFrame):
         if self.scene_pill is not None:
             self.scene_pill.setText(f"S{num:02d}")
 
-    def refresh_character_display(self) -> None:
-        if self.text_edit is not None:
+    def refresh_character_display(self, refresh_pills: bool = True) -> None:
+        if refresh_pills and self.text_edit is not None:
             self._syncing = True
             try:
                 self.text_edit.refresh_inline_pills(self._chars_map(), self._resolve_image_path)
@@ -1030,36 +1033,62 @@ class BlockCard(QFrame):
             full_tip = label
             fallback_char = "?"
 
-        if self.color_bar is not None:
-            self.color_bar.setStyleSheet(
-                f"background-color: {hex_color}; border-top-left-radius: 7px; "
-                f"border-bottom-left-radius: 7px; border: none;"
-            )
         if self.avatar is not None:
             self.avatar.set_avatar(
                 image_path=img_path,
                 fallback_color=hex_color,
                 fallback_char=fallback_char,
             )
+            self.avatar.set_dimmed(self._dimmed)
             self.avatar.setToolTip(full_tip)
+
+        s = theme_manager.scaled
+        font_px = max(9.5, round(12.0 * theme_manager.scale, 1))
         if self.char_btn is not None:
-            s = theme_manager.scaled
-            font_px = max(9.5, round(12.0 * theme_manager.scale, 1))
             elided = self.char_btn.fontMetrics().elidedText(
                 label, Qt.TextElideMode.ElideRight, s(124, 80)
             )
             self.char_btn.setText(elided)
             self.char_btn.setToolTip(full_tip)
+
+        if self._dimmed:
+            bar_color = _hex_with_alpha(hex_color, 0.28)
+            bg_alpha = 0.08 if theme_manager.theme == "dark" else 0.05
+            border_alpha = 0.12
+            pill_fg = p.text_muted
+        else:
+            bar_color = hex_color
             bg_alpha = 0.24 if theme_manager.theme == "dark" else 0.14
-            pill_bg = _hex_with_alpha(hex_color, bg_alpha)
+            border_alpha = 0.28
             pill_fg = p.text_primary if char is not None else p.text_secondary
-            self.char_btn.setStyleSheet(
-                f"QToolButton#BlockCharBtn {{ background-color: {pill_bg}; color: {pill_fg}; "
-                f"border: 1px solid {_hex_with_alpha(hex_color, 0.28)}; border-radius: {s(5, 3)}px; "
-                f"padding: {s(2)}px {s(7)}px; font-size: {font_px:g}px; font-weight: 600; }}"
-                f"QToolButton#BlockCharBtn:hover {{ background-color: {_hex_with_alpha(hex_color, bg_alpha + 0.14)}; "
-                f"border-color: {hex_color}; }}"
-            )
+        pill_bg = _hex_with_alpha(hex_color, bg_alpha)
+        style_key = (
+            bar_color,
+            hex_color,
+            pill_bg,
+            pill_fg,
+            border_alpha,
+            s(5, 3),
+            s(2),
+            s(7),
+            font_px,
+            self._dimmed,
+        )
+        if style_key != self._char_style_key:
+            self._char_style_key = style_key
+            if self.color_bar is not None:
+                self.color_bar.setStyleSheet(
+                    f"background-color: {bar_color}; border-top-left-radius: 7px; "
+                    f"border-bottom-left-radius: 7px; border: none;"
+                )
+            if self.char_btn is not None:
+                self.char_btn.setStyleSheet(
+                    f"QToolButton#BlockCharBtn {{ background-color: {pill_bg}; color: {pill_fg}; "
+                    f"border: 1px solid {_hex_with_alpha(hex_color, border_alpha)}; border-radius: {s(5, 3)}px; "
+                    f"padding: {s(2)}px {s(7)}px; font-size: {font_px:g}px; font-weight: 600; }}"
+                    f"QToolButton#BlockCharBtn:hover {{ background-color: {_hex_with_alpha(hex_color, bg_alpha + 0.14)}; "
+                    f"border-color: {hex_color}; }}"
+                )
 
     def recalculate_height(self) -> None:
         if self.text_edit is not None:
@@ -1222,11 +1251,7 @@ class BlockCard(QFrame):
                 self._syncing = False
 
         if self.block.type == "body":
-            if self.text_edit is not None:
-                self.text_edit.setStyleSheet(
-                    f"QTextEdit#BlockTextEdit {{ background: transparent; border: none; "
-                    f"color: {p.text_primary}; font-size: {sf(14)}; }}"
-                )
+            pass
         elif self.block.type == "dialogue":
             if self.avatar is not None:
                 self.avatar.set_avatar_size(s(26, 20), s(6, 4))
@@ -1238,12 +1263,7 @@ class BlockCard(QFrame):
             if hasattr(self, "_inner_layout"):
                 self._inner_layout.setContentsMargins(s(4, 3), s(6, 4), s(2, 1), s(6, 4))
                 self._inner_layout.setSpacing(s(6, 4))
-            self.refresh_character_display()
-            if self.text_edit is not None:
-                self.text_edit.setStyleSheet(
-                    f"QTextEdit#BlockTextEdit {{ background: transparent; border: none; "
-                    f"color: {p.text_primary}; font-size: {sf(13.5)}; }}"
-                )
+            self.refresh_character_display(refresh_pills=False)
         elif self.block.type == "action":
             if self.color_bar is not None:
                 self.color_bar.setStyleSheet(
@@ -1257,11 +1277,6 @@ class BlockCard(QFrame):
                 self.type_pill.setStyleSheet(
                     f"QToolButton#BlockTypePill {{ color: {p.action_text}; }}"
                 )
-            if self.text_edit is not None:
-                self.text_edit.setStyleSheet(
-                    f"QTextEdit#BlockTextEdit {{ background: transparent; border: none; "
-                    f"color: {p.action_text}; font-size: {sf(13)}; }}"
-                )
         elif self.block.type == "camera":
             if self.color_bar is not None:
                 self.color_bar.setStyleSheet(
@@ -1274,11 +1289,6 @@ class BlockCard(QFrame):
                 self.type_pill.setIcon(get_icon("camera", p.camera_tag_text, ic_sz, self))
             if self.camera_pill is not None:
                 self.camera_pill.apply_theme()
-            if self.text_edit is not None:
-                self.text_edit.setStyleSheet(
-                    f"QTextEdit#BlockTextEdit {{ background: transparent; border: none; "
-                    f"color: {p.camera_text}; font-size: {sf(13)}; }}"
-                )
         elif self.block.type == "composition":
             if self.color_bar is not None:
                 self.color_bar.setStyleSheet(
@@ -1291,11 +1301,6 @@ class BlockCard(QFrame):
                 self.type_pill.setIcon(get_icon("composition", p.comp_tag_text, ic_sz, self))
             if self.composition_pill is not None:
                 self.composition_pill.apply_theme()
-            if self.text_edit is not None:
-                self.text_edit.setStyleSheet(
-                    f"QTextEdit#BlockTextEdit {{ background: transparent; border: none; "
-                    f"color: {p.comp_text}; font-size: {sf(13)}; }}"
-                )
         elif self.block.type == "scene":
             if self.scene_location_edit is not None:
                 self.scene_location_edit.setMinimumWidth(s(76, 56))

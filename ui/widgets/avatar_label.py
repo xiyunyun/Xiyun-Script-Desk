@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Dict, Optional, Tuple
 
@@ -19,28 +20,61 @@ from PySide6.QtWidgets import QSizePolicy, QWidget
 
 CacheKey = Tuple[str, int, int, float, str, str]
 _AVATAR_CACHE: Dict[CacheKey, QPixmap] = {}
+_BASE_IMAGE_CACHE: Dict[str, Optional[QImage]] = {}
+_MAX_BASE_CACHE_ENTRIES = 128
+
+
+def _norm_path_key(image_path: Optional[Path]) -> str:
+    if image_path is None:
+        return ""
+    return os.path.normcase(os.path.normpath(str(image_path)))
 
 
 def clear_avatar_cache(path_prefix: Optional[str] = None) -> None:
-    """Clear the shared avatar pixmap cache (optionally scoped to one file path)."""
+    """Clear both rendered avatar pixmaps and base thumbnail caches."""
     if path_prefix is None:
         _AVATAR_CACHE.clear()
+        _BASE_IMAGE_CACHE.clear()
         return
-    normalized = str(Path(path_prefix).resolve()) if path_prefix else ""
+    normalized = os.path.normcase(os.path.normpath(path_prefix)) if path_prefix else ""
     to_remove = [k for k in _AVATAR_CACHE if k[0] == normalized]
     for key in to_remove:
         _AVATAR_CACHE.pop(key, None)
+    _BASE_IMAGE_CACHE.pop(normalized, None)
 
 
-def _load_image_with_exif(image_path: Path) -> Optional[QImage]:
+def _load_base_thumbnail(
+    image_path: Path, norm_key: str, max_dim: int = 192
+) -> Optional[QImage]:
+    if norm_key in _BASE_IMAGE_CACHE:
+        return _BASE_IMAGE_CACHE[norm_key]
     if not image_path.is_file():
+        if len(_BASE_IMAGE_CACHE) >= _MAX_BASE_CACHE_ENTRIES:
+            _BASE_IMAGE_CACHE.pop(next(iter(_BASE_IMAGE_CACHE)), None)
+        _BASE_IMAGE_CACHE[norm_key] = None
         return None
     reader = QImageReader(str(image_path))
     reader.setAutoTransform(True)
+    orig = reader.size()
+    if orig.isValid() and orig.width() > 0 and orig.height() > 0:
+        ow, oh = orig.width(), orig.height()
+        short_side = min(ow, oh)
+        if short_side > max_dim:
+            ratio = max_dim / float(short_side)
+            sw = max(1, int(round(ow * ratio)))
+            sh = max(1, int(round(oh * ratio)))
+            max_long = max_dim * 4
+            if max(sw, sh) > max_long:
+                cap_ratio = max_long / float(max(sw, sh))
+                sw = max(1, int(round(sw * cap_ratio)))
+                sh = max(1, int(round(sh * cap_ratio)))
+            reader.setScaledSize(QSize(sw, sh))
     image = reader.read()
-    if image.isNull():
-        return None
-    return image
+    cached_img: Optional[QImage] = None if image.isNull() else image
+    if len(_BASE_IMAGE_CACHE) >= _MAX_BASE_CACHE_ENTRIES:
+        _BASE_IMAGE_CACHE.pop(next(iter(_BASE_IMAGE_CACHE)), None)
+    _BASE_IMAGE_CACHE[norm_key] = cached_img
+    return cached_img
 
 
 def render_avatar_pixmap(
@@ -57,12 +91,7 @@ def render_avatar_pixmap(
     character glyph if the image file is missing or unreadable.
     """
     safe_dpr = max(1.0, round(float(dpr), 2))
-    resolved_str = ""
-    if image_path is not None:
-        try:
-            resolved_str = str(image_path.resolve())
-        except OSError:
-            resolved_str = str(image_path)
+    resolved_str = _norm_path_key(image_path)
 
     initial = (fallback_char.strip()[:1] or "?").upper()
     key: CacheKey = (resolved_str, size, radius, safe_dpr, fallback_color, initial)
@@ -84,7 +113,11 @@ def render_avatar_pixmap(
     clip_path.addRoundedRect(QRectF(0, 0, px_size, px_size), px_radius, px_radius)
     painter.setClipPath(clip_path)
 
-    image = _load_image_with_exif(image_path) if image_path is not None else None
+    image = (
+        _load_base_thumbnail(image_path, resolved_str)
+        if image_path is not None and resolved_str
+        else None
+    )
     if image is not None:
         scaled = image.scaled(
             px_size,
@@ -137,6 +170,7 @@ class AvatarLabel(QWidget):
         self._image_path: Optional[Path] = None
         self._fallback_color = "#6B9AC4"
         self._fallback_char = "?"
+        self._dimmed = False
         self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self.setMinimumSize(size, size)
         self.setMaximumSize(size, size)
@@ -164,6 +198,13 @@ class AvatarLabel(QWidget):
         self.updateGeometry()
         self.update()
 
+    def set_dimmed(self, dimmed: bool) -> None:
+        dimmed = bool(dimmed)
+        if self._dimmed == dimmed:
+            return
+        self._dimmed = dimmed
+        self.update()
+
     def paintEvent(self, event) -> None:  # type: ignore[override]
         dpr = max(1.0, float(self.devicePixelRatioF()))
         pixmap = render_avatar_pixmap(
@@ -177,5 +218,7 @@ class AvatarLabel(QWidget):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+        if self._dimmed:
+            painter.setOpacity(0.30)
         painter.drawPixmap(0, 0, pixmap)
         painter.end()

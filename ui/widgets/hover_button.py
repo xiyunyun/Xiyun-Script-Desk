@@ -83,18 +83,12 @@ class HoverIconButton(QToolButton):
 
     def enterEvent(self, event) -> None:  # type: ignore[override]
         self._hovered = True
-        self.setProperty("hovered", "true")
-        self.style().unpolish(self)
-        self.style().polish(self)
         self.refresh_icon()
         super().enterEvent(event)
 
     def leaveEvent(self, event) -> None:  # type: ignore[override]
         self._hovered = False
         self._pressed = False
-        self.setProperty("hovered", "false")
-        self.style().unpolish(self)
-        self.style().polish(self)
         self.refresh_icon()
         super().leaveEvent(event)
 

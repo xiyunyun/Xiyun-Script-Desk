@@ -11,7 +11,7 @@ from PySide6.QtGui import QFont, QIcon
 from PySide6.QtWidgets import QApplication
 
 from core.config import ConfigManager
-from core.i18n import i18n
+from core.i18n import i18n, sync_qt_translator
 from core.paths import get_resource_path
 from ui.main_window import MainWindow
 from ui.theme import theme_manager
@@ -52,6 +52,8 @@ def main() -> int:
 
     config_manager = ConfigManager()
     i18n.set_language(config_manager.config.language)
+    sync_qt_translator(app, i18n.language)
+    i18n.language_changed.connect(lambda lang: sync_qt_translator(app, lang))
     theme_manager.set_theme(config_manager.config.theme)
     theme_manager.set_scale(config_manager.config.ui_scale)
 

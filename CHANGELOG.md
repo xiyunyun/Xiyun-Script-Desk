@@ -2,6 +2,19 @@
 
 All notable changes to **XiyunScriptDesk（熙云剧本台）** will be documented in this file.
 
+## [1.2.0] - 2026-12-21
+
+### Performance
+- **Two-Tier Avatar Thumbnail Cache & Fast Path Normalization**: Added `_BASE_IMAGE_CACHE` (128-entry cap) with `QImageReader.setScaledSize()` so multi-size avatars (48/42/26/18/16px) decode 2K/4K images only once; replaced hot `Path.resolve()` calls in avatar painting and `StorageManager.resolve_asset_path()` / `list_projects()` with safe `os.path.normcase(os.path.normpath(...))` containment checks (cold character picker open `424.8 ms → 15.0 ms`).
+- **Incremental Scene Group Updates & Targeted Card Refresh**: `_SceneGroupCard.set_collapsed()` now exits early when unchanged; `_sync_scene_groups()` reuses existing scene containers by `scene_block_id` and updates only changed child layouts (`add_block` `217.1 ms → 23.3 ms`); `set_block_character()` skips inline pill scans and skips full `apply_view_filters()` when no filter is active (`14.9 ms → 0.6 ms`).
+- **Lightweight Popup Shadows & Native Hover Styling**: Removed CPU `QGraphicsDropShadowEffect` blurs from `PersistentMenu`, `ProjectSwitcherPopup`, and `_SessionHistoryOverlay` in favor of layered rounded-rect `_paint_soft_shadow()`; switched `_PersistentMenuItem` hover/keyboard highlights to direct `paintEvent` and `HoverIconButton` / `_SessionRow` / `EmotionAddBtn` to native QSS `:hover` without `unpolish/polish` (`5.5 → 2.3 ms/item`).
+- **In-Place Sidebar Focus & Zero-`QGraphicsOpacityEffect` Dimming**: Added `CharacterSidebar.set_focused_character()` to toggle eye buttons in place without rebuilding the sidebar; moved `#BlockTextEdit` color/font rules into `ui/theme.py`, replaced `QGraphicsOpacityEffect` dimming with lightweight `[dimmed="true"]` QSS rules + `AvatarLabel.set_dimmed()`, and cached dialogue speaker style keys in `BlockCard.refresh_character_display()`.
+- **Hidden-Gated & Debounced AI Preview, Lazy Project List & Debounced Saves/Stats**: Gated `ai_panel.refresh_context_preview()` behind visibility and 250ms debounce (`typing_1_keystroke` `8.0 → 0.3 ms`); replaced full-directory `list_projects()` scans on auto-save with in-memory `build_project_summary()` plus lazy refresh on opening the switcher (`flush_save` `39.6 → 7.5 ms`); debounced splitter config writes (300ms) and status bar stats (150ms).
+
+### Fixed
+- **Localized Qt Standard Context Menus**: Added `sync_qt_translator(app, lang)` in `core/i18n.py` and `main.py` to dynamically load/switch `qtbase_zh_CN.qm` and `qtbase_ja.qm` (unloading for `en`), eliminating mixed Chinese/English right-click menus on text inputs and standard dialogs.
+- **Global Undo/Redo Routing in Context Menus**: Overrode `AutoTextEdit.contextMenuEvent` to enable and forward right-click Undo/Redo actions to the global 80-step history stack.
+
 ## [1.1.0] - 2026-12-21
 
 ### Added

@@ -25,6 +25,7 @@ from core.paths import get_resource_path
 from core.storage import ProjectSummary
 from ui.icons import get_icon
 from ui.theme import theme_manager
+from ui.widgets.persistent_popup import PersistentOverlay
 from ui.widgets.project_switcher import ProjectSwitcherPopup
 
 
@@ -33,6 +34,7 @@ class TopBar(QFrame):
 
     toggle_sidebar_clicked = Signal()
     project_selected = Signal(str)
+    project_switcher_about_to_open = Signal()
     new_project_clicked = Signal()
     rename_project_clicked = Signal(str)    # project_id
     delete_project_clicked = Signal(str)    # project_id
@@ -190,6 +192,10 @@ class TopBar(QFrame):
         layout.addWidget(self.close_btn)
 
     def _open_project_switcher(self) -> None:
+        if not self.switcher_popup.isVisible() and not PersistentOverlay.was_just_toggled_closed(
+            self.project_btn
+        ):
+            self.project_switcher_about_to_open.emit()
         self.switcher_popup.toggle_for_anchor(
             self._projects, self._active_project_id, self.project_btn
         )
@@ -252,6 +258,21 @@ class TopBar(QFrame):
                 break
         if not self._active_project_title and self._projects:
             self._active_project_title = self._projects[0].title
+        self._refresh_project_btn_text()
+
+    def update_active_project_summary(self, summary: ProjectSummary) -> None:
+        """Update the cached active project entry in memory without scanning disk."""
+        updated = False
+        for i, proj in enumerate(self._projects):
+            if proj.id == summary.id:
+                self._projects[i] = summary
+                updated = True
+                break
+        if not updated:
+            self._projects.insert(0, summary)
+        self._projects.sort(key=lambda item: item.updated_at, reverse=True)
+        self._active_project_id = summary.id
+        self._active_project_title = summary.title
         self._refresh_project_btn_text()
 
     def set_save_status(self, status_key: str) -> None:

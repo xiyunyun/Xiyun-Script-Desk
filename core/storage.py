@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import time
@@ -99,6 +100,7 @@ class StorageManager:
 
     def __init__(self, storage_root: Path) -> None:
         self._storage_root = Path(storage_root).resolve()
+        self._projects_dir_norm = os.path.normcase(os.path.normpath(str(self.projects_dir)))
 
     @property
     def storage_root(self) -> Path:
@@ -107,6 +109,7 @@ class StorageManager:
     @storage_root.setter
     def storage_root(self, new_root: Path) -> None:
         self._storage_root = Path(new_root).resolve()
+        self._projects_dir_norm = os.path.normcase(os.path.normpath(str(self.projects_dir)))
 
     @property
     def projects_dir(self) -> Path:
@@ -125,15 +128,63 @@ class StorageManager:
         return self.project_dir(project_id) / "assets"
 
     def resolve_asset_path(self, project_id: str, rel_path: str) -> Optional[Path]:
-        if not rel_path:
+        if not rel_path or os.path.isabs(rel_path):
             return None
-        base = self.project_dir(project_id).resolve()
-        candidate = (base / rel_path).resolve()
-        try:
-            candidate.relative_to(base)
-        except ValueError:
+        base = os.path.normpath(os.path.join(str(self.projects_dir), project_id))
+        cand = os.path.normpath(os.path.join(base, rel_path))
+        base_nc = os.path.normcase(base)
+        cand_nc = os.path.normcase(cand)
+        if cand_nc != base_nc and not cand_nc.startswith(base_nc + os.sep):
             return None
-        return candidate
+        return Path(cand)
+
+    def build_project_summary(self, project: ScriptProject) -> ProjectSummary:
+        """Build a ProjectSummary directly from an in-memory project without disk re-reads."""
+        char_name_map: Dict[str, str] = {}
+        char_previews: List[Tuple[str, str, str]] = []
+        base_str = str(self.project_dir(project.id))
+        base_nc = os.path.normcase(os.path.normpath(base_str))
+        for c in project.characters:
+            cname = c.name or c.alias or "?"
+            char_name_map[c.id] = cname
+            abs_path = ""
+            if c.image_rel_path and not os.path.isabs(c.image_rel_path):
+                cand = os.path.normpath(os.path.join(base_str, c.image_rel_path))
+                cand_nc = os.path.normcase(cand)
+                if (cand_nc == base_nc or cand_nc.startswith(base_nc + os.sep)) and os.path.isfile(cand):
+                    abs_path = cand
+            char_previews.append((abs_path, c.color_key, cname))
+
+        snippet_parts: List[str] = []
+        for b in project.blocks:
+            if b.type == "scene":
+                loc = (b.scene_location or "").strip()
+                tm = (b.scene_time or "").strip()
+                if loc or tm:
+                    snippet_parts.append(" · ".join(x for x in (loc, tm) if x))
+            else:
+                txt = (b.content or "").strip()
+                if txt:
+                    txt = _INLINE_REF_RE.sub(
+                        lambda m: f"@{char_name_map.get(m.group(1), '?')}", txt
+                    )
+                    txt = " ".join(txt.split())
+                    snippet_parts.append(txt)
+            if len(" / ".join(snippet_parts)) >= 90 or len(snippet_parts) >= 2:
+                break
+        snippet = " / ".join(snippet_parts)
+        if len(snippet) > 110:
+            snippet = snippet[:108].rstrip() + "…"
+
+        return ProjectSummary(
+            id=project.id,
+            title=project.title or project.id,
+            updated_at=float(project.updated_at or 0.0),
+            character_count=len(project.characters),
+            block_count=len(project.blocks),
+            preview_snippet=snippet,
+            character_previews=char_previews,
+        )
 
     def has_projects(self) -> bool:
         return len(self.list_projects()) > 0
@@ -164,10 +215,13 @@ class StorageManager:
                     rel = str(c.get("image_rel_path", "") or "")
                     char_name_map[cid] = cname
                     abs_path = ""
-                    if rel:
-                        resolved = (entry / rel).resolve()
-                        if resolved.is_file():
-                            abs_path = str(resolved)
+                    if rel and not os.path.isabs(rel):
+                        base_str = os.path.normpath(str(entry))
+                        cand = os.path.normpath(os.path.join(base_str, rel))
+                        base_nc = os.path.normcase(base_str)
+                        cand_nc = os.path.normcase(cand)
+                        if (cand_nc == base_nc or cand_nc.startswith(base_nc + os.sep)) and os.path.isfile(cand):
+                            abs_path = cand
                     char_previews.append((abs_path, ckey, cname))
 
                 snippet_parts: List[str] = []

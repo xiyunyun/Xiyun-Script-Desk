@@ -1,10 +1,10 @@
 {
-  "version": "1.1.0",
-  "tagName": "v1.1.0",
-  "name": "XiyunScriptDesk v1.1.0",
-  "publishedAt": "2026-12-21T09:11:39.650286Z",
-  "htmlUrl": "https://github.com/xiyunyun/Xiyun-Script-Desk/releases/tag/v1.1.0",
-  "notes": "### XiyunScriptDesk v1.1.0\n\n- **内置 AI 创作助手与 ComfyUI 提示词工作流**（`Ctrl+Shift+A`，零新增依赖）：支持 DeepSeek（含 R1 思考过程折叠）、自定义 OpenAI 兼容接口及本地 Ollama / LM Studio；可选附加未裁切角色原图（多模态视觉）并输出可一键复制 / 导出 TXT 的提示词卡片与剧本回写（单步 `Ctrl+Z` 撤销）。\n- **流式富文本 Markdown、多会话历史与自由锁宽**：输出期间实时渲染带层级的富文本排版；每个剧本独立持久化聊天记录并支持历史切换与二次确认删除；AI 侧栏支持自由拖拽且窗口缩放时宽度锁定。\n- **本地 Skill 直接导入与 `@` 随时呼出**：支持按钮、拖入或菜单导入 `.md` / `.txt` / `.markdown`（默认按文件名命名，仅 `SKILL.*` 读取 frontmatter `name`）；输入框任意位置敲 `@` / `＠` 即可呼出并显示在输入框上方，单选即关。\n- **新增第 6 类剧本块：构图（`composition`）**：青绿配色区分于镜头块，全局吸顶栏与场景快捷栏均已加入按钮，内置 10 套构图预设并打通导出、AI 上下文与回写解析；同时将镜头标签升级为带下拉箭头的**一体化预设胶囊**。\n- **系统自动语言 / 主题 + 完整日语（`ja`）**：顶栏精简并将语言/主题移入设置，支持跟随系统自动检测、`zh` / `en` / `ja` 三语 437 键实时切换；设置新增「关于」页（含软件简介、作者头像与 B 站 / GitHub 一键跳转）。\n- **关闭窗口默认最小化到系统托盘**：可在设置中关闭，支持点击恢复与右键退出，更新安装与系统关机自动安全退出。\n- **吸顶添加栏与防截图持久化菜单**：新增置顶 / 置底与平滑滚动；所有下拉菜单支持二次点击关闭且 `Ctrl+Alt+A` 截图不收起。",
+  "version": "1.2.0",
+  "tagName": "v1.2.0",
+  "name": "XiyunScriptDesk v1.2.0",
+  "publishedAt": "2026-12-21T12:34:03.907344Z",
+  "htmlUrl": "https://github.com/xiyunyun/Xiyun-Script-Desk/releases/tag/v1.2.0",
+  "notes": "### XiyunScriptDesk v1.2.0\n\n#### 性能优化（全量 8 项 UI 流畅度重构）\n- **两级头像缩略图缓存 & 轻量路径校验**：新增 `_BASE_IMAGE_CACHE`（128 张上限）并配合 `QImageReader.setScaledSize()` 按需解码，多尺寸头像共享内存缩略图，不再重复解码 2K/4K 原图；以安全 `normcase(normpath(...))` 替代高频 `Path.resolve()`，消除大量 Windows 文件系统查询开销（首次打开切换人物菜单 **`424.8 ms → 15.0 ms`**）。\n- **场景容器增量更新 & 精准刷新**：折叠状态增加早退判断；新增/删除/移动/跨场景重排普通条目时复用既有场景卡容器，不再拆毁重建全剧本（新增一条台词 **`217.1 ms → 23.3 ms`**）；切换说话人仅刷新说话人本身且无筛选时跳过全量过滤（**`14.9 ms → 0.6 ms`**）。\n- **移除弹窗 CPU 阴影与悬停 `unpolish/polish`**：菜单、项目切换器、会话历史浮层改用轻量分层柔和阴影 `_paint_soft_shadow()`；菜单项悬停/键盘高亮改为 `paintEvent` 直绘；`HoverIconButton`、会话行、神态按钮改为原生 QSS `:hover`（划过菜单 **`5.5 → 2.3 ms/项`**）。\n- **侧边栏原地聚焦 & 移除 `QGraphicsOpacityEffect`**：聚焦角色仅原地更新眼睛按钮，不再重建整个角色列表；卡片变暗改为轻量 `[dimmed=\"true\"]` QSS + `AvatarLabel.set_dimmed()`，并将正文/台词/描写/镜头/构图文本框配色字号统一迁入 `theme.py`，缓存说话人样式键避免重复 `setStyleSheet()`。\n- **AI 预览按需防抖、懒刷新项目列表 & 写盘/统计防抖**：AI 面板隐藏时跳过上下文预览并在打开时立即刷新、平时 250ms 防抖（打字单键 **`8.0 → 0.3 ms`**）；自动保存改为内存更新摘要并在打开项目切换器时按需扫盘（8 工程自动保存 **`39.6 → 7.5 ms`**）；分栏宽度保存（300ms）与底部字数统计（150ms）均已防抖。\n\n#### 问题修复\n- **Qt 原生右键菜单多语言完整本地化**：动态加载/切换 `qtbase_zh_CN.qm` 与 `qtbase_ja.qm`（英文自动卸载），彻底修复输入框右键菜单中英文夹杂问题。\n- **右键撤销 / 重做接回全局历史栈**：重写 `AutoTextEdit.contextMenuEvent`，将右键「撤消 / 重做」直接转发到软件全局 80 步撤销重做栈。",
   "mirrors": [
     "https://ghfast.top/",
     "https://gh-proxy.com/",
@@ -13,16 +13,16 @@
   ],
   "assets": {
     "installer": {
-      "name": "XiyunScriptDesk-v1.1.0-win64-setup.exe",
-      "size": 34936038,
-      "sha256": "509cfb336e82759fc7ed9e3f0245803964525048cf6829efe9bad8229e9a2dbf",
-      "downloadUrl": "https://github.com/xiyunyun/Xiyun-Script-Desk/releases/download/v1.1.0/XiyunScriptDesk-v1.1.0-win64-setup.exe"
+      "name": "XiyunScriptDesk-v1.2.0-win64-setup.exe",
+      "size": 34952583,
+      "sha256": "8882fdc6c3f0ed0ac61066bf831cbe4efecbeab4a1462b5a08ffb5e65cfa7326",
+      "downloadUrl": "https://github.com/xiyunyun/Xiyun-Script-Desk/releases/download/v1.2.0/XiyunScriptDesk-v1.2.0-win64-setup.exe"
     },
     "portable": {
-      "name": "XiyunScriptDesk-v1.1.0-win64-portable.zip",
-      "size": 51485233,
-      "sha256": "4de816cc3751e40146bb5c99117b62492f51c2c4bd89ed59da6c35876f0c624a",
-      "downloadUrl": "https://github.com/xiyunyun/Xiyun-Script-Desk/releases/download/v1.1.0/XiyunScriptDesk-v1.1.0-win64-portable.zip"
+      "name": "XiyunScriptDesk-v1.2.0-win64-portable.zip",
+      "size": 51676836,
+      "sha256": "af45e5aabad43ca36e103388020b2e123d97ab1897ac7294dc28b237b9a194c1",
+      "downloadUrl": "https://github.com/xiyunyun/Xiyun-Script-Desk/releases/download/v1.2.0/XiyunScriptDesk-v1.2.0-win64-portable.zip"
     }
   }
 }

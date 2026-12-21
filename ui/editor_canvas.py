@@ -305,7 +305,7 @@ class _SceneGroupCard(QFrame):
         self.scene_block_id = scene_card.block.id
         self.scene_card = scene_card
         self.child_cards: List[BlockCard] = []
-        self._collapsed = bool(collapsed)
+        self._collapsed = not bool(collapsed)
         self._hovered = False
         self._scene_active = False
         self._dialogue_only = False
@@ -321,13 +321,13 @@ class _SceneGroupCard(QFrame):
 
         self.header_frame = QFrame(self)
         self.header_frame.setObjectName("SceneGroupHeader")
-        self.header_frame.setProperty("collapsed", "true" if self._collapsed else "false")
+        self.header_frame.setProperty("collapsed", "true" if collapsed else "false")
         self._header_layout = QHBoxLayout(self.header_frame)
         self._header_layout.setContentsMargins(8, 3, 10, 3)
         self._header_layout.setSpacing(4)
 
         self.collapse_btn = HoverIconButton(
-            "chevron_right" if self._collapsed else "chevron_down",
+            "chevron_right" if collapsed else "chevron_down",
             size=14,
             normal_color_attr="text_secondary",
             hover_color_attr="accent",
@@ -395,7 +395,7 @@ class _SceneGroupCard(QFrame):
         outer.addWidget(self.body_widget)
         self.apply_scale()
         self.retranslate_ui()
-        self.set_collapsed(self._collapsed)
+        self.set_collapsed(collapsed)
         self._update_quick_add_visibility()
 
     @property
@@ -442,6 +442,23 @@ class _SceneGroupCard(QFrame):
         self.child_cards.append(card)
         self._cards_col.addWidget(card)
 
+    def sync_children(self, target_cards: List[BlockCard]) -> None:
+        """Incrementally align _cards_col with target_cards without touching unchanged siblings."""
+        if self.child_cards == target_cards:
+            return
+        target_set = set(target_cards)
+        for i in range(self._cards_col.count() - 1, -1, -1):
+            item = self._cards_col.itemAt(i)
+            w = item.widget() if item is not None else None
+            if w is not None and w not in target_set:
+                self._cards_col.removeWidget(w)
+        for idx, card in enumerate(target_cards):
+            cur = self._cards_col.itemAt(idx).widget() if idx < self._cards_col.count() else None
+            if cur is card:
+                continue
+            self._cards_col.insertWidget(idx, card)
+        self.child_cards = list(target_cards)
+
     def detach_all_cards(self, target_parent: QWidget) -> None:
         self._header_layout.removeWidget(self.scene_card)
         self.scene_card.set_parent_hovered(False)
@@ -452,7 +469,10 @@ class _SceneGroupCard(QFrame):
         self.child_cards.clear()
 
     def set_collapsed(self, collapsed: bool) -> None:
-        self._collapsed = bool(collapsed)
+        collapsed = bool(collapsed)
+        if self._collapsed == collapsed:
+            return
+        self._collapsed = collapsed
         self.collapse_btn.set_icon_name("chevron_right" if self._collapsed else "chevron_down")
         self.collapse_btn.setToolTip(
             tr("scene.expand_tip") if self._collapsed else tr("scene.collapse_tip")
@@ -1250,39 +1270,78 @@ class EditorCanvas(QWidget):
         self._scene_groups.clear()
 
     def _sync_scene_groups(self) -> None:
-        """Rebuild floating scene group containers around the flat self._cards list."""
+        """Incrementally sync floating scene group containers around self._cards."""
         self._flow_container.setUpdatesEnabled(False)
         try:
-            # Detach all live cards safely so destroying wrapper frames never deletes cards
-            while self._pre_scene_layout.count() > 0:
-                item = self._pre_scene_layout.takeAt(0)
-                w = item.widget()
-                if w is not None:
-                    w.setParent(self._flow_container)
-            self._destroy_scene_groups()
-
-            current_group: Optional[_SceneGroupCard] = None
-            pre_count = 0
+            desired_pre: List[BlockCard] = []
+            desired_groups: List[Tuple[BlockCard, List[BlockCard]]] = []
             for card in self._cards:
                 if card.block.type == "scene":
+                    desired_groups.append((card, []))
+                elif desired_groups:
+                    desired_groups[-1][1].append(card)
+                else:
+                    desired_pre.append(card)
+
+            desired_scene_map = {sc.block.id: sc for sc, _ in desired_groups}
+            existing_by_id: Dict[str, _SceneGroupCard] = {}
+            for grp in self._scene_groups:
+                sc = desired_scene_map.get(grp.scene_block_id)
+                if sc is not None and grp.scene_card is sc:
+                    existing_by_id[grp.scene_block_id] = grp
+                else:
+                    grp.detach_all_cards(self._flow_container)
+                    grp.dispose()
+                    grp.hide()
+                    self._scene_groups_layout.removeWidget(grp)
+                    grp.setParent(None)
+                    grp.deleteLater()
+
+            new_groups: List[_SceneGroupCard] = []
+            for scene_card, _children in desired_groups:
+                grp = existing_by_id.get(scene_card.block.id)
+                if grp is None:
                     grp = _SceneGroupCard(
-                        scene_card=card,
-                        collapsed=(card.block.id in self._collapsed_scenes),
+                        scene_card=scene_card,
+                        collapsed=(scene_card.block.id in self._collapsed_scenes),
                         parent=self._flow_container,
                     )
                     grp.collapse_toggled.connect(self._on_scene_collapse_toggled)
                     grp.add_in_scene_requested.connect(self._on_add_in_scene)
                     grp.blank_clicked.connect(self.clear_editing_focus)
-                    self._scene_groups_layout.addWidget(grp)
-                    self._scene_groups.append(grp)
-                    current_group = grp
-                elif current_group is not None:
-                    current_group.add_child_card(card)
-                else:
-                    self._pre_scene_layout.addWidget(card)
-                    pre_count += 1
+                new_groups.append(grp)
 
-            self._pre_scene_host.setVisible(pre_count > 0)
+            if new_groups != self._scene_groups:
+                while self._scene_groups_layout.count() > 0:
+                    self._scene_groups_layout.takeAt(0)
+                for grp in new_groups:
+                    self._scene_groups_layout.addWidget(grp)
+                self._scene_groups = new_groups
+
+            cur_pre = [
+                self._pre_scene_layout.itemAt(i).widget()
+                for i in range(self._pre_scene_layout.count())
+            ]
+            if cur_pre != desired_pre:
+                pre_set = set(desired_pre)
+                for i in range(self._pre_scene_layout.count() - 1, -1, -1):
+                    item = self._pre_scene_layout.itemAt(i)
+                    w = item.widget() if item is not None else None
+                    if w is not None and w not in pre_set:
+                        self._pre_scene_layout.removeWidget(w)
+                for idx, card in enumerate(desired_pre):
+                    cur = (
+                        self._pre_scene_layout.itemAt(idx).widget()
+                        if idx < self._pre_scene_layout.count()
+                        else None
+                    )
+                    if cur is not card:
+                        self._pre_scene_layout.insertWidget(idx, card)
+
+            for grp, (_scene_card, target_children) in zip(new_groups, desired_groups):
+                grp.sync_children(target_children)
+
+            self._pre_scene_host.setVisible(len(desired_pre) > 0)
             self._refresh_group_active_highlights()
         finally:
             self._flow_container.setUpdatesEnabled(True)
@@ -1536,8 +1595,9 @@ class EditorCanvas(QWidget):
         if record_history:
             self.before_structural_change.emit()
         card.block.character_id = char_id
-        card.refresh_character_display()
-        self.apply_view_filters()
+        card.refresh_character_display(refresh_pills=False)
+        if self._focused_char_id is not None or self._dialogue_only:
+            self.apply_view_filters()
         self.project_modified.emit()
         return True
 

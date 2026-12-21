@@ -12,12 +12,11 @@ from __future__ import annotations
 import time
 from typing import Callable, List, Optional, Tuple
 
-from PySide6.QtCore import QEvent, QPoint, QRect, QSize, Qt
-from PySide6.QtGui import QColor, QGuiApplication, QIcon, QKeyEvent, QMouseEvent
+from PySide6.QtCore import QEvent, QPoint, QRect, QRectF, QSize, Qt
+from PySide6.QtGui import QColor, QGuiApplication, QIcon, QKeyEvent, QMouseEvent, QPainter
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
-    QGraphicsDropShadowEffect,
     QHBoxLayout,
     QLabel,
     QScrollArea,
@@ -225,6 +224,27 @@ class PersistentOverlay(QFrame):
         self.show()
         self.raise_()
 
+    def _paint_soft_shadow(self, painter: QPainter, target: QWidget, radius: float = 10.0) -> None:
+        """Draw lightweight layered soft shadow around target without CPU Gaussian blur."""
+        geo = target.geometry()
+        if not geo.isValid():
+            return
+        alphas = (18, 10, 5) if theme_manager.theme == "light" else (45, 24, 10)
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setPen(Qt.PenStyle.NoPen)
+        for i, alpha in enumerate(alphas):
+            spread = i + 1
+            rect = QRectF(
+                geo.x() - spread,
+                geo.y() - spread + 1.5,
+                geo.width() + spread * 2,
+                geo.height() + spread * 2 + 1.0,
+            )
+            painter.setBrush(QColor(0, 0, 0, alpha))
+            painter.drawRoundedRect(rect, radius + spread, radius + spread)
+        painter.restore()
+
     def mousePressEvent(self, event: QMouseEvent) -> None:  # type: ignore[override]
         # Consume clicks on overlay background/padding so they never bubble up to host_window
         event.accept()
@@ -312,13 +332,15 @@ class _PersistentMenuItem(QFrame):
         self._checkable = checkable
         self._checked = checked
         self._enabled = enabled
+        self._danger = danger
+        self._hovered = False
+        self._kb_focused = False
         self._keep_open = keep_open
         self._submenu = submenu
 
         self.setObjectName("PersistentMenuItem")
         self.setProperty("danger", "true" if danger else "false")
         self.setProperty("enabled_state", "true" if enabled else "false")
-        self.setProperty("hovered", "false")
         if tooltip:
             self.setToolTip(tooltip)
         if enabled:
@@ -371,11 +393,30 @@ class _PersistentMenuItem(QFrame):
         else:
             self._check_lbl.clear()
 
+    def set_kb_focused(self, focused: bool) -> None:
+        focused = bool(focused)
+        if self._kb_focused == focused:
+            return
+        self._kb_focused = focused
+        self.update()
+
+    def paintEvent(self, event) -> None:  # type: ignore[override]
+        if self._enabled and (self._hovered or self._kb_focused):
+            p = theme_manager.palette
+            fill = QColor(p.danger_soft if self._danger else p.accent_soft)
+            radius = float(theme_manager.scaled(6, 4))
+            painter = QPainter(self)
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(fill)
+            painter.drawRoundedRect(QRectF(self.rect()), radius, radius)
+            painter.end()
+        super().paintEvent(event)
+
     def enterEvent(self, event) -> None:  # type: ignore[override]
         if self._enabled:
-            self.setProperty("hovered", "true")
-            self.style().unpolish(self)
-            self.style().polish(self)
+            self._hovered = True
+            self.update()
             if self._submenu is not None:
                 self._menu._open_submenu_for_row(self, self._submenu)
             else:
@@ -383,10 +424,31 @@ class _PersistentMenuItem(QFrame):
         super().enterEvent(event)
 
     def leaveEvent(self, event) -> None:  # type: ignore[override]
-        self.setProperty("hovered", "false")
-        self.style().unpolish(self)
-        self.style().polish(self)
+        if self._hovered:
+            self._hovered = False
+            self.update()
         super().leaveEvent(event)
+
+    def _paint_soft_shadow(self, painter: QPainter, target: QWidget, radius: float = 10.0) -> None:
+        """Draw lightweight layered soft shadow around target without CPU Gaussian blur."""
+        geo = target.geometry()
+        if not geo.isValid():
+            return
+        alphas = (18, 10, 5) if theme_manager.theme == "light" else (45, 24, 10)
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setPen(Qt.PenStyle.NoPen)
+        for i, alpha in enumerate(alphas):
+            spread = i + 1
+            rect = QRectF(
+                geo.x() - spread,
+                geo.y() - spread + 1.5,
+                geo.width() + spread * 2,
+                geo.height() + spread * 2 + 1.0,
+            )
+            painter.setBrush(QColor(0, 0, 0, alpha))
+            painter.drawRoundedRect(rect, radius + spread, radius + spread)
+        painter.restore()
 
     def mousePressEvent(self, event: QMouseEvent) -> None:  # type: ignore[override]
         # Accept press so Qt delivers the matching mouseReleaseEvent to this row instead of bubbling
@@ -444,11 +506,6 @@ class PersistentMenu(PersistentOverlay):
 
         self._surface = QFrame(self)
         self._surface.setObjectName("PersistentMenu")
-        shadow = QGraphicsDropShadowEffect(self._surface)
-        shadow.setBlurRadius(18)
-        shadow.setOffset(0, 5)
-        shadow.setColor(QColor(0, 0, 0, 50 if theme_manager.theme == "light" else 130))
-        self._surface.setGraphicsEffect(shadow)
 
         surf_lay = QVBoxLayout(self._surface)
         surf_lay.setContentsMargins(4, 4, 4, 4)
@@ -498,19 +555,20 @@ class PersistentMenu(PersistentOverlay):
             self._nav_items.append(row)
         return row
 
+    def paintEvent(self, event) -> None:  # type: ignore[override]
+        painter = QPainter(self)
+        self._paint_soft_shadow(painter, self._surface, radius=float(theme_manager.scaled(10, 6)))
+        painter.end()
+        super().paintEvent(event)
+
     def _set_focused_index(self, idx: int) -> None:
         if not self._nav_items:
             return
         if 0 <= self._focused_index < len(self._nav_items):
-            prev = self._nav_items[self._focused_index]
-            prev.setProperty("hovered", "false")
-            prev.style().unpolish(prev)
-            prev.style().polish(prev)
+            self._nav_items[self._focused_index].set_kb_focused(False)
         self._focused_index = idx
         cur = self._nav_items[idx]
-        cur.setProperty("hovered", "true")
-        cur.style().unpolish(cur)
-        cur.style().polish(cur)
+        cur.set_kb_focused(True)
         self._scroll.ensureWidgetVisible(cur)
 
     def eventFilter(self, watched, event) -> bool:  # type: ignore[override]

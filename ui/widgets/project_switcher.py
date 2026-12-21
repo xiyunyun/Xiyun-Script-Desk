@@ -6,10 +6,9 @@ from pathlib import Path
 from typing import List, Optional
 
 from PySide6.QtCore import QPoint, QRect, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QGuiApplication, QMouseEvent
+from PySide6.QtGui import QColor, QGuiApplication, QMouseEvent, QPainter
 from PySide6.QtWidgets import (
     QFrame,
-    QGraphicsDropShadowEffect,
     QHBoxLayout,
     QLabel,
     QPushButton,
@@ -174,12 +173,6 @@ class ProjectSwitcherPopup(PersistentOverlay):
         self._surface = QFrame(self)
         self._surface.setObjectName("ProjectSwitcherPopup")
         self._surface.setFixedWidth(self.POPUP_WIDTH)
-        shadow = QGraphicsDropShadowEffect(self._surface)
-        shadow.setBlurRadius(22)
-        shadow.setOffset(0, 6)
-        shadow.setColor(QColor(0, 0, 0, 56 if theme_manager.theme == "light" else 130))
-        self._surface.setGraphicsEffect(shadow)
-        self._shadow = shadow
 
         lay = QVBoxLayout(self._surface)
         lay.setContentsMargins(10, 10, 10, 10)
@@ -216,6 +209,12 @@ class ProjectSwitcherPopup(PersistentOverlay):
         lay.addWidget(self._scroll, 1)
 
         outer.addWidget(self._surface)
+
+    def paintEvent(self, event) -> None:  # type: ignore[override]
+        painter = QPainter(self)
+        self._paint_soft_shadow(painter, self._surface, radius=float(theme_manager.scaled(12, 8)))
+        painter.end()
+        super().paintEvent(event)
 
     def _on_new(self) -> None:
         self.dismiss_tree()
@@ -266,7 +265,7 @@ class ProjectSwitcherPopup(PersistentOverlay):
 
         self._title_lbl.setText(tr("project.switcher_title"))
         self._new_btn.setText(f"+ {tr('topbar.new_project')}")
-        self._shadow.setColor(QColor(0, 0, 0, 56 if theme_manager.theme == "light" else 130))
+        self.update()
 
         for summary in projects:
             card = _ProjectPreviewCard(summary, is_active=(summary.id == active_id), parent=self._list_host)

@@ -8,6 +8,7 @@ from typing import Callable, Dict, Optional
 
 from PySide6.QtCore import QMimeData, QRect, Qt, QTimer, Signal
 from PySide6.QtGui import (
+    QContextMenuEvent,
     QFocusEvent,
     QKeyEvent,
     QKeySequence,
@@ -83,6 +84,21 @@ class AutoTextEdit(QTextEdit):
     def insertFromMimeData(self, source: QMimeData) -> None:  # type: ignore[override]
         if source.hasText():
             self.insertPlainText(source.text())
+
+    def contextMenuEvent(self, event: QContextMenuEvent) -> None:  # type: ignore[override]
+        menu = self.createStandardContextMenu(event.pos())
+        acts = menu.actions()
+        # Qt standard QTextEdit menu: [Undo, Redo, Sep, Cut, Copy, Paste, Delete, Sep, Select All]
+        if len(acts) >= 3 and acts[2].isSeparator():
+            for act, sig in ((acts[0], self.undo_requested), (acts[1], self.redo_requested)):
+                try:
+                    act.disconnect()
+                except (RuntimeError, TypeError):
+                    pass
+                act.setEnabled(True)
+                act.triggered.connect(lambda _checked=False, s=sig: s.emit())
+        menu.exec(event.globalPos())
+        menu.deleteLater()
 
     def wheelEvent(self, event: QWheelEvent) -> None:  # type: ignore[override]
         event.ignore()

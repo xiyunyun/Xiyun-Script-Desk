@@ -3,9 +3,42 @@
 from __future__ import annotations
 
 import locale
-from typing import Dict
+import sys
+from pathlib import Path
+from typing import Dict, Optional
 
-from PySide6.QtCore import QLocale, QObject, Signal
+from PySide6.QtCore import QCoreApplication, QLibraryInfo, QLocale, QObject, QTranslator, Signal
+
+_ACTIVE_QT_TRANSLATOR: Optional[QTranslator] = None
+
+
+def sync_qt_translator(app: QCoreApplication, lang: str) -> bool:
+    """Install/remove Qt's built-in qtbase translation so standard menus/dialogs follow app language."""
+    global _ACTIVE_QT_TRANSLATOR
+    if _ACTIVE_QT_TRANSLATOR is not None:
+        app.removeTranslator(_ACTIVE_QT_TRANSLATOR)
+        _ACTIVE_QT_TRANSLATOR = None
+
+    qm_map = {
+        "zh": "qtbase_zh_CN",
+        "ja": "qtbase_ja",
+    }
+    qm_name = qm_map.get(lang)
+    if not qm_name:
+        return True
+
+    search_dirs = [Path(QLibraryInfo.path(QLibraryInfo.LibraryPath.TranslationsPath))]
+    frozen_dir = Path(sys.executable).resolve().parent / "_internal" / "PySide6" / "translations"
+    if frozen_dir not in search_dirs:
+        search_dirs.append(frozen_dir)
+
+    translator = QTranslator(app)
+    for trans_dir in search_dirs:
+        if trans_dir.is_dir() and translator.load(qm_name, str(trans_dir)):
+            app.installTranslator(translator)
+            _ACTIVE_QT_TRANSLATOR = translator
+            return True
+    return False
 
 SUPPORTED_LANGUAGES = ("zh", "en", "ja")
 LANGUAGE_MODES = ("auto", "zh", "en", "ja")

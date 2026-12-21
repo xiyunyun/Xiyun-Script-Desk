@@ -138,6 +138,22 @@ class MainWindow(QMainWindow):
         self._scale_timer.setInterval(40)
         self._scale_timer.timeout.connect(lambda: theme_manager.set_scale(self._pending_scale))
 
+        self._project_list_dirty = False
+        self._ai_ctx_timer = QTimer(self)
+        self._ai_ctx_timer.setSingleShot(True)
+        self._ai_ctx_timer.setInterval(250)
+        self._ai_ctx_timer.timeout.connect(self._refresh_ai_context_if_visible)
+
+        self._splitter_save_timer = QTimer(self)
+        self._splitter_save_timer.setSingleShot(True)
+        self._splitter_save_timer.setInterval(300)
+        self._splitter_save_timer.timeout.connect(self.config_manager.save)
+
+        self._stats_timer = QTimer(self)
+        self._stats_timer.setSingleShot(True)
+        self._stats_timer.setInterval(150)
+        self._stats_timer.timeout.connect(self._update_status_bar)
+
         self._force_quit: bool = False
         self._was_maximized_before_tray: bool = False
         self._tray_notified_once: bool = False
@@ -224,6 +240,7 @@ class MainWindow(QMainWindow):
         self.top_bar.set_auto_alternate_checked(self.cfg.auto_alternate_speaker)
         self.top_bar.toggle_sidebar_clicked.connect(self._on_toggle_sidebar_clicked)
         self.top_bar.project_selected.connect(self._on_project_selected)
+        self.top_bar.project_switcher_about_to_open.connect(self._ensure_project_list_fresh)
         self.top_bar.new_project_clicked.connect(self._on_new_project)
         self.top_bar.rename_project_clicked.connect(self._on_rename_project)
         self.top_bar.delete_project_clicked.connect(self._on_delete_project)
@@ -271,11 +288,9 @@ class MainWindow(QMainWindow):
         self.editor_canvas.clear_filters_requested.connect(self._on_clear_filters)
         self.editor_canvas.import_images_requested.connect(self.sidebar._on_pick_images)
         self.editor_canvas.active_block_changed.connect(
-            lambda _bid: self.ai_panel.refresh_context_preview()
+            lambda _bid: self._schedule_ai_context_refresh()
         )
-        self.editor_canvas.project_modified.connect(
-            lambda: self.ai_panel.refresh_context_preview()
-        )
+        self.editor_canvas.project_modified.connect(self._schedule_ai_context_refresh)
 
         self.ai_panel = AIAssistantPanel(
             config_manager=self.config_manager,
@@ -570,7 +585,7 @@ class MainWindow(QMainWindow):
         if self.ai_panel.isVisible() and len(cur) >= 3 and cur[2] >= 280:
             self._user_ai_panel_width = int(cur[2])
             self.cfg.ai_panel_width = self._user_ai_panel_width
-        self.config_manager.save()
+        self._splitter_save_timer.start()
         self.editor_canvas.schedule_reflow()
 
     def _apply_locked_splitter_sizes(self) -> None:
@@ -669,6 +684,19 @@ class MainWindow(QMainWindow):
 
     def _refresh_project_list(self) -> None:
         self.top_bar.set_projects(self.storage.list_projects(), self.project.id)
+        self._project_list_dirty = False
+
+    def _ensure_project_list_fresh(self) -> None:
+        if self._project_list_dirty:
+            self._refresh_project_list()
+
+    def _schedule_ai_context_refresh(self) -> None:
+        if hasattr(self, "ai_panel") and self.ai_panel.isVisible():
+            self._ai_ctx_timer.start()
+
+    def _refresh_ai_context_if_visible(self) -> None:
+        if hasattr(self, "ai_panel") and self.ai_panel.isVisible():
+            self.ai_panel.refresh_context_preview()
 
     def _update_status_bar(self) -> None:
         stats = compute_script_stats(self.project, self._focused_char_id)
@@ -708,7 +736,8 @@ class MainWindow(QMainWindow):
         self._update_status_bar()
         if hasattr(self, "ai_panel"):
             self.ai_panel.load_project_sessions()
-            self.ai_panel.refresh_context_preview()
+            if self.ai_panel.isVisible():
+                self.ai_panel.refresh_context_preview()
         if reset_history:
             self._reset_history_baseline()
 
@@ -721,7 +750,7 @@ class MainWindow(QMainWindow):
     def mark_dirty(self) -> None:
         self._dirty = True
         self.top_bar.set_save_status("topbar.saving")
-        self._update_status_bar()
+        self._stats_timer.start()
         self._save_timer.start()
 
     def flush_save(self) -> None:
@@ -730,7 +759,10 @@ class MainWindow(QMainWindow):
             self.storage.save_project(self.project)
             self._dirty = False
             self.top_bar.set_save_status("topbar.saved")
-            self._refresh_project_list()
+            self.top_bar.update_active_project_summary(
+                self.storage.build_project_summary(self.project)
+            )
+            self._project_list_dirty = True
         except OSError:
             self.top_bar.set_save_status("topbar.save_failed")
 
@@ -964,7 +996,7 @@ class MainWindow(QMainWindow):
         self._dialogue_only = False
         self._focused_char_id = None
         self.top_bar.set_dialogue_only_checked(False)
-        self.sidebar.set_characters(self.project.characters, None)
+        self.sidebar.set_focused_character(None)
         self.editor_canvas.set_focused_character(None)
         self.editor_canvas.set_dialogue_only(False)
         self._update_status_bar()
@@ -1131,7 +1163,7 @@ class MainWindow(QMainWindow):
         if self.project.get_character(char_id) is None:
             return
         self._focused_char_id = None if self._focused_char_id == char_id else char_id
-        self.sidebar.set_characters(self.project.characters, self._focused_char_id)
+        self.sidebar.set_focused_character(self._focused_char_id)
         self.editor_canvas.set_focused_character(self._focused_char_id)
         self._update_status_bar()
 
@@ -1244,6 +1276,9 @@ class MainWindow(QMainWindow):
         if self._tray_icon is not None:
             self._tray_icon.hide()
         self._scale_timer.stop()
+        self._ai_ctx_timer.stop()
+        self._splitter_save_timer.stop()
+        self._stats_timer.stop()
         PersistentOverlay.close_all()
         if hasattr(self, "ai_panel"):
             self.ai_panel.dispose()

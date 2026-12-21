@@ -9,12 +9,11 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
 from PySide6.QtCore import QEvent, QPoint, QRect, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFocusEvent, QInputMethodEvent, QKeyEvent, QMouseEvent, QShowEvent
+from PySide6.QtGui import QColor, QFocusEvent, QInputMethodEvent, QKeyEvent, QMouseEvent, QPainter, QShowEvent
 from PySide6.QtWidgets import (
     QApplication,
     QFileDialog,
     QFrame,
-    QGraphicsDropShadowEffect,
     QHBoxLayout,
     QLabel,
     QLayout,
@@ -188,7 +187,6 @@ class _SessionRow(QFrame):
         self.session_id = session.id
         self.setObjectName("AISessionRow")
         self.setProperty("active", "true" if is_active else "false")
-        self.setProperty("hovered", "false")
         self.setCursor(Qt.CursorShape.PointingHandCursor)
 
         lay = QHBoxLayout(self)
@@ -224,18 +222,6 @@ class _SessionRow(QFrame):
         self._del_btn.clicked.connect(lambda: self.delete_requested.emit(self.session_id))
         lay.addWidget(self._del_btn, 0)
 
-    def enterEvent(self, event) -> None:  # type: ignore[override]
-        self.setProperty("hovered", "true")
-        self.style().unpolish(self)
-        self.style().polish(self)
-        super().enterEvent(event)
-
-    def leaveEvent(self, event) -> None:  # type: ignore[override]
-        self.setProperty("hovered", "false")
-        self.style().unpolish(self)
-        self.style().polish(self)
-        super().leaveEvent(event)
-
     def mousePressEvent(self, event: QMouseEvent) -> None:  # type: ignore[override]
         event.accept()
 
@@ -266,11 +252,6 @@ class _SessionHistoryOverlay(PersistentOverlay):
 
         self._surface = QFrame(self)
         self._surface.setObjectName("PersistentMenu")
-        shadow = QGraphicsDropShadowEffect(self._surface)
-        shadow.setBlurRadius(18)
-        shadow.setOffset(0, 5)
-        shadow.setColor(QColor(0, 0, 0, 50 if theme_manager.theme == "light" else 130))
-        self._surface.setGraphicsEffect(shadow)
 
         surf_lay = QVBoxLayout(self._surface)
         surf_lay.setContentsMargins(6, 6, 6, 6)
@@ -294,6 +275,12 @@ class _SessionHistoryOverlay(PersistentOverlay):
         self._scroll.setWidget(self._host)
         surf_lay.addWidget(self._scroll)
         outer.addWidget(self._surface)
+
+    def paintEvent(self, event) -> None:  # type: ignore[override]
+        painter = QPainter(self)
+        self._paint_soft_shadow(painter, self._surface, radius=float(theme_manager.scaled(10, 6)))
+        painter.end()
+        super().paintEvent(event)
 
     def populate(self, sessions: List[ChatSession], active_id: str, width: int) -> None:
         saved = [s for s in sessions if s.messages]

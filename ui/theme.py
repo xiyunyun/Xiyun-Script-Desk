@@ -355,11 +355,11 @@ def build_stylesheet(theme_name: str, scale: float = 1.0) -> str:
         border-radius: {s(5, 3)}px;
         padding: {s(3)}px;
     }}
-    #HoverIconBtn[hovered="true"] {{
+    #HoverIconBtn:hover {{
         background-color: {p.accent_soft};
         border-color: {p.accent};
     }}
-    #HoverIconBtn[danger="true"][hovered="true"] {{
+    #HoverIconBtn[danger="true"]:hover {{
         background-color: {p.danger_soft};
         border-color: {p.danger};
     }}
@@ -597,7 +597,7 @@ def build_stylesheet(theme_name: str, scale: float = 1.0) -> str:
         border-radius: {s(6, 4)}px;
         padding: {s(4)}px;
     }}
-    #CharActionBtn[hovered="true"] {{
+    #CharActionBtn:hover {{
         background-color: {p.accent_soft};
         border-color: {p.accent};
     }}
@@ -769,6 +769,52 @@ def build_stylesheet(theme_name: str, scale: float = 1.0) -> str:
         selection-background-color: {p.accent};
         selection-color: #FFFFFF;
     }}
+    #BlockCardBody #BlockTextEdit {{
+        color: {p.text_primary};
+        font-size: {sf(14)};
+    }}
+    #BlockCardDialogue #BlockTextEdit {{
+        color: {p.text_primary};
+        font-size: {sf(13.5)};
+    }}
+    #BlockCardAction #BlockTextEdit {{
+        color: {p.action_text};
+        font-size: {sf(13)};
+    }}
+    #BlockCardCamera #BlockTextEdit {{
+        color: {p.camera_text};
+        font-size: {sf(13)};
+    }}
+    #BlockCardComposition #BlockTextEdit {{
+        color: {p.comp_text};
+        font-size: {sf(13)};
+    }}
+    #BlockCardBody[dimmed="true"],
+    #BlockCardDialogue[dimmed="true"],
+    #SceneGroupCard #BlockCardDialogue[dimmed="true"],
+    #BlockCardAction[dimmed="true"],
+    #BlockCardCamera[dimmed="true"],
+    #BlockCardComposition[dimmed="true"],
+    #BlockCardScene[dimmed="true"] {{
+        background-color: transparent;
+        border-color: transparent;
+    }}
+    #BlockCardBody[dimmed="true"] #BlockTextEdit,
+    #BlockCardDialogue[dimmed="true"] #BlockTextEdit,
+    #BlockCardAction[dimmed="true"] #BlockTextEdit,
+    #BlockCardCamera[dimmed="true"] #BlockTextEdit,
+    #BlockCardComposition[dimmed="true"] #BlockTextEdit,
+    #BlockCardAction[dimmed="true"] #BlockTypePill,
+    #BlockCardCamera[dimmed="true"] #BlockTypePill,
+    #BlockCardComposition[dimmed="true"] #BlockTypePill,
+    #BlockCardScene[dimmed="true"] #SceneLocationEdit,
+    #BlockCardScene[dimmed="true"] #SceneTimeEdit,
+    #BlockCardScene[dimmed="true"] #ScenePill,
+    #BlockCardCamera[dimmed="true"] #CameraTagPill,
+    #BlockCardComposition[dimmed="true"] #CompTagPill,
+    #BlockCardDialogue[dimmed="true"] #BlockEmotionEdit {{
+        color: {p.text_muted};
+    }}
     #BlockCharBtn {{
         border: none;
         border-radius: {s(6, 4)}px;
@@ -782,7 +828,7 @@ def build_stylesheet(theme_name: str, scale: float = 1.0) -> str:
         border-radius: {s(6, 4)}px;
         padding: {s(3)}px;
     }}
-    #EmotionAddBtn[hovered="true"] {{
+    #EmotionAddBtn:hover {{
         background-color: {p.accent_soft};
         border-color: {p.accent};
     }}
@@ -1533,12 +1579,6 @@ def build_stylesheet(theme_name: str, scale: float = 1.0) -> str:
         background-color: transparent;
         border-radius: {s(6, 4)}px;
     }}
-    #PersistentMenuItem[hovered="true"] {{
-        background-color: {p.accent_soft};
-    }}
-    #PersistentMenuItem[danger="true"][hovered="true"] {{
-        background-color: {p.danger_soft};
-    }}
     #PersistentMenuItemText {{
         color: {p.text_primary};
         font-size: {sf(12)};
@@ -1612,7 +1652,7 @@ def build_stylesheet(theme_name: str, scale: float = 1.0) -> str:
         background-color: transparent;
         border-radius: {s(7, 4)}px;
     }}
-    #AISessionRow[hovered="true"] {{
+    #AISessionRow:hover {{
         background-color: {p.accent_soft};
     }}
     #AISessionRow[active="true"] {{

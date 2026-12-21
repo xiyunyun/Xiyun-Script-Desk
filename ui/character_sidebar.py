@@ -179,6 +179,16 @@ class CharacterItemWidget(QFrame):
         self.apply_theme()
         self.retranslate_ui()
 
+    def set_focused(self, focused: bool) -> None:
+        focused = bool(focused)
+        if self._is_focused == focused:
+            return
+        self._is_focused = focused
+        self.focus_btn.set_active_state(focused)
+        self.focus_btn.setToolTip(
+            tr("sidebar.unfocus_tip" if focused else "sidebar.focus_tip")
+        )
+
     def apply_theme(self) -> None:
         s = theme_manager.scaled
         scale = theme_manager.scale
@@ -390,6 +400,12 @@ class CharacterSidebar(QFrame):
         self._characters = list(characters)
         self._focused_id = focused_id
         self._rebuild_list()
+
+    def set_focused_character(self, focused_id: Optional[str]) -> None:
+        """Update focus highlight state in place without destroying sidebar widgets."""
+        self._focused_id = focused_id
+        for card in self._cards:
+            card.set_focused(card.character.id == focused_id)
 
     def _rebuild_list(self) -> None:
         self.setUpdatesEnabled(False)
