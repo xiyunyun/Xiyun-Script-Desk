@@ -5,6 +5,7 @@ All notable changes to **XiyunScriptDesk（熙云剧本台）** will be document
 ## [1.0.0] - 2026-12-21
 
 ### Added
+- **Cloud Auto-Updater**: Ported from `Xiyun_Library` into pure Python + PySide6 — static `latest.json` multi-source race (jsDelivr Fastly/CF + built-in mirrors + GitHub Raw, fallback to GitHub Releases API), concurrent `Range: bytes=0-0` route probing, `.part` HTTP Range resume, 16s stall timeout, strict SHA-256 verification, custom mirror support, non-blocking `UpdateDialog` with Markdown changelog, TopBar badge, Settings integration, and `scripts/generate_update_manifest.py` / root `latest.json`.
 - **Native Windows Desktop Shell**: Pure Python + PySide6 (Qt 6 `PassThrough` High-DPI) with true Win32 frameless integrated title bar (`Aero Snap`, double-click maximize, 8-way edge resizing, taskbar-safe maximize).
 - **Floating Scene Group Cards**: Elevated `S01 / S02 / ...` containers wrapping subsequent blocks with collapse/expand toggles, item counters, empty-scene guidance, and full cross-scene drag-and-drop support.
 - **Five Block Types**: Text (`body`), Dialogue (`dialogue`), Direction (`action`, covering action/environment/atmosphere/narration), Camera (`camera` with bilingual presets & custom tags), and Scene (`scene`).

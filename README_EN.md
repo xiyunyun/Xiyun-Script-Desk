@@ -43,6 +43,7 @@ Designed for short-drama, animation storyboard, game dialogue, and AI video scri
 - **True Win32 Frameless Title Bar**: Keeps native Windows Aero Snap, double-click maximize, 8-way edge resizing, taskbar-safe maximize, and Qt 6 `PassThrough` High-DPI sharpness.
 - **Portable Offline Storage with Readable Folders**: Scripts and Copy-on-Import images live beside the executable inside `ScriptData/projects/<Project Title>/` (Windows-safe sanitization, `(2)` collision suffix, automatic migration from legacy `proj_xxx` IDs, and atomic `.tmp -> os.replace` writes).
 - **Filtering, Undo/Redo, Live Bilingual UI & Export**: Dialogue-only preview, character focus highlighting (including inline pills), live counts, 80-step global `Ctrl+Z/Y` with 800ms typing coalescing and deferred asset cleanup, instant `zh`/`en` switching, and Markdown (`.md`) / Plain Text (`.txt`) export.
+- **Cloud Auto-Updater**: Checks static `latest.json` across jsDelivr CDNs, built-in mirrors, and GitHub Raw (zero API rate limits, falls back to GitHub Releases API), probes fastest download routes concurrently, resumes downloads via HTTP Range (`.part`), verifies SHA-256 checksums, and supports custom mirrors plus one-click installer/portable switching.
 
 ## Keyboard Shortcuts
 

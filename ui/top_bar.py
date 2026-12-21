@@ -42,6 +42,7 @@ class TopBar(QFrame):
     language_toggle_clicked = Signal()
     settings_clicked = Signal()
     export_clicked = Signal()
+    update_badge_clicked = Signal()
     minimize_clicked = Signal()
     maximize_clicked = Signal()
     close_clicked = Signal()
@@ -58,6 +59,8 @@ class TopBar(QFrame):
         self._projects: List[ProjectSummary] = []
         self._active_project_id: Optional[str] = None
         self._active_project_title: str = ""
+        self._update_badge_text: str = ""
+        self._update_badge_ready: bool = False
 
         self.switcher_popup = ProjectSwitcherPopup(self)
         self.switcher_popup.project_selected.connect(self.project_selected.emit)
@@ -132,6 +135,12 @@ class TopBar(QFrame):
         self.save_status_label = QLabel(self)
         self.save_status_label.setObjectName("SaveStatusLabel")
         layout.addWidget(self.save_status_label)
+
+        self.update_badge_btn = self._make_tool_btn(object_name="UpdateBadgeBtn")
+        self.update_badge_btn.setProperty("ready", "false")
+        self.update_badge_btn.hide()
+        self.update_badge_btn.clicked.connect(self.update_badge_clicked.emit)
+        layout.addWidget(self.update_badge_btn)
 
         layout.addStretch(1)
 
@@ -253,6 +262,20 @@ class TopBar(QFrame):
         self._save_status_key = status_key
         self.save_status_label.setText(tr(status_key))
 
+    def set_update_badge(self, visible: bool, text: str = "", ready: bool = False) -> None:
+        self._update_badge_text = text
+        self._update_badge_ready = bool(ready)
+        self.update_badge_btn.setText(text)
+        self.update_badge_btn.setProperty("ready", "true" if ready else "false")
+        self.update_badge_btn.style().unpolish(self.update_badge_btn)
+        self.update_badge_btn.style().polish(self.update_badge_btn)
+        p = theme_manager.palette
+        color = "#1F7A52" if ready else p.accent
+        self.update_badge_btn.setIcon(
+            get_icon("arrow_up_circle", color, theme_manager.scaled(13, 10), self)
+        )
+        self.update_badge_btn.setVisible(bool(visible))
+
     def set_sidebar_checked(self, visible: bool) -> None:
         self.sidebar_btn.blockSignals(True)
         self.sidebar_btn.setChecked(visible)
@@ -370,5 +393,7 @@ class TopBar(QFrame):
         self.settings_btn.setIcon(get_icon("settings", p.text_primary, sz_md, self))
         self.export_btn.setIcon(get_icon("download", "#FFFFFF", sz_md, self))
         self.theme_btn.setText(tr("topbar.theme_dark" if is_dark else "topbar.theme_light"))
+        if self.update_badge_btn.isVisible():
+            self.set_update_badge(True, self._update_badge_text, self._update_badge_ready)
         self._refresh_project_btn_text()
         self._update_window_ctrl_icons()

@@ -1,0 +1,28 @@
+{
+  "version": "1.0.0",
+  "tagName": "v1.0.0",
+  "name": "XiyunScriptDesk v1.0.0",
+  "publishedAt": "2026-12-21T06:53:39.440116Z",
+  "htmlUrl": "https://github.com/xiyunyun/Xiyun-Script-Desk/releases/tag/v1.0.0",
+  "notes": "### XiyunScriptDesk v1.0.0\n\n- **云端自动更新**：静态清单多源加速（jsDelivr / 国内镜像 / GitHub Raw）、并发测速断点续传与 SHA-256 校验\n- **悬浮场景分组卡片**：`S01 / S02 / ...` 圆角板块容器，支持折叠/展开与跨场景拖拽\n- **五类剧本块**：正文 / 台词 / 描写（旁白）/ 镜头 / 场景\n- **行内引用胶囊 & 顶部素材条**：`@` / `＠` 即时插入 `[头像 + 名称]` 引用\n- **1:1 头像框选裁切器**：拖动缩放并永久保留原图\n- **全局实时 UI 比例滑块（`80%`–`160%`）** 与 **Readable 本地工程目录**\n- **定制品牌图标**（暖纸云笺 × 极简场记）",
+  "mirrors": [
+    "https://ghfast.top/",
+    "https://gh-proxy.com/",
+    "https://ghproxy.net/",
+    "https://hk.gh-proxy.com/"
+  ],
+  "assets": {
+    "installer": {
+      "name": "XiyunScriptDesk-v1.0.0-win64-setup.exe",
+      "size": 34734238,
+      "sha256": "82ac5b13fd215c863344bdbe954bb5b44296337bf22b951a6790a66c0d9c38e6",
+      "downloadUrl": "https://github.com/xiyunyun/Xiyun-Script-Desk/releases/download/v1.0.0/XiyunScriptDesk-v1.0.0-win64-setup.exe"
+    },
+    "portable": {
+      "name": "XiyunScriptDesk-v1.0.0-win64-portable.zip",
+      "size": 51275761,
+      "sha256": "0ee6346c697fffc5904cecb0162f20161605b3d9de82cdb68cb111d572796fea",
+      "downloadUrl": "https://github.com/xiyunyun/Xiyun-Script-Desk/releases/download/v1.0.0/XiyunScriptDesk-v1.0.0-win64-portable.zip"
+    }
+  }
+}

@@ -944,6 +944,91 @@ def build_stylesheet(theme_name: str, scale: float = 1.0) -> str:
         selection-color: #FFFFFF;
     }}
 
+    /* Cloud Updater Badge, Dialog & Progress */
+    #TopBar QToolButton#UpdateBadgeBtn {{
+        background-color: {p.accent_soft};
+        border: 1px solid {p.accent};
+        border-radius: {s(10, 6)}px;
+        padding: {s(3)}px {s(9)}px;
+        color: {p.accent};
+        font-size: {sf(11.5)};
+        font-weight: 700;
+    }}
+    #TopBar QToolButton#UpdateBadgeBtn:hover {{
+        background-color: {p.accent};
+        color: #FFFFFF;
+    }}
+    #TopBar QToolButton#UpdateBadgeBtn[ready="true"] {{
+        background-color: #E6F6EE;
+        border-color: #2E9B6B;
+        color: #1F7A52;
+    }}
+    #UpdateVersionBadge {{
+        background-color: {p.accent_soft};
+        color: {p.accent};
+        border-radius: {s(9, 5)}px;
+        padding: {s(2)}px {s(8)}px;
+        font-size: {sf(11.5)};
+        font-weight: 700;
+    }}
+    #UpdateVersionBadge[ready="true"] {{
+        background-color: rgba(46, 155, 107, 0.16);
+        color: #258A5D;
+    }}
+    #UpdateMetaBar {{
+        background-color: {p.surface_bg};
+        border: 1px solid {p.divider};
+        border-radius: {s(8, 5)}px;
+    }}
+    #UpdateNotesView {{
+        background-color: {p.surface_bg};
+        border: 1px solid {p.divider};
+        border-radius: {s(9, 5)}px;
+        padding: {s(8)}px;
+        color: {p.text_primary};
+        font-size: {sf(12.5)};
+        selection-background-color: {p.accent};
+        selection-color: #FFFFFF;
+    }}
+    #UpdateCard {{
+        background-color: {p.surface_bg};
+        border: 1px solid {p.accent};
+        border-radius: {s(9, 5)}px;
+    }}
+    #UpdateReadyCard {{
+        background-color: rgba(46, 155, 107, 0.10);
+        border: 1px solid rgba(46, 155, 107, 0.40);
+        border-radius: {s(9, 5)}px;
+    }}
+    #UpdateErrorCard {{
+        background-color: {p.danger_soft};
+        border: 1px solid {p.danger};
+        border-radius: {s(9, 5)}px;
+    }}
+    #UpdateShaBadge {{
+        background-color: rgba(46, 155, 107, 0.18);
+        color: #1F7A52;
+        border-radius: {s(5, 3)}px;
+        padding: {s(1)}px {s(6)}px;
+        font-size: {sf(10.5)};
+        font-weight: 700;
+    }}
+    #UpdateProgressBar {{
+        background-color: {p.divider};
+        border: none;
+        border-radius: {s(4, 3)}px;
+        min-height: {s(8, 6)}px;
+        max-height: {s(8, 6)}px;
+    }}
+    #UpdateProgressBar::chunk {{
+        background-color: {p.accent};
+        border-radius: {s(4, 3)}px;
+    }}
+    QCheckBox {{
+        spacing: {s(7, 5)}px;
+        color: {p.text_primary};
+    }}
+
     /* Phase 1 Central Placeholder (kept harmlessly for compat) */
     #CanvasArea {{
         background-color: {p.canvas_bg};

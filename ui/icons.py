@@ -242,6 +242,32 @@ SVG_ICONS: Dict[str, str] = {
         '<circle cx="9.2" cy="9.8" r="1" fill="{color}" stroke="none"/>'
         '<circle cx="14.8" cy="9.8" r="1" fill="{color}" stroke="none"/></svg>'
     ),
+    "arrow_up_circle": (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" '
+        'stroke="{color}" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">'
+        '<circle cx="12" cy="12" r="9"/>'
+        '<polyline points="16 12 12 8 8 12"/>'
+        '<line x1="12" y1="16" x2="12" y2="8"/></svg>'
+    ),
+    "refresh": (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" '
+        'stroke="{color}" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">'
+        '<polyline points="23 4 23 10 17 10"/>'
+        '<path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>'
+    ),
+    "shield_check": (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" '
+        'stroke="{color}" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">'
+        '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>'
+        '<polyline points="9 12 11 14 15 10"/></svg>'
+    ),
+    "external_link": (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" '
+        'stroke="{color}" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">'
+        '<path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>'
+        '<polyline points="15 3 21 3 21 9"/>'
+        '<line x1="10" y1="14" x2="21" y2="3"/></svg>'
+    ),
 }
 
 _PIXMAP_CACHE: Dict[Tuple[str, int, str, float], QPixmap] = {}

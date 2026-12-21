@@ -36,12 +36,14 @@ from core.i18n import i18n, tr
 from core.models import CharacterAsset, ScriptProject
 from core.paths import get_fallback_storage_dir, is_dir_writable
 from core.storage import StorageManager
+from core.updater import CloudUpdater, UpdateState
 from ui.character_sidebar import CharacterSidebar
 from ui.editor_canvas import EditorCanvas
 from ui.export_dialog import ExportDialog
 from ui.settings_dialog import SettingsDialog
 from ui.theme import MAX_UI_SCALE, MIN_UI_SCALE, theme_manager
 from ui.top_bar import TopBar
+from ui.update_dialog import UpdateDialog
 from ui.widgets.avatar_label import clear_avatar_cache
 from ui.widgets.custom_dialogs import (
     StyledChoiceDialog,
@@ -132,9 +134,20 @@ class MainWindow(QMainWindow):
         self._restore_window_geometry()
         self._reload_project_ui(reset_history=True)
 
+        self.updater = CloudUpdater(
+            get_mirror_url=lambda: self.cfg.update_mirror_url,
+            parent=self,
+        )
+        self.updater.state_changed.connect(self._on_update_state_changed)
+        self._update_dialog: Optional[UpdateDialog] = None
+
         i18n.language_changed.connect(self._on_language_changed)
         theme_manager.theme_changed.connect(self._on_theme_changed)
         theme_manager.scale_changed.connect(self._on_scale_changed)
+
+        # Silent startup update check (deferred 3s so launch stays instant)
+        if self.cfg.auto_check_update and os.environ.get("XIYUN_AUTOCLOSE_MS", "").strip() == "":
+            QTimer.singleShot(3000, lambda: self.updater.check_for_updates_async(silent=True))
 
     def _ensure_writable_storage_root(self, candidate: Path) -> Path:
         if is_dir_writable(candidate):
@@ -201,6 +214,7 @@ class MainWindow(QMainWindow):
         self.top_bar.language_toggle_clicked.connect(i18n.toggle_language)
         self.top_bar.settings_clicked.connect(self._on_open_settings)
         self.top_bar.export_clicked.connect(self._on_export_clicked)
+        self.top_bar.update_badge_clicked.connect(self.show_update_dialog)
         self.top_bar.minimize_clicked.connect(self.showMinimized)
         self.top_bar.maximize_clicked.connect(self._toggle_maximize_restore)
         self.top_bar.close_clicked.connect(self.close)
@@ -810,9 +824,49 @@ class MainWindow(QMainWindow):
         self.config_manager.save()
 
     def _on_open_settings(self) -> None:
-        dialog = SettingsDialog(self.storage, self)
+        dialog = SettingsDialog(
+            self.storage,
+            config_manager=self.config_manager,
+            updater=self.updater,
+            parent=self,
+        )
         dialog.storage_dir_changed.connect(self._on_storage_dir_changed)
+        dialog.open_update_modal_requested.connect(lambda: (dialog.accept(), self.show_update_dialog()))
         dialog.exec()
+
+    def show_update_dialog(self) -> None:
+        if self._update_dialog is None:
+            self._update_dialog = UpdateDialog(self.updater, self)
+            self._update_dialog.open_settings_requested.connect(self._on_open_settings)
+            self._update_dialog.quit_for_install_requested.connect(self._quit_for_update_install)
+        self._update_dialog.show()
+        self._update_dialog.raise_()
+        self._update_dialog.activateWindow()
+
+    def _on_update_state_changed(self, state: object) -> None:
+        if not isinstance(state, UpdateState):
+            return
+        if state.status == "available" and state.release is not None:
+            self.top_bar.set_update_badge(
+                True, tr("updater.badge_available", version=state.release.version), ready=False
+            )
+            if not state.silent:
+                self.show_update_dialog()
+        elif state.status == "downloading" and state.download is not None:
+            self.top_bar.set_update_badge(
+                True, tr("updater.badge_downloading", pct=state.download.percent), ready=False
+            )
+        elif state.status == "downloaded":
+            self.top_bar.set_update_badge(True, tr("updater.badge_ready"), ready=True)
+            if not state.silent:
+                self.show_update_dialog()
+        else:
+            self.top_bar.set_update_badge(False)
+
+    def _quit_for_update_install(self) -> None:
+        self._commit_pending_typing()
+        self.flush_save()
+        QTimer.singleShot(450, self.close)
 
     def _on_storage_dir_changed(self, new_dir_str: str, migrated: bool) -> None:
         self._commit_pending_typing()
@@ -979,6 +1033,10 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event: QCloseEvent) -> None:  # type: ignore[override]
         self._scale_timer.stop()
+        if self._update_dialog is not None:
+            self._update_dialog.dispose()
+            self._update_dialog.deleteLater()
+            self._update_dialog = None
         self._commit_pending_typing()
         self.editor_canvas.hide_popups()
         self.flush_save()

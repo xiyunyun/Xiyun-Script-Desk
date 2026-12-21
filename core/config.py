@@ -32,6 +32,8 @@ class AppConfig:
     sidebar_collapsed: bool = False
     auto_alternate_speaker: bool = True
     ui_scale: float = 1.0
+    auto_check_update: bool = True
+    update_mirror_url: str = ""
 
     @classmethod
     def from_dict(cls, data: dict) -> "AppConfig":
@@ -75,6 +77,8 @@ class AppConfig:
             sidebar_collapsed=bool(data.get("sidebar_collapsed", False)),
             auto_alternate_speaker=bool(data.get("auto_alternate_speaker", True)),
             ui_scale=ui_scale,
+            auto_check_update=bool(data.get("auto_check_update", True)),
+            update_mirror_url=str(data.get("update_mirror_url", "") or "").strip(),
         )
 
 

@@ -8,6 +8,7 @@ from typing import Optional
 from PySide6.QtCore import QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
+    QCheckBox,
     QComboBox,
     QFileDialog,
     QFormLayout,
@@ -20,8 +21,11 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from core.config import ConfigManager
 from core.i18n import i18n, tr
 from core.storage import StorageManager
+from core.updater import CloudUpdater, UpdateState
+from core.version import APP_VERSION, GITHUB_RELEASES_URL
 from ui.icons import get_icon
 from ui.theme import MAX_UI_SCALE, MIN_UI_SCALE, theme_manager
 from ui.widgets.custom_dialogs import (
@@ -35,14 +39,19 @@ class SettingsDialog(BaseStyledDialog):
     """Frameless settings modal with live language/theme switching and safe migration."""
 
     storage_dir_changed = Signal(str, bool)
+    open_update_modal_requested = Signal()
 
     def __init__(
         self,
         storage_manager: StorageManager,
+        config_manager: Optional[ConfigManager] = None,
+        updater: Optional[CloudUpdater] = None,
         parent: Optional[QWidget] = None,
     ) -> None:
         super().__init__(tr("settings.title"), parent)
         self._storage = storage_manager
+        self._config_manager = config_manager
+        self._updater = updater
         self._syncing_combos = False
         self._syncing_scale = False
         self._pending_scale = theme_manager.scale
@@ -50,7 +59,7 @@ class SettingsDialog(BaseStyledDialog):
         self._scale_timer.setSingleShot(True)
         self._scale_timer.setInterval(40)
         self._scale_timer.timeout.connect(lambda: theme_manager.set_scale(self._pending_scale))
-        self.setMinimumWidth(520)
+        self.setMinimumWidth(540)
 
         self._build_ui()
         self.retranslate_ui()
@@ -59,6 +68,9 @@ class SettingsDialog(BaseStyledDialog):
         i18n.language_changed.connect(self.retranslate_ui)
         theme_manager.theme_changed.connect(self.apply_theme)
         theme_manager.scale_changed.connect(self._on_external_scale_changed)
+        if self._updater is not None:
+            self._updater.state_changed.connect(self._render_update_status)
+            self._render_update_status(self._updater.get_state())
 
     def _build_ui(self) -> None:
         self.storage_group = QGroupBox(self._body_widget)
@@ -132,6 +144,50 @@ class SettingsDialog(BaseStyledDialog):
 
         self.content_layout.addWidget(self.appearance_group)
 
+        # Cloud Update & About group
+        self.update_group = QGroupBox(self._body_widget)
+        upd_layout = self._group_vbox(self.update_group)
+
+        self.version_lbl = QLabel(self.update_group)
+        self.version_lbl.setStyleSheet("font-weight: 600;")
+        upd_layout.addWidget(self.version_lbl)
+
+        self.auto_check_cb = QCheckBox(self.update_group)
+        if self._config_manager is not None:
+            self.auto_check_cb.setChecked(self._config_manager.config.auto_check_update)
+        self.auto_check_cb.toggled.connect(self._on_auto_check_toggled)
+        upd_layout.addWidget(self.auto_check_cb)
+
+        mirror_row = QHBoxLayout()
+        mirror_row.setSpacing(8)
+        self.mirror_lbl = QLabel(self.update_group)
+        self.mirror_edit = QLineEdit(self.update_group)
+        if self._config_manager is not None:
+            self.mirror_edit.setText(self._config_manager.config.update_mirror_url)
+        self.mirror_edit.editingFinished.connect(self._on_mirror_changed)
+        mirror_row.addWidget(self.mirror_lbl)
+        mirror_row.addWidget(self.mirror_edit, 1)
+        upd_layout.addLayout(mirror_row)
+
+        upd_btn_row = QHBoxLayout()
+        upd_btn_row.setSpacing(8)
+        self.check_update_btn = QPushButton(self.update_group)
+        self.check_update_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.check_update_btn.clicked.connect(self._on_check_update_clicked)
+        self.releases_btn = QPushButton(self.update_group)
+        self.releases_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.releases_btn.clicked.connect(
+            lambda: QDesktopServices.openUrl(QUrl(GITHUB_RELEASES_URL))
+        )
+        self.update_status_lbl = QLabel(self.update_group)
+        self.update_status_lbl.setWordWrap(True)
+        upd_btn_row.addWidget(self.check_update_btn)
+        upd_btn_row.addWidget(self.releases_btn)
+        upd_btn_row.addWidget(self.update_status_lbl, 1)
+        upd_layout.addLayout(upd_btn_row)
+
+        self.content_layout.addWidget(self.update_group)
+
         footer = QHBoxLayout()
         footer.addStretch(1)
         self.close_btn = QPushButton(self._body_widget)
@@ -183,6 +239,59 @@ class SettingsDialog(BaseStyledDialog):
             return
         self._pending_scale = value / 100.0
         self._scale_timer.start()
+
+    def _on_auto_check_toggled(self, checked: bool) -> None:
+        if self._config_manager is not None:
+            self._config_manager.config.auto_check_update = bool(checked)
+            self._config_manager.save()
+
+    def _on_mirror_changed(self) -> None:
+        if self._config_manager is not None:
+            self._config_manager.config.update_mirror_url = self.mirror_edit.text().strip()
+            self._config_manager.save()
+
+    def _on_check_update_clicked(self) -> None:
+        self._on_mirror_changed()
+        if self._updater is None:
+            return
+        cur = self._updater.get_state()
+        if cur.status in ("available", "downloading", "downloaded"):
+            self.open_update_modal_requested.emit()
+            return
+        self._updater.check_for_updates_async(silent=False)
+
+    def _render_update_status(self, state: object) -> None:
+        if not isinstance(state, UpdateState):
+            return
+        p = theme_manager.palette
+        mode_key = f"updater.mode_{state.install_type}"
+        self.version_lbl.setText(
+            tr("updater.current_version", version=APP_VERSION, mode=tr(mode_key))
+        )
+        if state.status == "checking":
+            self.update_status_lbl.setText(tr("updater.checking"))
+            self.update_status_lbl.setStyleSheet(f"font-size: 11.5px; color: {p.accent};")
+            self.check_update_btn.setEnabled(False)
+        elif state.status == "up-to-date":
+            self.update_status_lbl.setText(tr("updater.up_to_date", version=APP_VERSION))
+            self.update_status_lbl.setStyleSheet(f"font-size: 11.5px; color: #258A5D;")
+            self.check_update_btn.setEnabled(True)
+        elif state.status in ("available", "downloading", "downloaded") and state.release is not None:
+            txt = (
+                tr("updater.badge_ready")
+                if state.status == "downloaded"
+                else tr("updater.new_available", version=state.release.version)
+            )
+            self.update_status_lbl.setText(txt)
+            self.update_status_lbl.setStyleSheet(f"font-size: 11.5px; font-weight: 600; color: {p.accent};")
+            self.check_update_btn.setEnabled(True)
+        elif state.status == "error" and state.error:
+            self.update_status_lbl.setText(state.error)
+            self.update_status_lbl.setStyleSheet(f"font-size: 11.5px; color: {p.danger};")
+            self.check_update_btn.setEnabled(True)
+        else:
+            self.update_status_lbl.setText("")
+            self.check_update_btn.setEnabled(True)
 
     def _on_external_scale_changed(self, scale: float) -> None:
         pct = int(round(scale * 100))
@@ -269,16 +378,36 @@ class SettingsDialog(BaseStyledDialog):
         self.scale_slider.setToolTip(tr("scale.tooltip"))
         self.scale_reset_btn.setText(tr("scale.reset"))
         self.scale_reset_btn.setToolTip(tr("scale.reset_tip"))
+        self.update_group.setTitle(tr("settings.group_update"))
+        self.auto_check_cb.setText(tr("updater.auto_check"))
+        self.mirror_lbl.setText(tr("updater.mirror_label"))
+        self.mirror_edit.setPlaceholderText(tr("updater.mirror_placeholder"))
+        self.check_update_btn.setText(tr("updater.check_now"))
+        self.releases_btn.setText(tr("updater.open_releases"))
+        if self._updater is not None:
+            self._render_update_status(self._updater.get_state())
+        else:
+            self.version_lbl.setText(
+                tr("updater.current_version", version=APP_VERSION, mode=tr("updater.mode_dev"))
+            )
         self.close_btn.setText(tr("settings.close"))
         self._populate_combos()
 
     def apply_theme(self, *_: object) -> None:
         p = theme_manager.palette
         self.open_folder_btn.setIcon(get_icon("folder", p.text_primary, 15, self))
+        self.check_update_btn.setIcon(get_icon("refresh", p.text_primary, 14, self))
+        self.releases_btn.setIcon(get_icon("external_link", p.text_secondary, 14, self))
         self.storage_note.setStyleSheet(f"font-size: 11px; color: {p.text_secondary};")
 
     def done(self, result: int) -> None:  # type: ignore[override]
         self._scale_timer.stop()
+        self._on_mirror_changed()
+        if self._updater is not None:
+            try:
+                self._updater.state_changed.disconnect(self._render_update_status)
+            except (RuntimeError, TypeError):
+                pass
         try:
             i18n.language_changed.disconnect(self.retranslate_ui)
         except (RuntimeError, TypeError):
