@@ -33,7 +33,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from core.ai_parser import parse_ai_text_to_blocks
+from core.ai_parser import parse_ai_text_to_blocks, preserve_composition_specs
 from core.config import ConfigManager
 from core.exporter import compute_script_stats
 from core.history import HistoryEntry, HistoryStack
@@ -44,6 +44,7 @@ from core.storage import StorageManager
 from core.updater import CloudUpdater, UpdateState
 from ui.ai_panel import AIAssistantPanel
 from ui.character_sidebar import CharacterSidebar
+from ui.composition_desk import CompositionDeskWindow
 from ui.editor_canvas import EditorCanvas
 from ui.export_dialog import ExportDialog
 from ui.settings_dialog import SettingsDialog
@@ -51,6 +52,7 @@ from ui.theme import MAX_UI_SCALE, MIN_UI_SCALE, theme_manager
 from ui.top_bar import TopBar
 from ui.update_dialog import UpdateDialog
 from ui.widgets.avatar_label import clear_avatar_cache
+from ui.widgets.backdrop_overlay import WindowBackdropOverlay
 from ui.widgets.custom_dialogs import (
     StyledChoiceDialog,
     StyledInputDialog,
@@ -58,6 +60,7 @@ from ui.widgets.custom_dialogs import (
 )
 from ui.widgets.inline_pill import clear_pill_cache
 from ui.widgets.persistent_popup import PersistentOverlay
+from ui.widgets.script_convert_dialog import ScriptConvertDialog
 from ui.win_frameless import (
     IS_WINDOWS,
     enable_win_frameless,
@@ -175,6 +178,13 @@ class MainWindow(QMainWindow):
         )
         self.updater.state_changed.connect(self._on_update_state_changed)
         self._update_dialog: Optional[UpdateDialog] = None
+        self._comp_desk: Optional[CompositionDeskWindow] = None
+        self._backdrop_overlay = WindowBackdropOverlay(self)
+        self._backdrop_overlay.clicked.connect(self._on_backdrop_clicked)
+        self._backdrop_refresh_timer = QTimer(self)
+        self._backdrop_refresh_timer.setSingleShot(True)
+        self._backdrop_refresh_timer.setInterval(60)
+        self._backdrop_refresh_timer.timeout.connect(self._backdrop_overlay.refresh_snapshot)
 
         i18n.language_changed.connect(self._on_language_changed)
         theme_manager.theme_changed.connect(self._on_theme_changed)
@@ -244,6 +254,7 @@ class MainWindow(QMainWindow):
         self.top_bar.new_project_clicked.connect(self._on_new_project)
         self.top_bar.rename_project_clicked.connect(self._on_rename_project)
         self.top_bar.delete_project_clicked.connect(self._on_delete_project)
+        self.top_bar.composition_desk_clicked.connect(lambda: self._on_open_composition_desk(""))
         self.top_bar.dialogue_only_toggled.connect(self._on_dialogue_only_toggled)
         self.top_bar.auto_alternate_toggled.connect(self._on_auto_alternate_toggled)
         self.top_bar.toggle_ai_panel_clicked.connect(self._on_toggle_ai_panel)
@@ -287,8 +298,9 @@ class MainWindow(QMainWindow):
         self.editor_canvas.redo_requested.connect(self.perform_redo)
         self.editor_canvas.clear_filters_requested.connect(self._on_clear_filters)
         self.editor_canvas.import_images_requested.connect(self.sidebar._on_pick_images)
+        self.editor_canvas.composition_edit_requested.connect(self._on_open_composition_desk)
         self.editor_canvas.active_block_changed.connect(
-            lambda _bid: self._schedule_ai_context_refresh()
+            self._on_active_block_changed
         )
         self.editor_canvas.project_modified.connect(self._schedule_ai_context_refresh)
 
@@ -302,6 +314,7 @@ class MainWindow(QMainWindow):
         self.ai_panel.open_ai_settings_requested.connect(lambda: self._on_open_settings("ai"))
         self.ai_panel.close_requested.connect(self._on_close_ai_panel)
         self.ai_panel.insert_text_requested.connect(self._on_ai_insert_text)
+        self.ai_panel.convert_script_requested.connect(self._on_ai_convert_to_script)
 
         self.splitter.addWidget(self.sidebar)
         self.splitter.addWidget(self.editor_canvas)
@@ -419,6 +432,19 @@ class MainWindow(QMainWindow):
             self._win_style_applied = enable_win_frameless(self)
         self._apply_locked_splitter_sizes()
         self._sync_maximized_state()
+
+    def _on_backdrop_clicked(self) -> None:
+        if self._comp_desk is not None and self._comp_desk.isVisible():
+            self._comp_desk.raise_()
+            self._comp_desk.activateWindow()
+        else:
+            self.set_backdrop_blur(False)
+
+    def set_backdrop_blur(self, active: bool) -> None:
+        if not hasattr(self, "_backdrop_overlay"):
+            return
+        self._backdrop_overlay.sync_geometry()
+        self._backdrop_overlay.set_active(active)
 
     def changeEvent(self, event: QEvent) -> None:  # type: ignore[override]
         if event.type() == QEvent.Type.WindowStateChange:
@@ -659,6 +685,10 @@ class MainWindow(QMainWindow):
         super().resizeEvent(event)
         self._apply_locked_splitter_sizes()
         self._resize_timer.start()
+        if hasattr(self, "_backdrop_overlay"):
+            self._backdrop_overlay.sync_geometry()
+            if self._backdrop_overlay.is_active():
+                self._backdrop_refresh_timer.start()
 
     def _resolve_character_image(self, char: CharacterAsset) -> Optional[Path]:
         if not char.image_rel_path:
@@ -726,13 +756,76 @@ class MainWindow(QMainWindow):
         self.scale_value_btn.setToolTip(tr("scale.reset_tip"))
         self.scale_value_btn.setText(f"{int(round(theme_manager.scale * 100))}%")
 
+    def _on_active_block_changed(self, block_id: object) -> None:
+        self._schedule_ai_context_refresh()
+        bid = str(block_id) if block_id else None
+        self._sync_comp_desk_btn(bid)
+        if self._comp_desk is not None and self._comp_desk.isVisible() and bid:
+            for idx, blk in enumerate(self.project.blocks):
+                if blk.id == bid and blk.type in ("camera", "composition"):
+                    if self._comp_desk.current_block_id() != bid:
+                        self._comp_desk.open_for_block(self.project, blk, idx + 1)
+                    break
+
+    def _sync_comp_desk_btn(self, active_bid: Optional[str] = None) -> None:
+        if not hasattr(self, "top_bar"):
+            return
+        bid = active_bid if active_bid is not None else self.editor_canvas.get_active_block_id()
+        blk = next((b for b in self.project.blocks if b.id == bid), None) if bid else None
+        enabled = blk is not None and blk.type in ("camera", "composition")
+        self.top_bar.set_composition_desk_enabled(
+            enabled,
+            has_spec=bool(enabled and blk is not None and blk.composition_spec is not None),
+        )
+
+    def _on_open_composition_desk(self, block_id: str = "") -> None:
+        bid = block_id or self.editor_canvas.get_active_block_id()
+        if not bid:
+            return
+        match = next(
+            ((idx, blk) for idx, blk in enumerate(self.project.blocks) if blk.id == bid),
+            None,
+        )
+        if match is None:
+            return
+        idx, blk = match
+        if blk.type not in ("camera", "composition"):
+            return
+        self.editor_canvas.set_active_block(bid)
+        if self._comp_desk is None:
+            self._comp_desk = CompositionDeskWindow(self._resolve_character_image, parent=self)
+            self._comp_desk.before_first_edit_for_block.connect(
+                lambda _b: self._record_structural_before()
+            )
+            self._comp_desk.spec_updated.connect(self._on_comp_spec_updated)
+            self._comp_desk.spec_cleared.connect(self._on_comp_spec_cleared)
+            self._comp_desk.backdrop_focus_changed.connect(self.set_backdrop_blur)
+        self._comp_desk.open_for_block(self.project, blk, idx + 1)
+        self._sync_comp_desk_btn(bid)
+
+    def _on_comp_spec_updated(self, block_id: str) -> None:
+        self.editor_canvas.refresh_block_composition(block_id)
+        self._sync_comp_desk_btn()
+        self.mark_dirty()
+        self._schedule_ai_context_refresh()
+
+    def _on_comp_spec_cleared(self, block_id: str) -> None:
+        self.editor_canvas.refresh_block_composition(block_id)
+        self._sync_comp_desk_btn()
+        self.mark_dirty()
+        self._schedule_ai_context_refresh()
+        self._sync_committed_after_structural()
+
     def _reload_project_ui(self, reset_history: bool = False) -> None:
+        if hasattr(self, "_comp_desk") and self._comp_desk is not None and self._comp_desk.isVisible():
+            self._comp_desk.close()
         self._refresh_window_title()
         self._refresh_project_list()
         self.sidebar.set_characters(self.project.characters, self._focused_char_id)
         self.editor_canvas.set_focused_character(self._focused_char_id)
         self.editor_canvas.set_dialogue_only(self._dialogue_only)
         self.editor_canvas.load_project(self.project)
+        self._sync_comp_desk_btn()
         self._update_status_bar()
         if hasattr(self, "ai_panel"):
             self.ai_panel.load_project_sessions()
@@ -744,6 +837,8 @@ class MainWindow(QMainWindow):
     def _refresh_sidebar_and_bindings(self) -> None:
         self.sidebar.set_characters(self.project.characters, self._focused_char_id)
         self.editor_canvas.refresh_character_bindings()
+        if hasattr(self, "_comp_desk") and self._comp_desk is not None and self._comp_desk.isVisible():
+            self._comp_desk.refresh_characters(self.project)
         self._update_status_bar()
         self._sync_committed_after_structural()
 
@@ -835,6 +930,8 @@ class MainWindow(QMainWindow):
     def _on_theme_changed(self, _theme_name: str) -> None:
         self.cfg.theme = theme_manager.mode
         self.config_manager.save()
+        if hasattr(self, "_backdrop_overlay") and self._backdrop_overlay.is_active():
+            QTimer.singleShot(25, self._backdrop_overlay.refresh_snapshot)
 
     def _step_ui_scale(self, delta: float) -> None:
         theme_manager.set_scale(theme_manager.scale + delta)
@@ -1023,14 +1120,89 @@ class MainWindow(QMainWindow):
             self._on_toggle_ai_panel()
 
     def _on_ai_insert_text(self, raw_text: str) -> None:
+        self._on_ai_convert_to_script(
+            raw_text,
+            self.cfg.ai_context_scope,
+            "",
+        )
+
+    def _on_ai_convert_to_script(
+        self,
+        raw_text: str,
+        scope: str = "scene",
+        pinned_scene_id: str = "",
+    ) -> None:
         blocks = parse_ai_text_to_blocks(raw_text, self.project)
         if not blocks:
             self.ai_panel.show_feedback_banner(tr("ai.insert_empty_warn"))
             return
-        count = self.editor_canvas.insert_blocks_batch(blocks, after_active=True, focus_first=True)
-        if count > 0:
-            self._sync_committed_after_structural()
-            self.ai_panel.show_feedback_banner(tr("ai.inserted_toast", count=count))
+
+        active_id = self.editor_canvas.get_active_block_id()
+        active_idx: Optional[int] = None
+        if active_id:
+            for i, b in enumerate(self.project.blocks):
+                if b.id == active_id:
+                    active_id_match = i
+                    active_idx = active_id_match
+                    break
+
+        scene_range = self.editor_canvas.get_scene_range_for_target(
+            active_id, pinned_scene_id or None
+        )
+        dlg = ScriptConvertDialog(
+            project=self.project,
+            parsed_blocks=blocks,
+            scope=scope,
+            scene_range=scene_range,
+            active_block_idx=active_idx,
+            resolve_image_path=self._resolve_character_image,
+            parent=self,
+        )
+        if not dlg.exec():
+            return
+
+        mode = dlg.selected_mode
+        if mode == "replace_scene" and scene_range is not None:
+            s_start, s_end, _s_title = scene_range
+            preserve_composition_specs(self.project.blocks[s_start:s_end], blocks)
+            total_comp = sum(1 for b in blocks if b.composition_spec is not None)
+            count = self.editor_canvas.replace_blocks_range(s_start, s_end, blocks, focus_first=True)
+            if count > 0:
+                self._sync_comp_desk_btn()
+                self._sync_committed_after_structural()
+                self._refresh_ai_context_if_visible()
+                if self._comp_desk is not None and self._comp_desk.isVisible():
+                    self._comp_desk.close()
+                msg = (
+                    tr("ai.converted_replace_scene_comp_toast", count=count, comp=total_comp)
+                    if total_comp > 0
+                    else tr("ai.converted_replace_scene_toast", count=count)
+                )
+                self.ai_panel.show_feedback_banner(msg)
+        elif mode == "replace_active" and active_idx is not None:
+            preserve_composition_specs([self.project.blocks[active_idx]], blocks)
+            count = self.editor_canvas.replace_blocks_range(active_idx, active_idx + 1, blocks, focus_first=True)
+            if count > 0:
+                self._sync_comp_desk_btn()
+                self._sync_committed_after_structural()
+                self._refresh_ai_context_if_visible()
+                if self._comp_desk is not None and self._comp_desk.isVisible():
+                    self._comp_desk.close()
+                msg = tr("ai.converted_replace_active_toast", count=count)
+                self.ai_panel.show_feedback_banner(msg)
+        else:
+            ai_comp = sum(1 for b in blocks if b.composition_spec is not None)
+            count = self.editor_canvas.insert_blocks_batch(blocks, after_active=True, focus_first=True)
+            if count > 0:
+                self._sync_comp_desk_btn()
+                self._sync_committed_after_structural()
+                self._refresh_ai_context_if_visible()
+                msg = (
+                    tr("ai.converted_insert_comp_toast", count=count, comp=ai_comp)
+                    if ai_comp > 0
+                    else tr("ai.inserted_toast", count=count)
+                )
+                self.ai_panel.show_feedback_banner(msg)
 
     def _on_open_settings(self, initial_tab: str = "general") -> None:
         dialog = SettingsDialog(
@@ -1286,6 +1458,10 @@ class MainWindow(QMainWindow):
             self._update_dialog.dispose()
             self._update_dialog.deleteLater()
             self._update_dialog = None
+        if self._comp_desk is not None:
+            self._comp_desk.dispose()
+            self._comp_desk.deleteLater()
+            self._comp_desk = None
         self._commit_pending_typing()
         self.editor_canvas.hide_popups()
         self.flush_save()

@@ -2,6 +2,22 @@
 
 All notable changes to **XiyunScriptDesk（熙云剧本台）** will be documented in this file.
 
+## [1.3.0] - 2026-12-22
+
+### Added
+- **Visual Composition Desk (`构图台`)**: Pure-`QPainter` standalone window accessible from the TopBar (`构图台` button left of `纯台词`, highlighted on `camera`/`composition` rows), featuring **all 10 framing templates** in a `2×5` grid (`rule_of_thirds`, `center`, `symmetry`, `foreground_frame`, `over_shoulder`, `negative_space`, `low_angle`, `high_angle`, `pov`, `diagonal`), modular `A (Background) / B (Subject) / C (Foreground)` slots, **5 character shot framings** (`full_body`, `knees`, `half_body`, `bust`, `head_closeup`), **multi-character blocking** (`B1~B4` + over-the-shoulder foreground), **8 background + 8 foreground visual motifs**, clickable viewfinder anchors, conditional hover-zoom card thumbnails + click lightbox preview, 1280px PNG export, live dynamic saving (1 Undo step per session/block), and frosted-glass backdrop blur (`WindowBackdropOverlay`) with floating ambient elevation.
+- **AI Script Editing Toggle & Native `[构图台]` Sync**: Added top-right persistent `编辑剧本` chip (`#AIScriptEditChip`, default OFF) that gates structured ```` ```script ```` rules and the conditional `转换到剧本中` action. Clicking it opens `ScriptConvertDialog` with Replace Scene / Replace Active / Insert Below modes, live mini `CompositionThumbWidget` previews (`AI 生成构图` vs `保留可视化构图`), and single-step `Ctrl+Z` undo. Added forgiving single/multi-line `[构图台] {...}` JSON parsing (with malformed-JSON rollback) so AI-generated scripts sync directly into the Visual Composition Desk while preserving existing visual specs.
+- **User-Specified Ordered Reference Images (`参考图`)**: Replaced auto-attached images with an interactive screenshot-safe `_RefImagePickerOverlay` supporting `#1 / #2 / ...` explicit send order (`#1 = <Picture 1>`), `↑`/`↓` reordering, one-click `Add Scene Cast`, clean character rows (internal UUID filenames hidden), and numbered composer pills (`_RefImageTagPill`). Composition blueprints are **off by default** and explicitly marked schematic-only when manually selected so they never leak into `<Picture N>` / `retention_analysis`.
+- **Left/Right Chat Layout, Sticky Copy, Hover Turn Delete & Selection Quote**: Refactored the AI chat feed into right-aligned hugged user bubbles and left-aligned `AI 助手` cards; added a viewport-pinned sticky floating `复制` button on long prompt cards; added hover-only per-turn paired Delete (removing the matched question & answer including stopped/errored turns) and one-click Quote; added drag-to-select floating `引用提问` button, composer `#AIQuotePreviewBar`, embedded bubble quote box (`#AIUserQuoteBox`), and backward-compatible `ChatMessage.quoted_text` / `image_labels`.
+- **Expanded AI Preset Settings**: Added `context_length` (with client-side 85% token budget trimming and Ollama `options.num_ctx`), `max_tokens`, `top_p` (auto-skipped on reasoning models), `history_turns` (0–40), `timeout_sec` (15–600), and `system_prompt_extra`, plus sleek dark/light `QSpinBox` / `QDoubleSpinBox` styling (`NoButtons`).
+- **Smart Floating Scroll Navigation**: Replaced static paired scroll buttons with context-aware vertical `_FloatingScrollNav` that auto-hides the redundant arrow at top/bottom.
+
+### Fixed
+- **AI Prompt No-Character-Name Rule**: Triple-enforced across system prompt, multimodal reference table, and built-in Skill templates so generated image/video prompts use objective appearance/pronouns + `<Picture N>` rather than custom character names; stripped stray `**` from prompt card titles.
+- **Dropdown Submenu Lifecycle & Dead Zone**: Fixed fatal zombie submenu `RuntimeError` (`shiboken6.isValid()` + `_prune_dead_overlays()`), removed 280ms dead zone, widened pill hit targets, and moved `+ Skill` / `参考图` above the context bar.
+- **Close Button Hover Reset & Backdrop Blur Click Handling**: Fixed white-on-white `×` icon residue on reused `CompositionDeskWindow` / `BaseStyledDialog` windows via `_sync_close_icon()`; prevented clicks on the frosted-glass backdrop from dismissing blur or clearing canvas selection.
+- **Chinese Installer Display Name**: Saved `installer/XiyunScriptDesk.iss` as UTF-8 with BOM so Windows displays `熙云剧本台` cleanly during install/uninstall while preserving `AppId` for seamless upgrades.
+
 ## [1.2.0] - 2026-12-21
 
 ### Performance

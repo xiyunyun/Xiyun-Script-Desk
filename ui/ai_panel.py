@@ -8,12 +8,23 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
-from PySide6.QtCore import QEvent, QPoint, QRect, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFocusEvent, QInputMethodEvent, QKeyEvent, QMouseEvent, QPainter, QShowEvent
+import shiboken6
+from PySide6.QtCore import QEvent, QObject, QPoint, QRect, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import (
+    QColor,
+    QFocusEvent,
+    QFontMetrics,
+    QInputMethodEvent,
+    QKeyEvent,
+    QMouseEvent,
+    QPainter,
+    QShowEvent,
+)
 from PySide6.QtWidgets import (
     QApplication,
     QFileDialog,
     QFrame,
+    QGraphicsDropShadowEffect,
     QHBoxLayout,
     QLabel,
     QLayout,
@@ -29,8 +40,11 @@ from PySide6.QtWidgets import (
 
 from core.ai_client import AIClientService, AIProfile
 from core.ai_context import (
+    ImageCandidates,
+    _estimate_tokens,
     build_script_context,
     describe_active_block,
+    list_project_image_candidates,
     list_project_scenes,
     summarize_context_preview,
 )
@@ -51,11 +65,12 @@ from core.ai_sessions import (
 from core.ai_skills import AISkill, SkillManager
 from core.config import ConfigManager
 from core.i18n import i18n, tr
-from core.models import ScriptProject
+from core.models import CharacterAsset, ScriptProject
 from core.storage import StorageManager
 from ui.icons import get_icon
 from ui.skill_manager_dialog import SkillManagerDialog
-from ui.theme import theme_manager
+from ui.theme import get_character_color, theme_manager
+from ui.widgets.avatar_label import render_avatar_pixmap
 from ui.widgets.custom_dialogs import StyledMessageDialog
 from ui.widgets.hover_button import HoverIconButton
 from ui.widgets.persistent_popup import PersistentMenu, PersistentOverlay
@@ -176,6 +191,527 @@ class _SkillTagPill(QFrame):
         self._rm_btn.setIcon(get_icon("win_close", p.text_secondary, max(8, ic_sz - 1), self))
 
 
+class _ChatSelectionWatcher(QObject):
+    """Watches selectable chat QLabels and pops a floating Quote action when text is highlighted."""
+
+    selection_ready = Signal(object, str, QPoint)
+    selection_cleared = Signal()
+
+    def eventFilter(self, watched, event) -> bool:  # type: ignore[override]
+        et = event.type()
+        if et == QEvent.Type.MouseButtonPress:
+            self.selection_cleared.emit()
+        elif et == QEvent.Type.MouseButtonRelease:
+            if hasattr(event, "button") and event.button() == Qt.MouseButton.LeftButton:
+                if isinstance(watched, QLabel) and watched.hasSelectedText():
+                    sel = watched.selectedText().replace("\u2029", "\n").strip()
+                    if len(sel) >= 2:
+                        gp = event.globalPosition().toPoint() if hasattr(event, "globalPosition") else watched.mapToGlobal(QPoint(watched.width() // 2, 0))
+                        self.selection_ready.emit(watched, sel, gp)
+                        return False
+                self.selection_cleared.emit()
+        elif et == QEvent.Type.KeyRelease:
+            if isinstance(watched, QLabel) and watched.hasSelectedText():
+                sel = watched.selectedText().replace("\u2029", "\n").strip()
+                if len(sel) >= 2:
+                    gp = watched.mapToGlobal(QPoint(watched.width() // 2, 0))
+                    self.selection_ready.emit(watched, sel, gp)
+                    return False
+            self.selection_cleared.emit()
+        return False
+
+
+def _collapse_preview(text: str, max_len: int = 120) -> str:
+    compact = re.sub(r"\s+", " ", text or "").strip()
+    if len(compact) > max_len:
+        return compact[: max_len - 1] + "…"
+    return compact
+
+
+def _extract_selected_label_text(labels: List[QLabel]) -> str:
+    for lbl in labels:
+        if shiboken6.isValid(lbl) and lbl.hasSelectedText():
+            sel = lbl.selectedText().replace("\u2029", "\n").strip()
+            if sel:
+                return sel
+    return ""
+
+
+class _RefImageTagPill(QFrame):
+    """Numbered reference image pill (#1 雾宁) rendered inside the composer box."""
+
+    clicked = Signal()
+    remove_requested = Signal(str)
+
+    def __init__(
+        self,
+        ref_key: str,
+        index: int,
+        label: str,
+        avatar_path: Optional[Path] = None,
+        fallback_color: str = "#6B9AC4",
+        is_comp: bool = False,
+        parent: Optional[QWidget] = None,
+    ) -> None:
+        super().__init__(parent)
+        self.ref_key = ref_key
+        self._label_text = label
+        self._avatar_path = avatar_path
+        self._fallback_color = fallback_color
+        self._is_comp = is_comp
+        self.setObjectName("AIRefImagePill")
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setToolTip(f"#{index} {label}")
+
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(4, 2, 4, 2)
+        lay.setSpacing(4)
+
+        self._idx_lbl = QLabel(f"#{index}", self)
+        self._idx_lbl.setObjectName("AIRefIndexBadge")
+        self._idx_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        lay.addWidget(self._idx_lbl)
+
+        self._thumb_lbl = QLabel(self)
+        self._thumb_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        lay.addWidget(self._thumb_lbl)
+
+        self._text_lbl = QLabel(label, self)
+        self._text_lbl.setObjectName("AIRefImageLabel")
+        lay.addWidget(self._text_lbl)
+
+        self._rm_btn = QToolButton(self)
+        self._rm_btn.setObjectName("AIRefImageRemove")
+        self._rm_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._rm_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._rm_btn.setToolTip(tr("ai.ref_remove_tip"))
+        self._rm_btn.clicked.connect(lambda: self.remove_requested.emit(self.ref_key))
+        lay.addWidget(self._rm_btn)
+
+        self.apply_theme()
+
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:  # type: ignore[override]
+        if event.button() == Qt.MouseButton.LeftButton:
+            child = self.childAt(event.position().toPoint())
+            if child is not self._rm_btn:
+                self.clicked.emit()
+                event.accept()
+                return
+        super().mouseReleaseEvent(event)
+
+    def apply_theme(self) -> None:
+        p = theme_manager.palette
+        ic_sz = theme_manager.scaled(11, 9)
+        thumb_sz = theme_manager.scaled(16, 13)
+        rm_sz = theme_manager.scaled(16, 13)
+        self._thumb_lbl.setFixedSize(thumb_sz, thumb_sz)
+        if self._is_comp:
+            fg = "#7EDBC0" if p.name == "dark" else "#1B6B55"
+            self._thumb_lbl.setPixmap(get_icon("composition", fg, ic_sz + 1, self).pixmap(QSize(ic_sz + 1, ic_sz + 1)))
+        else:
+            dpr = max(1.0, float(self.devicePixelRatioF()))
+            pm = render_avatar_pixmap(
+                self._avatar_path,
+                thumb_sz,
+                max(3, thumb_sz // 4),
+                dpr,
+                fallback_color=self._fallback_color,
+                fallback_char=(self._label_text[:1] or "?"),
+            )
+            self._thumb_lbl.setPixmap(pm)
+        self._rm_btn.setFixedSize(rm_sz, rm_sz)
+        self._rm_btn.setIconSize(QSize(max(8, ic_sz - 1), max(8, ic_sz - 1)))
+        self._rm_btn.setIcon(get_icon("win_close", p.text_secondary, max(8, ic_sz - 1), self))
+
+
+class _RefCandidateRow(QFrame):
+    """Clickable character or composition blueprint row inside _RefImagePickerOverlay."""
+
+    clicked = Signal(str)
+
+    def __init__(
+        self,
+        ref_key: str,
+        title: str,
+        subtitle: str = "",
+        avatar_path: Optional[Path] = None,
+        fallback_color: str = "#6B9AC4",
+        is_comp: bool = False,
+        selected_index: int = 0,
+        parent: Optional[QWidget] = None,
+    ) -> None:
+        super().__init__(parent)
+        self.ref_key = ref_key
+        self.setObjectName("AIRefPickerRow")
+        self.setProperty("active", "true" if selected_index > 0 else "false")
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+        p = theme_manager.palette
+        is_dark = p.name == "dark"
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(7, 5, 7, 5)
+        lay.setSpacing(7)
+
+        thumb_sz = theme_manager.scaled(22, 18)
+        thumb = QLabel(self)
+        thumb.setFixedSize(thumb_sz, thumb_sz)
+        thumb.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        if is_comp:
+            fg = "#7EDBC0" if (selected_index > 0 and is_dark) else ("#1B6B55" if selected_index > 0 else p.text_secondary)
+            ic_s = theme_manager.scaled(14, 12)
+            thumb.setPixmap(get_icon("composition", fg, ic_s, self).pixmap(QSize(ic_s, ic_s)))
+        else:
+            dpr = max(1.0, float(self.devicePixelRatioF()))
+            thumb.setPixmap(
+                render_avatar_pixmap(
+                    avatar_path,
+                    thumb_sz,
+                    max(4, thumb_sz // 4),
+                    dpr,
+                    fallback_color=fallback_color,
+                    fallback_char=(title[:1] or "?"),
+                )
+            )
+        lay.addWidget(thumb, 0)
+
+        col = QVBoxLayout()
+        col.setContentsMargins(0, 0, 0, 0)
+        col.setSpacing(0)
+        t_lbl = QLabel(title, self)
+        t_lbl.setMinimumWidth(0)
+        t_color = ("#7EDBC0" if is_dark else "#1B6B55") if selected_index > 0 else p.text_primary
+        t_lbl.setStyleSheet(f"font-size: 12px; font-weight: {'700' if selected_index > 0 else '500'}; color: {t_color};")
+        col.addWidget(t_lbl)
+        if subtitle:
+            s_lbl = QLabel(subtitle, self)
+            s_lbl.setMinimumWidth(0)
+            s_lbl.setStyleSheet(f"font-size: 10.5px; color: {p.text_muted};")
+            col.addWidget(s_lbl)
+        lay.addLayout(col, 1)
+
+        if selected_index > 0:
+            badge = QLabel(f"#{selected_index}", self)
+            badge.setObjectName("AIRefIndexBadge")
+            badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            lay.addWidget(badge, 0)
+        else:
+            plus = QLabel("+", self)
+            plus.setStyleSheet(f"font-size: 14px; font-weight: 600; color: {p.text_muted}; padding: 0 3px;")
+            lay.addWidget(plus, 0)
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:  # type: ignore[override]
+        event.accept()
+
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:  # type: ignore[override]
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.clicked.emit(self.ref_key)
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+
+class _RefImagePickerOverlay(PersistentOverlay):
+    """Screenshot-safe ordered reference image selector overlay (#1, #2, ...)."""
+
+    ref_toggled = Signal(str)
+    ref_moved = Signal(str, int)
+    ref_removed = Signal(str)
+    fill_scene_requested = Signal()
+    clear_all_requested = Signal()
+
+    def __init__(self, host_window: QWidget, anchor: QWidget) -> None:
+        super().__init__(host_window, anchor=anchor)
+        self._auto_destroy_on_close = True
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(6, 4, 6, 8)
+        outer.setSpacing(0)
+
+        self._surface = QFrame(self)
+        self._surface.setObjectName("PersistentMenu")
+
+        surf_lay = QVBoxLayout(self._surface)
+        surf_lay.setContentsMargins(6, 6, 6, 6)
+        surf_lay.setSpacing(4)
+
+        self._scroll = QScrollArea(self._surface)
+        self._scroll.setObjectName("TransparentScroll")
+        self._scroll.setWidgetResizable(True)
+        self._scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+
+        self._host = QWidget(self._scroll)
+        self._host.setObjectName("TransparentHost")
+        self._lay = QVBoxLayout(self._host)
+        self._lay.setContentsMargins(1, 1, 1, 1)
+        self._lay.setSpacing(3)
+        self._lay.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
+        self._scroll.setWidget(self._host)
+        surf_lay.addWidget(self._scroll)
+        outer.addWidget(self._surface)
+
+    def paintEvent(self, event) -> None:  # type: ignore[override]
+        painter = QPainter(self)
+        self._paint_soft_shadow(painter, self._surface, radius=float(theme_manager.scaled(10, 6)))
+        painter.end()
+        super().paintEvent(event)
+
+    def _clear_rows(self) -> None:
+        while self._lay.count():
+            item = self._lay.takeAt(0)
+            w = item.widget()
+            if w is not None:
+                w.hide()
+                w.setParent(None)
+                w.deleteLater()
+            elif item.layout() is not None:
+                sub = item.layout()
+                while sub.count():
+                    si = sub.takeAt(0)
+                    sw = si.widget()
+                    if sw is not None:
+                        sw.hide()
+                        sw.setParent(None)
+                        sw.deleteLater()
+                sub.deleteLater()
+
+    def populate(
+        self,
+        candidates: ImageCandidates,
+        selected_refs: List[str],
+        resolve_char_thumb: Callable[[CharacterAsset], Optional[Path]],
+        width: int = 340,
+        anchor: Optional[QWidget] = None,
+    ) -> None:
+        self._clear_rows()
+        p = theme_manager.palette
+        is_dark = p.name == "dark"
+        selected_pos = {rk: idx for idx, rk in enumerate(selected_refs, start=1)}
+        char_by_id = {ch.id: (ch, src) for ch, src in candidates.all_chars}
+        comp_by_id = {blk.id: (row_num, blk, summary) for row_num, blk, summary in candidates.comp_blocks}
+
+        # Top header: Send Order + Quick actions
+        hdr_row = QHBoxLayout()
+        hdr_row.setContentsMargins(4, 2, 2, 2)
+        hdr_row.setSpacing(5)
+        hdr_lbl = QLabel(tr("ai.ref_picker_selected_hdr"), self._host)
+        hdr_lbl.setObjectName("PersistentMenuSection")
+        hdr_row.addWidget(hdr_lbl, 1)
+
+        fill_btn = QToolButton(self._host)
+        fill_btn.setObjectName("AIRefPickerActionBtn")
+        fill_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        fill_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        fill_btn.setText(tr("ai.ref_picker_fill_scene"))
+        fill_btn.setEnabled(bool(candidates.scene_char_ids))
+        fill_btn.clicked.connect(self.fill_scene_requested.emit)
+        hdr_row.addWidget(fill_btn, 0)
+
+        if selected_refs:
+            clr_btn = QToolButton(self._host)
+            clr_btn.setObjectName("AIRefPickerActionBtn")
+            clr_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            clr_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            clr_btn.setText(tr("ai.ref_picker_clear"))
+            clr_btn.clicked.connect(self.clear_all_requested.emit)
+            hdr_row.addWidget(clr_btn, 0)
+        self._lay.addLayout(hdr_row)
+
+        if not selected_refs:
+            empty = QLabel(tr("ai.ref_picker_empty_hint"), self._host)
+            empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            empty.setStyleSheet(f"color: {p.text_muted}; font-size: 11px; padding: 8px 6px;")
+            self._lay.addWidget(empty)
+        else:
+            total = len(selected_refs)
+            thumb_sz = theme_manager.scaled(22, 18)
+            ic_sm = theme_manager.scaled(12, 10)
+            for idx, ref_key in enumerate(selected_refs, start=1):
+                row_f = QFrame(self._host)
+                row_f.setObjectName("AIRefPickerRow")
+                row_f.setProperty("active", "true")
+                rl = QHBoxLayout(row_f)
+                rl.setContentsMargins(6, 4, 4, 4)
+                rl.setSpacing(6)
+
+                badge = QLabel(f"#{idx}", row_f)
+                badge.setObjectName("AIRefIndexBadge")
+                badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                rl.addWidget(badge, 0)
+
+                thumb = QLabel(row_f)
+                thumb.setFixedSize(thumb_sz, thumb_sz)
+                thumb.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                label_txt = ref_key
+                if ref_key.startswith("char:"):
+                    hit = char_by_id.get(ref_key[5:])
+                    if hit is not None:
+                        ch, src = hit
+                        label_txt = ch.name or ch.alias or ch.id
+                        dpr = max(1.0, float(self.devicePixelRatioF()))
+                        thumb.setPixmap(
+                            render_avatar_pixmap(
+                                resolve_char_thumb(ch) or src,
+                                thumb_sz,
+                                max(4, thumb_sz // 4),
+                                dpr,
+                                fallback_color=get_character_color(ch.color_key),
+                                fallback_char=(label_txt[:1] or "?"),
+                            )
+                        )
+                elif ref_key.startswith("comp:"):
+                    chit = comp_by_id.get(ref_key[5:])
+                    if chit is not None:
+                        rn, blk, _summ = chit
+                        kl = (
+                            ("Composition" if blk.type == "composition" else "Camera")
+                            if i18n.language == "en"
+                            else (
+                                ("構図" if blk.type == "composition" else "カメラ")
+                                if i18n.language == "ja"
+                                else ("构图" if blk.type == "composition" else "镜头")
+                            )
+                        )
+                        label_txt = f"#{rn} {kl}"
+                    fg = "#7EDBC0" if is_dark else "#1B6B55"
+                    thumb.setPixmap(get_icon("composition", fg, ic_sm + 2, row_f).pixmap(QSize(ic_sm + 2, ic_sm + 2)))
+                rl.addWidget(thumb, 0)
+
+                name_lbl = QLabel(label_txt, row_f)
+                name_lbl.setMinimumWidth(0)
+                fg = "#7EDBC0" if is_dark else "#1B6B55"
+                name_lbl.setStyleSheet(f"font-size: 12px; font-weight: 700; color: {fg};")
+                rl.addWidget(name_lbl, 1)
+
+                up_btn = HoverIconButton("chevron_up", size=12, parent=row_f)
+                up_btn.setToolTip(tr("ai.ref_move_up_tip"))
+                up_btn.setEnabled(idx > 1)
+                up_btn.clicked.connect(lambda _c=False, rk=ref_key: self.ref_moved.emit(rk, -1))
+                rl.addWidget(up_btn, 0)
+
+                dn_btn = HoverIconButton("chevron_down", size=12, parent=row_f)
+                dn_btn.setToolTip(tr("ai.ref_move_down_tip"))
+                dn_btn.setEnabled(idx < total)
+                dn_btn.clicked.connect(lambda _c=False, rk=ref_key: self.ref_moved.emit(rk, 1))
+                rl.addWidget(dn_btn, 0)
+
+                rm_btn = HoverIconButton("win_close", size=11, danger=True, parent=row_f)
+                rm_btn.setToolTip(tr("ai.ref_remove_tip"))
+                rm_btn.clicked.connect(lambda _c=False, rk=ref_key: self.ref_removed.emit(rk))
+                rl.addWidget(rm_btn, 0)
+
+                self._lay.addWidget(row_f)
+
+        # Separator + Cast library section
+        sep1 = QFrame(self._host)
+        sep1.setFrameShape(QFrame.Shape.HLine)
+        sep1.setFixedHeight(1)
+        sep1.setStyleSheet(f"background-color: {p.divider}; border: none; margin: 3px 2px;")
+        self._lay.addWidget(sep1)
+
+        chars_hdr = QLabel(tr("ai.ref_picker_chars_hdr"), self._host)
+        chars_hdr.setObjectName("PersistentMenuSection")
+        self._lay.addWidget(chars_hdr)
+
+        if not candidates.all_chars:
+            no_ch = QLabel(tr("ai.ref_picker_no_chars"), self._host)
+            no_ch.setStyleSheet(f"color: {p.text_muted}; font-size: 11px; padding: 6px 8px;")
+            self._lay.addWidget(no_ch)
+        else:
+            for ch, src in candidates.all_chars:
+                rk = f"char:{ch.id}"
+                title = ch.name or ch.alias or ch.id
+                sub = ch.alias.strip()
+                row = _RefCandidateRow(
+                    rk,
+                    title=title,
+                    subtitle=sub,
+                    avatar_path=resolve_char_thumb(ch) or src,
+                    fallback_color=get_character_color(ch.color_key),
+                    is_comp=False,
+                    selected_index=selected_pos.get(rk, 0),
+                    parent=self._host,
+                )
+                row.clicked.connect(self.ref_toggled.emit)
+                self._lay.addWidget(row)
+
+        # Optional Composition blueprints section (ONLY shown if project has any)
+        if candidates.comp_blocks:
+            sep2 = QFrame(self._host)
+            sep2.setFrameShape(QFrame.Shape.HLine)
+            sep2.setFixedHeight(1)
+            sep2.setStyleSheet(f"background-color: {p.divider}; border: none; margin: 3px 2px;")
+            self._lay.addWidget(sep2)
+
+            comps_hdr = QLabel(tr("ai.ref_picker_comps_hdr"), self._host)
+            comps_hdr.setObjectName("PersistentMenuSection")
+            self._lay.addWidget(comps_hdr)
+
+            for row_num, blk, summary in candidates.comp_blocks:
+                rk = f"comp:{blk.id}"
+                kl = (
+                    ("Composition" if blk.type == "composition" else "Camera")
+                    if i18n.language == "en"
+                    else (
+                        ("構図" if blk.type == "composition" else "カメラ")
+                        if i18n.language == "ja"
+                        else ("构图" if blk.type == "composition" else "镜头")
+                    )
+                )
+                short_sum = (summary[:30] + "…") if len(summary) > 31 else summary
+                row = _RefCandidateRow(
+                    rk,
+                    title=f"#{row_num} {kl}",
+                    subtitle=short_sum,
+                    is_comp=True,
+                    selected_index=selected_pos.get(rk, 0),
+                    parent=self._host,
+                )
+                row.clicked.connect(self.ref_toggled.emit)
+                self._lay.addWidget(row)
+
+        # Ensure newly added children of an already-visible scroll host are shown BEFORE measuring.
+        margins = self._lay.contentsMargins()
+        spacing = max(0, self._lay.spacing())
+        measured_sum = margins.top() + margins.bottom()
+        count = self._lay.count()
+        for idx_i in range(count):
+            it = self._lay.itemAt(idx_i)
+            w = it.widget()
+            if w is not None:
+                w.show()
+                h = max(w.sizeHint().height(), w.minimumSizeHint().height(), w.minimumHeight())
+            elif it.layout() is not None:
+                sub = it.layout()
+                for j in range(sub.count()):
+                    sw = sub.itemAt(j).widget()
+                    if sw is not None:
+                        sw.show()
+                h = max(sub.sizeHint().height(), sub.minimumSize().height())
+            else:
+                h = 0
+            measured_sum += h + (spacing if idx_i < count - 1 else 0)
+
+        self._lay.invalidate()
+        self._lay.activate()
+        self._host.updateGeometry()
+        self._host.adjustSize()
+        measured_h = max(
+            measured_sum,
+            self._lay.minimumSize().height(),
+            self._lay.sizeHint().height(),
+            self._host.minimumSizeHint().height(),
+            self._host.sizeHint().height(),
+        )
+        target_w = max(310, min(370, width))
+        target_h = max(120, min(430, measured_h + 20))
+        self._surface.setFixedSize(target_w, target_h)
+        self.adjustSize()
+        if anchor is not None:
+            self.position_near(anchor, prefer_above=True, offset_y=6)
+
+
 class _SessionRow(QFrame):
     """Clickable saved conversation row inside _SessionHistoryOverlay with inline delete."""
 
@@ -272,6 +808,7 @@ class _SessionHistoryOverlay(PersistentOverlay):
         self._lay = QVBoxLayout(self._host)
         self._lay.setContentsMargins(1, 1, 1, 1)
         self._lay.setSpacing(3)
+        self._lay.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
         self._scroll.setWidget(self._host)
         surf_lay.addWidget(self._scroll)
         outer.addWidget(self._surface)
@@ -346,6 +883,7 @@ class _ContextSelectorBar(QFrame):
         lay.addWidget(self._chevron_lbl, 0)
 
         self._full_title = ""
+        self._pressed = False
         self.apply_theme()
 
     def update_display(
@@ -381,9 +919,19 @@ class _ContextSelectorBar(QFrame):
         super().resizeEvent(event)
         self._refresh_elided_title()
 
+    def mousePressEvent(self, event: QMouseEvent) -> None:  # type: ignore[override]
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._pressed = True
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:  # type: ignore[override]
         if event.button() == Qt.MouseButton.LeftButton:
-            self.clicked.emit()
+            was_pressed = self._pressed
+            self._pressed = False
+            if was_pressed and self.rect().contains(event.position().toPoint()):
+                self.clicked.emit()
             event.accept()
             return
         super().mouseReleaseEvent(event)
@@ -396,6 +944,8 @@ class _ContextSelectorBar(QFrame):
 
 class _PromptCard(QFrame):
     """Interactive ComfyUI / prompt code block card with one-click Copy feedback."""
+
+    copied_state_changed = Signal(bool)
 
     def __init__(self, block: PromptBlock, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
@@ -414,6 +964,7 @@ class _PromptCard(QFrame):
 
         header = QFrame(self)
         header.setObjectName("AIPromptHeader")
+        self._header = header
         h_lay = QHBoxLayout(header)
         h_lay.setContentsMargins(9, 4, 6, 4)
         h_lay.setSpacing(6)
@@ -443,6 +994,13 @@ class _PromptCard(QFrame):
 
         self.apply_theme()
 
+    @property
+    def is_copied(self) -> bool:
+        return self._copied
+
+    def trigger_copy(self) -> None:
+        self._on_copy()
+
     def _on_copy(self) -> None:
         QApplication.clipboard().setText(self.block.text)
         self._copied = True
@@ -451,6 +1009,7 @@ class _PromptCard(QFrame):
         self._copy_btn.style().polish(self._copy_btn)
         self._refresh_copy_btn()
         self._reset_timer.start()
+        self.copied_state_changed.emit(True)
 
     def _reset_copy_btn(self) -> None:
         self._copied = False
@@ -458,6 +1017,7 @@ class _PromptCard(QFrame):
         self._copy_btn.style().unpolish(self._copy_btn)
         self._copy_btn.style().polish(self._copy_btn)
         self._refresh_copy_btn()
+        self.copied_state_changed.emit(False)
 
     def _refresh_copy_btn(self) -> None:
         p = theme_manager.palette
@@ -470,39 +1030,46 @@ class _PromptCard(QFrame):
             self._copy_btn.setText(f" {tr('ai.prompt_copy')}")
             self._copy_btn.setIcon(get_icon("copy", p.text_secondary, ic_sz, self))
 
+    def install_selection_watcher(self, watcher: QObject) -> None:
+        self._text_lbl.installEventFilter(watcher)
+
+    def selected_text(self) -> str:
+        return _extract_selected_label_text([self._text_lbl])
+
     def apply_theme(self) -> None:
         self._refresh_copy_btn()
 
 
 class _UserMessageBubble(QFrame):
-    """Right-tinted compact bubble for user turns with context, skills & image count badge."""
+    """Right-aligned compact chat bubble for user turns with optional embedded quote block."""
 
-    def __init__(
-        self,
-        text: str,
-        scope_label: str,
-        skill_names: Optional[List[str]] = None,
-        image_count: int = 0,
-        parent: Optional[QWidget] = None,
-    ) -> None:
+    def __init__(self, text: str, quoted_text: str = "", parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         self.setObjectName("AIUserBubble")
-        self.setMinimumWidth(0)
+        self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Preferred)
+        self._raw_text = text
+        self._quoted_text = (quoted_text or "").strip()
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(10, 7, 10, 8)
-        lay.setSpacing(3)
+        lay.setContentsMargins(11, 7, 11, 8)
+        lay.setSpacing(5)
 
-        meta_parts = [scope_label]
-        if skill_names:
-            meta_parts.append(" / ".join(skill_names))
-        if image_count > 0:
-            meta_parts.append(tr("ai.vision_chip_fmt", count=image_count))
-
-        self._meta_lbl = QLabel(" · ".join(p for p in meta_parts if p), self)
-        self._meta_lbl.setObjectName("AIUserMeta")
-        self._meta_lbl.setWordWrap(True)
-        self._meta_lbl.setMinimumWidth(0)
-        lay.addWidget(self._meta_lbl)
+        self._quote_box: Optional[QFrame] = None
+        self._quote_lbl: Optional[QLabel] = None
+        if self._quoted_text:
+            qb = QFrame(self)
+            qb.setObjectName("AIUserQuoteBox")
+            qb_lay = QVBoxLayout(qb)
+            qb_lay.setContentsMargins(7, 4, 7, 4)
+            qb_lay.setSpacing(0)
+            ql = QLabel(_collapse_preview(self._quoted_text, 140), qb)
+            ql.setObjectName("AIUserQuoteText")
+            ql.setWordWrap(True)
+            ql.setMinimumWidth(0)
+            ql.setToolTip(self._quoted_text)
+            qb_lay.addWidget(ql)
+            lay.addWidget(qb)
+            self._quote_box = qb
+            self._quote_lbl = ql
 
         self._body_lbl = QLabel(text, self)
         self._body_lbl.setObjectName("AIUserText")
@@ -511,22 +1078,163 @@ class _UserMessageBubble(QFrame):
         self._body_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         lay.addWidget(self._body_lbl)
 
+    def install_selection_watcher(self, watcher: QObject) -> None:
+        self._body_lbl.installEventFilter(watcher)
+
+    def selected_text(self) -> str:
+        return _extract_selected_label_text([self._body_lbl])
+
+    def update_width_limit(self, avail_w: int) -> None:
+        self._body_lbl.ensurePolished()
+        max_w = max(150, int(avail_w * 0.82))
+        fm = QFontMetrics(self._body_lbl.font())
+        lines = self._raw_text.splitlines() or [self._raw_text]
+        longest = max((fm.horizontalAdvance(ln) for ln in lines), default=24)
+        if self._quote_lbl is not None:
+            self._quote_lbl.ensurePolished()
+            qfm = QFontMetrics(self._quote_lbl.font())
+            q_w = qfm.horizontalAdvance(self._quote_lbl.text()) + 20
+            longest = max(longest, q_w)
+        # 22px horizontal margins + 2px border + 2px rounding guard so short lines stay hugged and crisp
+        target_w = max(52, min(max_w, longest + 26))
+        self.setFixedWidth(target_w)
+        self._body_lbl.setMaximumWidth(max(24, target_w - 22))
+        if self._quote_lbl is not None:
+            self._quote_lbl.setMaximumWidth(max(24, target_w - 38))
+            self._quote_lbl.updateGeometry()
+        self._body_lbl.updateGeometry()
+        self.updateGeometry()
+
+
+class _UserMessageRow(QWidget):
+    """Right-aligned user turn row with compact top-right metadata, quote/delete icons, and hugged bubble."""
+
+    delete_requested = Signal(object)
+    quote_requested = Signal(object)
+
+    def __init__(
+        self,
+        text: str,
+        scope_label: str,
+        skill_names: Optional[List[str]] = None,
+        image_count: int = 0,
+        image_labels: Optional[List[str]] = None,
+        script_edit: bool = False,
+        quoted_text: str = "",
+        parent: Optional[QWidget] = None,
+    ) -> None:
+        super().__init__(parent)
+        self.setObjectName("AIUserRow")
+        self.setMinimumWidth(0)
+        self.message_obj: Optional[ChatMessage] = None
+        self.paired_assistant_row: Optional["_AssistantMessageRow"] = None
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 4, 0, 0)
+        root.setSpacing(3)
+
+        meta_parts = [scope_label]
+        if skill_names:
+            meta_parts.append(" / ".join(skill_names))
+        if image_labels:
+            meta_parts.append(" · ".join(image_labels))
+        elif image_count > 0:
+            meta_parts.append(tr("ai.vision_chip_fmt", count=image_count))
+        if script_edit:
+            meta_parts.append(tr("ai.script_edit_chip"))
+
+        meta_text = " · ".join(p for p in meta_parts if p)
+        self._meta_lbl: Optional[QLabel] = None
+        if meta_text:
+            meta_row = QHBoxLayout()
+            meta_row.setContentsMargins(0, 0, 2, 0)
+            meta_row.setSpacing(0)
+            meta_row.addStretch(1)
+            self._meta_lbl = QLabel(meta_text, self)
+            self._meta_lbl.setObjectName("AIUserMeta")
+            self._meta_lbl.setWordWrap(True)
+            self._meta_lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            self._meta_lbl.setMinimumWidth(0)
+            meta_row.addWidget(self._meta_lbl, 0, Qt.AlignmentFlag.AlignRight)
+            root.addLayout(meta_row)
+
+        bubble_row = QHBoxLayout()
+        bubble_row.setContentsMargins(0, 0, 0, 0)
+        bubble_row.setSpacing(4)
+        bubble_row.addStretch(1)
+
+        actions_row = QHBoxLayout()
+        actions_row.setContentsMargins(0, 0, 0, 0)
+        actions_row.setSpacing(2)
+        self._quote_btn = HoverIconButton("quote", size=11, normal_color_attr="text_muted", parent=self)
+        self._quote_btn.clicked.connect(lambda: self.quote_requested.emit(self))
+        self._delete_btn = HoverIconButton("trash", size=11, normal_color_attr="text_muted", danger=True, parent=self)
+        self._delete_btn.clicked.connect(lambda: self.delete_requested.emit(self))
+        for btn in (self._quote_btn, self._delete_btn):
+            sp = btn.sizePolicy()
+            sp.setRetainSizeWhenHidden(True)
+            btn.setSizePolicy(sp)
+            btn.hide()
+            actions_row.addWidget(btn, 0)
+        bubble_row.addLayout(actions_row)
+
+        self.bubble = _UserMessageBubble(text, quoted_text=quoted_text, parent=self)
+        bubble_row.addWidget(self.bubble, 0, Qt.AlignmentFlag.AlignRight)
+        root.addLayout(bubble_row)
+        self.retranslate_ui()
+
+    def _set_actions_visible(self, visible: bool) -> None:
+        self._quote_btn.setVisible(visible)
+        self._delete_btn.setVisible(visible)
+
+    def enterEvent(self, event) -> None:  # type: ignore[override]
+        self._set_actions_visible(True)
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:  # type: ignore[override]
+        self._set_actions_visible(False)
+        super().leaveEvent(event)
+
+    def install_selection_watcher(self, watcher: QObject) -> None:
+        self.bubble.install_selection_watcher(watcher)
+
+    def selected_text(self) -> str:
+        return self.bubble.selected_text()
+
+    def update_width_limit(self, avail_w: int) -> None:
+        safe_w = max(180, int(avail_w))
+        if self._meta_lbl is not None:
+            self._meta_lbl.setMaximumWidth(max(150, int(safe_w * 0.88)))
+        self.bubble.update_width_limit(max(160, safe_w - 50))
+        self.updateGeometry()
+
+    def retranslate_ui(self) -> None:
+        self._quote_btn.setToolTip(tr("ai.quote_msg_tip"))
+        self._delete_btn.setToolTip(tr("ai.delete_turn_tip"))
+
+    def apply_theme(self) -> None:
+        self._quote_btn.refresh_icon()
+        self._delete_btn.refresh_icon()
+
 
 class _AssistantMessageCard(QFrame):
     """Live Rich-HTML Markdown streaming card with collapsible reasoning & prompt cards."""
 
     export_txt_requested = Signal(str, str)
     insert_script_requested = Signal(str)
+    prompt_copy_state_changed = Signal()
 
     def __init__(
         self,
         message_id: str,
         scene_hint: str = "",
+        show_convert_action: bool = False,
         parent: Optional[QWidget] = None,
     ) -> None:
         super().__init__(parent)
         self.message_id = message_id
         self.scene_hint = scene_hint
+        self._show_convert_action = bool(show_convert_action)
         self.setObjectName("AIAssistantCard")
         self.setMinimumWidth(0)
         self.reasoning_text = ""
@@ -536,6 +1244,7 @@ class _AssistantMessageCard(QFrame):
         self._finished = False
         self._prompt_cards: List[_PromptCard] = []
         self._prose_entries: List[tuple[QLabel, str]] = []
+        self._selection_watcher: Optional[QObject] = None
         self._copy_reset_timer = QTimer(self)
         self._copy_reset_timer.setSingleShot(True)
         self._copy_reset_timer.setInterval(1500)
@@ -618,6 +1327,7 @@ class _AssistantMessageCard(QFrame):
             lambda: self.insert_script_requested.emit(self.content_text)
         )
 
+        self._insert_btn.setVisible(self._show_convert_action)
         self._actions_row.addWidget(self._copy_all_btn)
         self._actions_row.addWidget(self._export_btn)
         self._actions_row.addWidget(self._insert_btn)
@@ -721,13 +1431,45 @@ class _AssistantMessageCard(QFrame):
                 lbl.setMinimumWidth(0)
                 lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
                 lbl.setText(self._render_html(raw_md, streaming=False))
+                if self._selection_watcher is not None:
+                    lbl.installEventFilter(self._selection_watcher)
                 self._segments_layout.addWidget(lbl)
                 self._prose_entries.append((lbl, raw_md))
             elif kind == "prompt" and isinstance(payload, PromptBlock):
                 card = _PromptCard(payload, self._segments_host)
+                card.copied_state_changed.connect(lambda _c: self.prompt_copy_state_changed.emit())
+                if self._selection_watcher is not None:
+                    card.install_selection_watcher(self._selection_watcher)
                 self._segments_layout.addWidget(card)
                 self._prompt_cards.append(card)
         self._segments_host.show()
+
+    def install_selection_watcher(self, watcher: QObject) -> None:
+        self._selection_watcher = watcher
+        self._stream_lbl.installEventFilter(watcher)
+        self._reasoning_box.installEventFilter(watcher)
+        for lbl, _raw in self._prose_entries:
+            if shiboken6.isValid(lbl):
+                lbl.installEventFilter(watcher)
+        for pc in self._prompt_cards:
+            if shiboken6.isValid(pc):
+                pc.install_selection_watcher(watcher)
+
+    def selected_text(self) -> str:
+        sel = _extract_selected_label_text(
+            [self._stream_lbl, self._reasoning_box] + [lbl for lbl, _ in self._prose_entries]
+        )
+        if sel:
+            return sel
+        for pc in self._prompt_cards:
+            if shiboken6.isValid(pc):
+                psel = pc.selected_text()
+                if psel:
+                    return psel
+        return ""
+
+    def prompt_cards(self) -> List[_PromptCard]:
+        return self._prompt_cards
 
     def _on_copy_all(self) -> None:
         QApplication.clipboard().setText(self.content_text)
@@ -774,6 +1516,100 @@ class _AssistantMessageCard(QFrame):
             self._stream_lbl.setText(self._render_html(self.content_text, streaming=True))
         for pc in self._prompt_cards:
             pc.apply_theme()
+
+
+class _AssistantMessageRow(QWidget):
+    """Left-aligned assistant turn row with compact avatar header, Quote/Delete actions, and right breathing margin."""
+
+    delete_requested = Signal(object)
+    quote_requested = Signal(object)
+
+    def __init__(self, card: _AssistantMessageCard, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("AIAssistantRow")
+        self.setMinimumWidth(0)
+        self.card = card
+        self.message_obj: Optional[ChatMessage] = None
+        self.paired_user_row: Optional[_UserMessageRow] = None
+
+        self._root = QVBoxLayout(self)
+        self._root.setContentsMargins(0, 2, theme_manager.scaled(20, 12), 0)
+        self._root.setSpacing(4)
+
+        hdr = QHBoxLayout()
+        hdr.setContentsMargins(2, 0, 2, 0)
+        hdr.setSpacing(5)
+        self._avatar_lbl = QLabel(self)
+        self._avatar_lbl.setObjectName("AIAssistantAvatar")
+        self._avatar_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        hdr.addWidget(self._avatar_lbl, 0)
+        self._role_lbl = QLabel(tr("ai.panel_title"), self)
+        self._role_lbl.setObjectName("AIAssistantRoleLbl")
+        hdr.addWidget(self._role_lbl, 0)
+        hdr.addStretch(1)
+
+        self._quote_btn = HoverIconButton("quote", size=12, normal_color_attr="text_muted", parent=self)
+        self._quote_btn.clicked.connect(lambda: self.quote_requested.emit(self))
+        self._delete_btn = HoverIconButton("trash", size=12, normal_color_attr="text_muted", danger=True, parent=self)
+        self._delete_btn.clicked.connect(lambda: self.delete_requested.emit(self))
+        self._hovered = False
+        self._streaming = False
+        for btn in (self._quote_btn, self._delete_btn):
+            sp = btn.sizePolicy()
+            sp.setRetainSizeWhenHidden(True)
+            btn.setSizePolicy(sp)
+            hdr.addWidget(btn, 0)
+        self._sync_action_visibility()
+        self._root.addLayout(hdr)
+
+        card.setParent(self)
+        self._root.addWidget(card)
+        self._refresh_header_style()
+        self.retranslate_ui()
+
+    def _sync_action_visibility(self) -> None:
+        show = self._hovered and not self._streaming
+        self._quote_btn.setVisible(show)
+        self._delete_btn.setVisible(show)
+
+    def enterEvent(self, event) -> None:  # type: ignore[override]
+        self._hovered = True
+        self._sync_action_visibility()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:  # type: ignore[override]
+        self._hovered = False
+        self._sync_action_visibility()
+        super().leaveEvent(event)
+
+    def set_streaming(self, streaming: bool) -> None:
+        self._streaming = bool(streaming)
+        self._quote_btn.setEnabled(not self._streaming)
+        self._delete_btn.setEnabled(not self._streaming)
+        self._sync_action_visibility()
+
+    def selected_text(self) -> str:
+        return self.card.selected_text()
+
+    def _refresh_header_style(self) -> None:
+        p = theme_manager.palette
+        av_sz = theme_manager.scaled(19, 15)
+        ic_sz = theme_manager.scaled(11, 9)
+        self._root.setContentsMargins(0, 2, theme_manager.scaled(20, 12), 0)
+        self._avatar_lbl.setFixedSize(av_sz, av_sz)
+        self._avatar_lbl.setPixmap(get_icon("sparkles", p.accent, ic_sz, self).pixmap(QSize(ic_sz, ic_sz)))
+        self._quote_btn.refresh_icon()
+        self._delete_btn.refresh_icon()
+
+    def retranslate_ui(self) -> None:
+        self._role_lbl.setText(tr("ai.panel_title"))
+        self._quote_btn.setToolTip(tr("ai.quote_msg_tip"))
+        self._delete_btn.setToolTip(tr("ai.delete_turn_tip"))
+        self.card.retranslate_ui()
+
+    def apply_theme(self) -> None:
+        self._refresh_header_style()
+        self.card.apply_theme()
 
 
 class _ChatInputEdit(QPlainTextEdit):
@@ -830,6 +1666,7 @@ class AIAssistantPanel(QFrame):
     open_ai_settings_requested = Signal()
     close_requested = Signal()
     insert_text_requested = Signal(str)
+    convert_script_requested = Signal(str, str, str)
 
     def __init__(
         self,
@@ -861,12 +1698,25 @@ class AIAssistantPanel(QFrame):
         self._skills: List[AISkill] = []
         self._empty_state_widget: Optional[QWidget] = None
         self._skill_tag_pills: List[_SkillTagPill] = []
+        self._ref_image_pills: List[_RefImageTagPill] = []
+        self._selected_image_refs: List[str] = []
+        self._project_image_refs: Dict[str, List[str]] = {}
+        self._active_ref_picker: Optional[_RefImagePickerOverlay] = None
 
         self._sessions: List[ChatSession] = []
         self._active_session: ChatSession = create_session(tr("ai.session_untitled"))
         self._loaded_project_id: Optional[str] = None
         self._assistant_cards: Dict[str, _AssistantMessageCard] = {}
+        self._assistant_rows: List[_AssistantMessageRow] = []
+        self._user_rows: List[_UserMessageRow] = []
         self._active_stream_card: Optional[_AssistantMessageCard] = None
+        self._sticky_prompt_target: Optional[_PromptCard] = None
+        self._quoted_text: str = ""
+        self._pending_selection_quote: str = ""
+        self._pending_selection_label: Optional[QLabel] = None
+        self._selection_watcher = _ChatSelectionWatcher(self)
+        self._selection_watcher.selection_ready.connect(self._on_chat_selection_ready)
+        self._selection_watcher.selection_cleared.connect(self._hide_selection_quote_btn)
         self._pending_stream_meta: Dict[str, Any] = {}
         self._pinned_scene_id: Optional[str] = None
 
@@ -973,10 +1823,43 @@ class AIAssistantPanel(QFrame):
         self._chat_host.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
         self._chat_layout = QVBoxLayout(self._chat_host)
         self._chat_layout.setContentsMargins(10, 10, 10, 10)
-        self._chat_layout.setSpacing(10)
+        self._chat_layout.setSpacing(12)
         self._chat_layout.addStretch(1)
         self._scroll.setWidget(self._chat_host)
         root.addWidget(self._scroll, 1)
+
+        # Single viewport-pinned sticky Copy button for long _PromptCard blocks
+        self._sticky_copy_btn = QToolButton(self._scroll.viewport())
+        self._sticky_copy_btn.setObjectName("AIPromptFloatingCopyBtn")
+        self._sticky_copy_btn.setProperty("copied", "false")
+        self._sticky_copy_btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self._sticky_copy_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._sticky_copy_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._sticky_copy_shadow = QGraphicsDropShadowEffect(self._sticky_copy_btn)
+        self._sticky_copy_shadow.setBlurRadius(12)
+        self._sticky_copy_shadow.setOffset(0, 2)
+        self._sticky_copy_btn.setGraphicsEffect(self._sticky_copy_shadow)
+        self._sticky_copy_btn.clicked.connect(self._on_sticky_prompt_copy_clicked)
+        self._sticky_copy_btn.hide()
+
+        # Single viewport-pinned floating Quote button when user highlights chat text
+        self._selection_quote_btn = QToolButton(self._scroll.viewport())
+        self._selection_quote_btn.setObjectName("AISelectionQuoteBtn")
+        self._selection_quote_btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self._selection_quote_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._selection_quote_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._selection_quote_shadow = QGraphicsDropShadowEffect(self._selection_quote_btn)
+        self._selection_quote_shadow.setBlurRadius(12)
+        self._selection_quote_shadow.setOffset(0, 2)
+        self._selection_quote_btn.setGraphicsEffect(self._selection_quote_shadow)
+        self._selection_quote_btn.clicked.connect(self._on_selection_quote_clicked)
+        self._selection_quote_btn.hide()
+
+        self._scroll.verticalScrollBar().valueChanged.connect(self._update_sticky_prompt_copy)
+        self._scroll.verticalScrollBar().valueChanged.connect(lambda *_: self._hide_selection_quote_btn())
+        self._scroll.verticalScrollBar().rangeChanged.connect(
+            lambda _mn, _mx: QTimer.singleShot(0, self._update_sticky_prompt_copy)
+        )
 
         # ---- Composer footer ----
         self._composer = QFrame(self)
@@ -991,6 +1874,43 @@ class AIAssistantPanel(QFrame):
         self._warn_banner.setMinimumWidth(0)
         self._warn_banner.hide()
         c_lay.addWidget(self._warn_banner)
+
+        # Quick controls above scene selector so Skill popup opens cleanly right above its trigger
+        top_row = QHBoxLayout()
+        top_row.setContentsMargins(0, 0, 0, 0)
+        top_row.setSpacing(6)
+        self._composer_top_row = top_row
+
+        self.add_skill_btn = QToolButton(self._composer)
+        self.add_skill_btn.setObjectName("AIComposerToolBtn")
+        self.add_skill_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.add_skill_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.add_skill_btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.add_skill_btn.clicked.connect(lambda _checked=False: self._show_skill_menu(from_keyboard=False))
+
+        self.vision_chip = QToolButton(self._composer)
+        self.vision_chip.setObjectName("AIVisionChip")
+        self.vision_chip.setCheckable(False)
+        self.vision_chip.setProperty("active", "false")
+        self.vision_chip.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.vision_chip.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.vision_chip.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.vision_chip.clicked.connect(self._show_ref_image_picker)
+
+        self.script_edit_chip = QToolButton(self._composer)
+        self.script_edit_chip.setObjectName("AIScriptEditChip")
+        self.script_edit_chip.setCheckable(True)
+        self.script_edit_chip.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.script_edit_chip.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.script_edit_chip.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.script_edit_chip.setChecked(self._config_manager.config.ai_script_edit_mode)
+        self.script_edit_chip.toggled.connect(self._on_script_edit_toggled)
+
+        top_row.addWidget(self.add_skill_btn)
+        top_row.addWidget(self.vision_chip)
+        top_row.addStretch(1)
+        top_row.addWidget(self.script_edit_chip)
+        c_lay.addLayout(top_row)
 
         self.context_bar = _ContextSelectorBar(self._composer)
         self.context_bar.clicked.connect(self._show_scope_menu)
@@ -1009,32 +1929,40 @@ class AIAssistantPanel(QFrame):
         self._skill_tags_host.hide()
         box_lay.addWidget(self._skill_tags_host)
 
+        self._quote_bar = QFrame(self._composer_box)
+        self._quote_bar.setObjectName("AIQuotePreviewBar")
+        qb_lay = QHBoxLayout(self._quote_bar)
+        qb_lay.setContentsMargins(7, 4, 4, 4)
+        qb_lay.setSpacing(6)
+        self._quote_bar_icon = QLabel(self._quote_bar)
+        self._quote_bar_icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        qb_lay.addWidget(self._quote_bar_icon, 0)
+        self._quote_preview_lbl = QLabel(self._quote_bar)
+        self._quote_preview_lbl.setObjectName("AIQuotePreviewText")
+        self._quote_preview_lbl.setWordWrap(False)
+        self._quote_preview_lbl.setMinimumWidth(0)
+        qb_lay.addWidget(self._quote_preview_lbl, 1)
+        self._quote_clear_btn = HoverIconButton("win_close", size=11, danger=True, parent=self._quote_bar)
+        self._quote_clear_btn.clicked.connect(self._clear_quoted_text)
+        qb_lay.addWidget(self._quote_clear_btn, 0)
+        self._quote_bar.hide()
+        box_lay.addWidget(self._quote_bar)
+
+        input_row = QHBoxLayout()
+        input_row.setContentsMargins(0, 0, 0, 0)
+        input_row.setSpacing(6)
+
         self.chat_input = _ChatInputEdit(self._composer_box)
         self.chat_input.submit_requested.connect(self._on_send_clicked)
         self.chat_input.at_trigger_requested.connect(self._on_at_triggered)
         self.chat_input.backspace_empty_requested.connect(self._pop_last_skill)
         self.chat_input.focus_changed.connect(self._on_input_focus_changed)
-        box_lay.addWidget(self.chat_input)
+        input_row.addWidget(self.chat_input, 1)
 
-        tb_row = QHBoxLayout()
-        tb_row.setContentsMargins(0, 2, 0, 0)
-        tb_row.setSpacing(6)
-
-        self.add_skill_btn = QToolButton(self._composer_box)
-        self.add_skill_btn.setObjectName("AIComposerToolBtn")
-        self.add_skill_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.add_skill_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.add_skill_btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-        self.add_skill_btn.clicked.connect(lambda _checked=False: self._show_skill_menu(from_keyboard=False))
-
-        self.vision_chip = QToolButton(self._composer_box)
-        self.vision_chip.setObjectName("AIVisionChip")
-        self.vision_chip.setCheckable(True)
-        self.vision_chip.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.vision_chip.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.vision_chip.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-        self.vision_chip.setChecked(self._config_manager.config.ai_include_images)
-        self.vision_chip.toggled.connect(self._on_vision_toggled)
+        send_col = QVBoxLayout()
+        send_col.setContentsMargins(0, 0, 0, 0)
+        send_col.setSpacing(0)
+        send_col.addStretch(1)
 
         self.send_btn = QToolButton(self._composer_box)
         self.send_btn.setObjectName("AISendBtn")
@@ -1049,12 +1977,10 @@ class AIAssistantPanel(QFrame):
         self.stop_btn.clicked.connect(self._on_stop_clicked)
         self.stop_btn.hide()
 
-        tb_row.addWidget(self.add_skill_btn)
-        tb_row.addWidget(self.vision_chip)
-        tb_row.addStretch(1)
-        tb_row.addWidget(self.send_btn)
-        tb_row.addWidget(self.stop_btn)
-        box_lay.addLayout(tb_row)
+        send_col.addWidget(self.send_btn, 0, Qt.AlignmentFlag.AlignRight)
+        send_col.addWidget(self.stop_btn, 0, Qt.AlignmentFlag.AlignRight)
+        input_row.addLayout(send_col)
+        box_lay.addLayout(input_row)
 
         c_lay.addWidget(self._composer_box)
         root.addWidget(self._composer)
@@ -1064,11 +1990,18 @@ class AIAssistantPanel(QFrame):
     def _sync_chat_host_width(self) -> None:
         vp_w = self._scroll.viewport().width()
         if vp_w > 0:
-            self._chat_host.setFixedWidth(max(120, vp_w))
+            host_w = max(120, vp_w)
+            self._chat_host.setFixedWidth(host_w)
+            avail_w = max(180, host_w - 20)
+            for urow in self._user_rows:
+                if shiboken6.isValid(urow):
+                    urow.update_width_limit(avail_w)
 
     def eventFilter(self, watched, event) -> bool:  # type: ignore[override]
         if watched is self._scroll.viewport() and event.type() == QEvent.Type.Resize:
             self._sync_chat_host_width()
+            self._hide_selection_quote_btn()
+            QTimer.singleShot(0, self._update_sticky_prompt_copy)
         return super().eventFilter(watched, event)
 
     def showEvent(self, event: QShowEvent) -> None:  # type: ignore[override]
@@ -1076,6 +2009,7 @@ class AIAssistantPanel(QFrame):
         QTimer.singleShot(0, self._sync_chat_host_width)
         QTimer.singleShot(0, self._refresh_profile_btn)
         QTimer.singleShot(0, self._refresh_session_bar)
+        QTimer.singleShot(0, self._update_sticky_prompt_copy)
 
     def resizeEvent(self, event) -> None:  # type: ignore[override]
         super().resizeEvent(event)
@@ -1092,10 +2026,18 @@ class AIAssistantPanel(QFrame):
     def load_project_sessions(self) -> None:
         if self.client.is_streaming:
             self._on_stop_clicked()
+        if self._loaded_project_id:
+            self._project_image_refs[self._loaded_project_id] = list(self._selected_image_refs)
+        self._hide_sticky_prompt_copy()
+        self._hide_selection_quote_btn()
+        self._clear_quoted_text()
         self._assistant_cards.clear()
+        self._assistant_rows.clear()
+        self._user_rows.clear()
         self._active_stream_card = None
         project = self._get_project()
         self._loaded_project_id = project.id
+        self._selected_image_refs = list(self._project_image_refs.get(project.id, []))
         self._pinned_scene_id = None
         if self._config_manager.config.ai_context_scope == "pin_scene":
             self._config_manager.config.ai_context_scope = "scene"
@@ -1108,6 +2050,7 @@ class AIAssistantPanel(QFrame):
         else:
             self._active_session = create_session(tr("ai.session_untitled"))
             self._show_empty_state()
+        self._prune_selected_image_refs()
         self._refresh_session_bar()
         self.refresh_context_preview()
 
@@ -1144,7 +2087,12 @@ class AIAssistantPanel(QFrame):
             self._sessions.append(self._active_session)
             self._persist_sessions()
         self._active_session = create_session(tr("ai.session_untitled"))
+        self._hide_sticky_prompt_copy()
+        self._hide_selection_quote_btn()
+        self._clear_quoted_text()
         self._assistant_cards.clear()
+        self._assistant_rows.clear()
+        self._user_rows.clear()
         self._active_stream_card = None
         self._show_empty_state()
         self._refresh_session_bar()
@@ -1219,32 +2167,60 @@ class AIAssistantPanel(QFrame):
 
     def _render_session_messages(self, session: ChatSession) -> None:
         self._assistant_cards.clear()
+        self._assistant_rows.clear()
+        self._user_rows.clear()
         self._active_stream_card = None
         if not session.messages:
             self._show_empty_state()
             return
         self._clear_chat_widgets()
+        last_user_row: Optional[_UserMessageRow] = None
         for msg in session.messages:
             if msg.role == "user":
-                bubble = _UserMessageBubble(
+                urow = _UserMessageRow(
                     msg.content,
                     scope_label=msg.scope_label,
                     skill_names=msg.skill_names,
                     image_count=msg.image_count,
+                    image_labels=msg.image_labels,
+                    script_edit=bool(msg.script_edit),
+                    quoted_text=msg.quoted_text,
                     parent=self._chat_host,
                 )
-                self._append_chat_widget(bubble)
+                urow.message_obj = msg
+                urow.install_selection_watcher(self._selection_watcher)
+                urow.delete_requested.connect(self._on_delete_turn)
+                urow.quote_requested.connect(self._on_quote_row)
+                self._user_rows.append(urow)
+                self._append_chat_widget(urow)
+                last_user_row = urow
             else:
                 mid = f"ai_{uuid.uuid4().hex[:10]}"
-                card = _AssistantMessageCard(mid, scene_hint=msg.scene_hint, parent=self._chat_host)
+                card = _AssistantMessageCard(
+                    mid,
+                    scene_hint=msg.scene_hint,
+                    show_convert_action=bool(msg.script_edit),
+                )
+                card.install_selection_watcher(self._selection_watcher)
                 card.export_txt_requested.connect(self._on_export_prompts_txt)
-                card.insert_script_requested.connect(self.insert_text_requested.emit)
+                card.insert_script_requested.connect(self._emit_convert_request)
+                card.prompt_copy_state_changed.connect(self._on_prompt_copy_state_changed)
                 card.set_finished(msg.reasoning, msg.content)
                 if msg.error_text:
                     card.set_error(msg.error_text)
+                arow = _AssistantMessageRow(card, parent=self._chat_host)
+                arow.message_obj = msg
+                arow.delete_requested.connect(self._on_delete_turn)
+                arow.quote_requested.connect(self._on_quote_row)
+                if last_user_row is not None and last_user_row.paired_assistant_row is None:
+                    arow.paired_user_row = last_user_row
+                    last_user_row.paired_assistant_row = arow
+                last_user_row = None
                 self._assistant_cards[mid] = card
-                self._append_chat_widget(card)
+                self._assistant_rows.append(arow)
+                self._append_chat_widget(arow)
         QTimer.singleShot(30, self._scroll_to_bottom)
+        QTimer.singleShot(40, self._update_sticky_prompt_copy)
 
     # ---- Public API ----
 
@@ -1360,7 +2336,7 @@ class AIAssistantPanel(QFrame):
             pinned=(summary.scope == "pin_scene"),
             tooltip=tr("ai.ctx_bar_tip"),
         )
-        self.vision_chip.setText(f" {tr('ai.vision_chip_fmt', count=summary.candidate_image_count)}")
+        self._prune_selected_image_refs()
 
     def show_feedback_banner(self, text: str) -> None:
         self._warn_banner.setText(text)
@@ -1378,6 +2354,10 @@ class AIAssistantPanel(QFrame):
     # ---- Chat Feed Helpers ----
 
     def _clear_chat_widgets(self) -> None:
+        self._hide_sticky_prompt_copy()
+        self._hide_selection_quote_btn()
+        self._user_rows.clear()
+        self._assistant_rows.clear()
         while self._chat_layout.count() > 1:
             item = self._chat_layout.takeAt(0)
             w = item.widget()
@@ -1405,6 +2385,252 @@ class AIAssistantPanel(QFrame):
     def _scroll_to_bottom(self) -> None:
         vbar = self._scroll.verticalScrollBar()
         vbar.setValue(vbar.maximum())
+
+    def _hide_sticky_prompt_copy(self) -> None:
+        self._sticky_prompt_target = None
+        if hasattr(self, "_sticky_copy_btn"):
+            self._sticky_copy_btn.hide()
+
+    def _hide_selection_quote_btn(self) -> None:
+        self._pending_selection_quote = ""
+        self._pending_selection_label = None
+        if hasattr(self, "_selection_quote_btn"):
+            self._selection_quote_btn.hide()
+
+    def _on_chat_selection_ready(self, lbl: object, text: str, global_pos: QPoint) -> None:
+        if not hasattr(self, "_selection_quote_btn") or not isinstance(lbl, QLabel) or not shiboken6.isValid(lbl):
+            return
+        self._pending_selection_quote = text
+        self._pending_selection_label = lbl
+        vp = self._scroll.viewport()
+        vp_w, vp_h = vp.width(), vp.height()
+        if vp_w <= 0 or vp_h <= 0:
+            self._hide_selection_quote_btn()
+            return
+        btn_sz = self._selection_quote_btn.sizeHint()
+        btn_w, btn_h = max(1, btn_sz.width()), max(1, btn_sz.height())
+        pt = vp.mapFromGlobal(global_pos)
+        x = max(8, min(vp_w - btn_w - 8, pt.x() - btn_w // 2))
+        y = pt.y() - btn_h - 10
+        if y < 8:
+            y = min(max(8, vp_h - btn_h - 8), pt.y() + 14)
+        self._selection_quote_btn.resize(btn_w, btn_h)
+        self._selection_quote_btn.move(int(x), int(y))
+        self._selection_quote_btn.show()
+        self._selection_quote_btn.raise_()
+
+    def _on_selection_quote_clicked(self) -> None:
+        text = self._pending_selection_quote
+        lbl = self._pending_selection_label
+        self._hide_selection_quote_btn()
+        if lbl is not None and shiboken6.isValid(lbl):
+            try:
+                lbl.setSelection(0, 0)
+            except Exception:
+                pass
+        if text:
+            self._set_quoted_text(text)
+
+    def _set_quoted_text(self, text: str) -> None:
+        cleaned = (text or "").strip()
+        if not cleaned:
+            self._clear_quoted_text()
+            return
+        self._quoted_text = cleaned
+        preview = _collapse_preview(cleaned, 110)
+        self._quote_preview_lbl.setText(f"{tr('ai.quote_bar_prefix')}：{preview}")
+        self._quote_preview_lbl.setToolTip(cleaned)
+        self._quote_bar.show()
+        self._composer_box.updateGeometry()
+        self.chat_input.setFocus()
+
+    def _clear_quoted_text(self) -> None:
+        self._quoted_text = ""
+        if hasattr(self, "_quote_bar"):
+            self._quote_preview_lbl.setText("")
+            self._quote_preview_lbl.setToolTip("")
+            self._quote_bar.hide()
+            self._composer_box.updateGeometry()
+
+    def _on_quote_row(self, row: object) -> None:
+        text = ""
+        if isinstance(row, _AssistantMessageRow):
+            text = row.selected_text() or row.card.content_text.strip()
+        elif isinstance(row, _UserMessageRow):
+            text = row.selected_text() or row.bubble._raw_text.strip()
+        if not text:
+            return
+        if len(text) > 600:
+            text = text[:599].rstrip() + "…"
+        self._hide_selection_quote_btn()
+        self._set_quoted_text(text)
+
+    def _on_delete_turn(self, row: object) -> None:
+        urow: Optional[_UserMessageRow] = None
+        arow: Optional[_AssistantMessageRow] = None
+        if isinstance(row, _AssistantMessageRow):
+            arow = row
+            urow = row.paired_user_row
+        elif isinstance(row, _UserMessageRow):
+            urow = row
+            arow = row.paired_assistant_row
+        else:
+            return
+
+        if arow is not None and shiboken6.isValid(arow) and arow.card is self._active_stream_card and self.client.is_streaming:
+            return
+
+        to_remove_objs: List[ChatMessage] = []
+        if urow is not None and shiboken6.isValid(urow) and urow.message_obj is not None:
+            to_remove_objs.append(urow.message_obj)
+        if arow is not None and shiboken6.isValid(arow) and arow.message_obj is not None:
+            to_remove_objs.append(arow.message_obj)
+
+        if to_remove_objs:
+            remove_ids = {id(m) for m in to_remove_objs}
+            self._active_session.messages = [
+                m for m in self._active_session.messages if id(m) not in remove_ids
+            ]
+
+        for widget in (urow, arow):
+            if widget is None or not shiboken6.isValid(widget):
+                continue
+            self._chat_layout.removeWidget(widget)
+            widget.hide()
+            widget.setParent(None)
+            widget.deleteLater()
+
+        if urow is not None and urow in self._user_rows:
+            self._user_rows.remove(urow)
+        if arow is not None:
+            if arow in self._assistant_rows:
+                self._assistant_rows.remove(arow)
+            if shiboken6.isValid(arow.card):
+                self._assistant_cards.pop(arow.card.message_id, None)
+
+        self._hide_selection_quote_btn()
+        self._update_sticky_prompt_copy()
+
+        if not self._active_session.messages:
+            if self._active_session in self._sessions:
+                self._sessions.remove(self._active_session)
+            self._active_session.title = tr("ai.session_untitled")
+            if self._loaded_project_id:
+                self.session_store.save_sessions(
+                    self._get_storage(), self._loaded_project_id, self._sessions
+                )
+            self._show_empty_state()
+            self._refresh_session_bar()
+        else:
+            self._active_session.updated_at = time.time()
+            self._persist_sessions()
+
+        self.show_feedback_banner(tr("ai.turn_deleted_toast"))
+
+    def _sync_sticky_prompt_copy_style(self) -> None:
+        if not hasattr(self, "_sticky_copy_btn"):
+            return
+        target = self._sticky_prompt_target
+        copied = bool(target is not None and shiboken6.isValid(target) and target.is_copied)
+        copied_str = "true" if copied else "false"
+        if self._sticky_copy_btn.property("copied") != copied_str:
+            self._sticky_copy_btn.setProperty("copied", copied_str)
+            self._sticky_copy_btn.style().unpolish(self._sticky_copy_btn)
+            self._sticky_copy_btn.style().polish(self._sticky_copy_btn)
+        p = theme_manager.palette
+        is_dark = p.name == "dark"
+        ic_sz = theme_manager.scaled(12, 10)
+        self._sticky_copy_btn.setIconSize(QSize(ic_sz, ic_sz))
+        if copied:
+            check_color = "#6BE0AB" if is_dark else "#1F7A52"
+            self._sticky_copy_btn.setText(f" {tr('ai.prompt_copied')}")
+            self._sticky_copy_btn.setIcon(get_icon("check", check_color, ic_sz, self))
+        else:
+            self._sticky_copy_btn.setText(f" {tr('ai.prompt_copy')}")
+            self._sticky_copy_btn.setIcon(get_icon("copy", p.text_primary, ic_sz, self))
+        self._sticky_copy_shadow.setColor(
+            QColor(0, 0, 0, 100) if is_dark else QColor(25, 28, 35, 36)
+        )
+        self._sticky_copy_btn.resize(self._sticky_copy_btn.sizeHint())
+
+    def _on_prompt_copy_state_changed(self) -> None:
+        self._sync_sticky_prompt_copy_style()
+        self._update_sticky_prompt_copy()
+
+    def _on_sticky_prompt_copy_clicked(self) -> None:
+        target = self._sticky_prompt_target
+        if target is not None and shiboken6.isValid(target):
+            target.trigger_copy()
+
+    def _update_sticky_prompt_copy(self, *_: object) -> None:
+        if not hasattr(self, "_sticky_copy_btn"):
+            return
+        if not self.isVisible() or not self._assistant_cards:
+            self._hide_sticky_prompt_copy()
+            return
+        vp = self._scroll.viewport()
+        vp_w = vp.width()
+        vp_h = vp.height()
+        if vp_w <= 0 or vp_h <= 0:
+            self._hide_sticky_prompt_copy()
+            return
+
+        s = theme_manager.scaled
+        margin_top = s(8, 5)
+        margin_right = s(8, 5)
+        margin_bottom = s(8, 5)
+        btn_sz = self._sticky_copy_btn.sizeHint()
+        btn_w = max(1, btn_sz.width())
+        btn_h = max(1, btn_sz.height())
+
+        target: Optional[_PromptCard] = None
+        target_x = 0
+        target_bottom = 0
+
+        for msg_card in self._assistant_cards.values():
+            if not shiboken6.isValid(msg_card) or not msg_card.isVisible():
+                continue
+            for pcard in msg_card.prompt_cards():
+                if not shiboken6.isValid(pcard) or not pcard.isVisible():
+                    continue
+                if not shiboken6.isValid(pcard._header):
+                    continue
+                body_h = pcard.height() - pcard._header.height()
+                if body_h < btn_h + margin_top + margin_bottom:
+                    continue
+                card_top_left = pcard.mapTo(vp, QPoint(0, 0))
+                card_x = card_top_left.x()
+                card_bottom = card_top_left.y() + pcard.height()
+                header_bottom = pcard._header.mapTo(vp, QPoint(0, pcard._header.height())).y()
+                if header_bottom < 6 and card_bottom > margin_bottom + 6:
+                    target = pcard
+                    target_x = card_x
+                    target_bottom = card_bottom
+                    break
+            if target is not None:
+                break
+
+        if target is None:
+            self._hide_sticky_prompt_copy()
+            return
+
+        if target is not self._sticky_prompt_target:
+            self._sticky_prompt_target = target
+            self._sync_sticky_prompt_copy_style()
+            btn_sz = self._sticky_copy_btn.sizeHint()
+            btn_w = max(1, btn_sz.width())
+            btn_h = max(1, btn_sz.height())
+
+        card_right = target_x + target.width()
+        x = min(vp_w - btn_w - margin_right, card_right - btn_w - margin_right)
+        x = max(target_x + margin_right, x)
+        y = min(margin_top, target_bottom - btn_h - margin_bottom)
+
+        self._sticky_copy_btn.resize(btn_w, btn_h)
+        self._sticky_copy_btn.move(int(x), int(y))
+        if not self._sticky_copy_btn.isVisible():
+            self._sticky_copy_btn.show()
+        self._sticky_copy_btn.raise_()
 
     def _show_empty_state(self) -> None:
         self._clear_chat_widgets()
@@ -1440,15 +2666,158 @@ class AIAssistantPanel(QFrame):
         else:
             self.vision_chip.setToolTip(tr("ai.vision_chip_tip"))
 
-    def _on_vision_toggled(self, checked: bool) -> None:
-        self._config_manager.config.ai_include_images = bool(checked)
+    def _resolve_char_thumb_path(self, ch: CharacterAsset) -> Optional[Path]:
+        storage = self._get_storage()
+        project = self._get_project()
+        for rel in (ch.image_rel_path, ch.source_image_rel_path):
+            if rel:
+                resolved = storage.resolve_asset_path(project.id, rel)
+                if resolved is not None and resolved.is_file():
+                    return resolved
+        return None
+
+    def _image_candidates(self) -> ImageCandidates:
+        return list_project_image_candidates(
+            project=self._get_project(),
+            storage=self._get_storage(),
+            active_block_id=self._get_active_block_id(),
+            scope=self._config_manager.config.ai_context_scope,
+            pinned_scene_id=self._pinned_scene_id,
+            lang=i18n.language,
+        )
+
+    def _prune_selected_image_refs(self) -> None:
+        cands = self._image_candidates()
+        valid = {f"char:{ch.id}" for ch, _src in cands.all_chars}
+        valid.update(f"comp:{blk.id}" for _rn, blk, _summ in cands.comp_blocks)
+        cleaned: List[str] = []
+        for rk in self._selected_image_refs:
+            if rk in valid and rk not in cleaned:
+                cleaned.append(rk)
+        self._selected_image_refs = cleaned
+        if self._loaded_project_id:
+            self._project_image_refs[self._loaded_project_id] = list(cleaned)
+        self._refresh_ref_image_ui(cands)
+
+    def _refresh_ref_image_ui(self, cands: Optional[ImageCandidates] = None) -> None:
+        count = len(self._selected_image_refs)
+        active = count > 0
+        if active:
+            self.vision_chip.setText(f" {tr('ai.vision_chip_fmt', count=count)}")
+        else:
+            self.vision_chip.setText(f" {tr('ai.vision_chip_empty')}")
+        active_str = "true" if active else "false"
+        if self.vision_chip.property("active") != active_str:
+            self.vision_chip.setProperty("active", active_str)
+            self.vision_chip.style().unpolish(self.vision_chip)
+            self.vision_chip.style().polish(self.vision_chip)
+        p = theme_manager.palette
+        ic_sm = theme_manager.scaled(12, 10)
+        self.vision_chip.setIconSize(QSize(ic_sm, ic_sm))
+        self.vision_chip.setIcon(get_icon("image", p.accent if active else p.text_secondary, ic_sm, self))
+        self._refresh_composer_tags(cands)
+
+    def _show_ref_image_picker(self) -> None:
+        if PersistentOverlay.is_open_for(self.vision_chip):
+            PersistentOverlay.close_all()
+            return
+        if PersistentOverlay.was_just_toggled_closed(self.vision_chip):
+            return
+        PersistentOverlay.close_all()
+        self._prune_selected_image_refs()
+        overlay = _RefImagePickerOverlay(self.vision_chip.window(), self.vision_chip)
+        overlay.ref_toggled.connect(self._toggle_ref_image)
+        overlay.ref_moved.connect(self._move_ref_image)
+        overlay.ref_removed.connect(self._remove_ref_image)
+        overlay.fill_scene_requested.connect(self._fill_scene_characters)
+        overlay.clear_all_requested.connect(self._clear_all_ref_images)
+        self._active_ref_picker = overlay
+        overlay.populate(
+            self._image_candidates(),
+            list(self._selected_image_refs),
+            self._resolve_char_thumb_path,
+            width=max(320, min(370, self.width() - 28)),
+            anchor=self.vision_chip,
+        )
+
+    def _schedule_ref_picker_refresh(self) -> None:
+        ov = self._active_ref_picker
+        if ov is None or not shiboken6.isValid(ov) or not ov.isVisible():
+            return
+
+        def _do_refresh() -> None:
+            if not shiboken6.isValid(ov) or not ov.isVisible():
+                return
+            ov.populate(
+                self._image_candidates(),
+                list(self._selected_image_refs),
+                self._resolve_char_thumb_path,
+                width=max(320, min(370, self.width() - 28)),
+                anchor=self.vision_chip,
+            )
+
+        QTimer.singleShot(0, _do_refresh)
+
+    def _toggle_ref_image(self, ref_key: str) -> None:
+        if ref_key in self._selected_image_refs:
+            self._selected_image_refs.remove(ref_key)
+        else:
+            self._selected_image_refs.append(ref_key)
+            prof = self.active_profile()
+            if prof is not None and not prof.supports_vision:
+                self.show_feedback_banner(tr("ai.vision_no_profile_warn", name=prof.name))
+        self._prune_selected_image_refs()
+        self._schedule_ref_picker_refresh()
+
+    def _move_ref_image(self, ref_key: str, delta: int) -> None:
+        if ref_key not in self._selected_image_refs:
+            return
+        idx = self._selected_image_refs.index(ref_key)
+        new_idx = idx + int(delta)
+        if 0 <= new_idx < len(self._selected_image_refs):
+            self._selected_image_refs[idx], self._selected_image_refs[new_idx] = (
+                self._selected_image_refs[new_idx],
+                self._selected_image_refs[idx],
+            )
+            self._prune_selected_image_refs()
+            self._schedule_ref_picker_refresh()
+
+    def _remove_ref_image(self, ref_key: str) -> None:
+        if ref_key in self._selected_image_refs:
+            self._selected_image_refs.remove(ref_key)
+            self._prune_selected_image_refs()
+            self._schedule_ref_picker_refresh()
+
+    def _fill_scene_characters(self) -> None:
+        cands = self._image_candidates()
+        added = False
+        for cid in cands.scene_char_ids:
+            rk = f"char:{cid}"
+            if rk not in self._selected_image_refs:
+                self._selected_image_refs.append(rk)
+                added = True
+        if added:
+            prof = self.active_profile()
+            if prof is not None and not prof.supports_vision:
+                self.show_feedback_banner(tr("ai.vision_no_profile_warn", name=prof.name))
+        self._prune_selected_image_refs()
+        self._schedule_ref_picker_refresh()
+
+    def _clear_all_ref_images(self) -> None:
+        if not self._selected_image_refs:
+            return
+        self._selected_image_refs.clear()
+        self._prune_selected_image_refs()
+        self._schedule_ref_picker_refresh()
+
+    def _on_script_edit_toggled(self, checked: bool) -> None:
+        self._config_manager.config.ai_script_edit_mode = bool(checked)
         self._config_manager.save()
         p = theme_manager.palette
         ic_sm = theme_manager.scaled(12, 10)
-        self.vision_chip.setIcon(get_icon("image", p.accent if checked else p.text_secondary, ic_sm, self))
-        prof = self.active_profile()
-        if checked and prof is not None and not prof.supports_vision:
-            self.show_feedback_banner(tr("ai.vision_no_profile_warn", name=prof.name))
+        self.script_edit_chip.setIcon(
+            get_icon("edit", p.comp_tag_text if checked else p.text_secondary, ic_sm, self)
+        )
 
     def _show_scope_menu(self) -> None:
         def _populate(menu: PersistentMenu) -> None:
@@ -1536,6 +2905,9 @@ class AIAssistantPanel(QFrame):
         self.refresh_context_preview()
 
     def _refresh_skill_tags(self) -> None:
+        self._refresh_composer_tags()
+
+    def _refresh_composer_tags(self, cands: Optional[ImageCandidates] = None) -> None:
         for pill in self._skill_tag_pills:
             pill.hide()
             self._skill_tags_layout.removeWidget(pill)
@@ -1543,14 +2915,69 @@ class AIAssistantPanel(QFrame):
             pill.deleteLater()
         self._skill_tag_pills.clear()
 
-        selected = self.active_skills()
-        for skill in selected:
+        for rpill in self._ref_image_pills:
+            rpill.hide()
+            self._skill_tags_layout.removeWidget(rpill)
+            rpill.setParent(None)
+            rpill.deleteLater()
+        self._ref_image_pills.clear()
+
+        selected_skills = self.active_skills()
+        for skill in selected_skills:
             pill = _SkillTagPill(skill, self._skill_tags_host)
             pill.remove_requested.connect(self._remove_skill)
             self._skill_tags_layout.addWidget(pill)
             self._skill_tag_pills.append(pill)
 
-        self._skill_tags_host.setVisible(bool(selected))
+        if self._selected_image_refs:
+            if cands is None:
+                cands = self._image_candidates()
+            char_map = {ch.id: (ch, src) for ch, src in cands.all_chars}
+            comp_map = {blk.id: (rn, blk, summ) for rn, blk, summ in cands.comp_blocks}
+            for idx, rk in enumerate(self._selected_image_refs, start=1):
+                if rk.startswith("char:"):
+                    hit = char_map.get(rk[5:])
+                    if hit is None:
+                        continue
+                    ch, src = hit
+                    rpill = _RefImageTagPill(
+                        rk,
+                        idx,
+                        ch.name or ch.alias or ch.id,
+                        avatar_path=self._resolve_char_thumb_path(ch) or src,
+                        fallback_color=get_character_color(ch.color_key),
+                        is_comp=False,
+                        parent=self._skill_tags_host,
+                    )
+                elif rk.startswith("comp:"):
+                    chit = comp_map.get(rk[5:])
+                    if chit is None:
+                        continue
+                    rn, blk, _summ = chit
+                    kl = (
+                        ("Composition" if blk.type == "composition" else "Camera")
+                        if i18n.language == "en"
+                        else (
+                            ("構図" if blk.type == "composition" else "カメラ")
+                            if i18n.language == "ja"
+                            else ("构图" if blk.type == "composition" else "镜头")
+                        )
+                    )
+                    rpill = _RefImageTagPill(
+                        rk,
+                        idx,
+                        f"#{rn} {kl}",
+                        is_comp=True,
+                        parent=self._skill_tags_host,
+                    )
+                else:
+                    continue
+                rpill.clicked.connect(self._show_ref_image_picker)
+                rpill.remove_requested.connect(self._remove_ref_image)
+                self._skill_tags_layout.addWidget(rpill)
+                self._ref_image_pills.append(rpill)
+
+        self._skill_tags_host.setVisible(bool(selected_skills) or bool(self._ref_image_pills))
         self._skill_tags_layout.invalidate()
         self._composer_box.updateGeometry()
 
@@ -1561,10 +2988,8 @@ class AIAssistantPanel(QFrame):
         else:
             cur.append(skill_id)
             skill = next((s for s in self._skills if s.id == skill_id), None)
-            prof = self.active_profile()
-            if skill is not None and skill.suggest_vision and prof is not None and prof.supports_vision:
-                if not self.vision_chip.isChecked():
-                    self.vision_chip.setChecked(True)
+            if skill is not None and skill.suggest_vision and not self._selected_image_refs:
+                self._fill_scene_characters()
         self._config_manager.config.ai_active_skill_ids = cur
         self._config_manager.save()
         self._refresh_skill_tags()
@@ -1631,7 +3056,7 @@ class AIAssistantPanel(QFrame):
             min_width=230,
             max_width=340,
             offset_y=6,
-            position_anchor=self.context_bar,
+            position_anchor=None,
             select_first=from_keyboard,
         )
 
@@ -1674,16 +3099,55 @@ class AIAssistantPanel(QFrame):
 
     # ---- Sending & Streaming ----
 
-    def _build_base_system_prompt(self, selected_skills: List[AISkill]) -> str:
-        parts = [
+    def _emit_convert_request(self, raw_text: str) -> None:
+        self.convert_script_requested.emit(
+            raw_text,
+            self._config_manager.config.ai_context_scope,
+            self._pinned_scene_id or "",
+        )
+
+    def _build_base_system_prompt(
+        self,
+        selected_skills: List[AISkill],
+        script_edit: bool = False,
+        extra_prompt: str = "",
+    ) -> str:
+        rules = (
             "你是《熙云剧本台》内置的创作与分镜 AI 助手。请严格遵循以下理解与表达原则：\n"
             "1. 剧本行格式：`[场景 Sxx]` 为场景头；`[台词] 说话人：某角色 | 台词：...` 中冒号后的角色就是该句台词的明确说话人（已绑定，绝不是未指定角色）；`[镜头 · 景别] 画面说明：...` 为镜头与机位；`[构图 · 构图方式] 画面构图：...` 为画面构图与视角排布；`[描写]` 为动作/环境；`[正文]` 为叙述。\n"
             "2. 在短剧、动画或视频分镜的镜头说明中，「看着我 / 面向我 / 朝我微笑」默认表示第一人称 POV（观众/镜头主观视角），不要将其误判为“漏写角色名或缺少人物设定”。\n"
-            "3. **表达务必简洁、高密度、易扫读**：除非用户明确要求长篇详述，否则默认控制在 150~300 字或 3~5 条精炼要点内，直接给有用结论、示范或提示词；禁止写七八大章面面俱到的套话分析。"
-        ]
+            "3. **表达务必简洁、高密度、易扫读**：除非用户明确要求长篇详述，否则默认控制在 150~300 字或 3~5 条精炼要点内，直接给有用结论、示范或提示词；禁止写七八大章面面俱到的套话分析。\n"
+            "4. **生图/生视频提示词严禁写入自定义角色名，且严禁把构图示意图当成视频参考图**：剧本中的角色名或简称（如“雾宁”“林川”）仅供理解剧情使用，任何生图/视频模型都不识别自定义名字，写入反而分散注意力。编写 ` ```prompt ` 或任何英文/中文生成提示词时，一律改用客观外貌/性别/身份代词 + `<Picture N>` / `<图片N>` 指代（例如：**禁止**写 `<Subject 1> is 雾宁 from <Picture 1>`，**应写** `<Subject 1> is the young woman from <Picture 1>`）。同时，严禁把文字版 `可视化构图[...]` 或构图示意图当成视频/生图输入参考图写进提示词或 `retention_analysis`（如 `weak_reference`）；若用户指定了参考图，必须严格按用户编号 `#1`=`<Picture 1>`、`#2`=`<Picture 2>` 引用。"
+        )
+        if script_edit:
+            rules += (
+                "\n5. **已开启【编辑剧本】模式 — 必须输出可直接转换的结构化剧本**：请把可直接应用到编辑器的剧本正文放进独立的 ` ```script ` 代码块内，每行一条软件原生标记（不要加数字序号、列表符或 `地点：/画面说明：/画面构图：` 等冗余前缀）：\n"
+                "   - `[场景] 地点 | 时间`\n"
+                "   - `[镜头 · 景别] 镜头与画面说明`\n"
+                "   - `[构图 · 构图方式] 构图说明`\n"
+                "   - `[描写] 动作、环境或氛围描写`\n"
+                "   - `[台词] 角色名（神态）：台词内容`\n"
+                "   - `[正文] 叙述段落`\n"
+                "   正文中提及角色时写 `@角色名`；简短改动说明放在 ` ```script ` 代码块之外。\n"
+                "6. **`[构图台]` 自动同步规则（重要）**：每当你新增或改写 `[镜头 · ...]` / `[构图 · ...]` 行，并且剧本里涉及可视化构图、人物站位、入镜占比、多人同框或前景/背景设计时，请紧跟在该行正下方输出一行单行 JSON `[构图台] {...}`，软件会自动据此生成/同步构图台画面！\n"
+                "   字段说明：\n"
+                "   - `template`: `rule_of_thirds | center | symmetry | foreground_frame | over_shoulder | negative_space | low_angle | high_angle | pov | diagonal`\n"
+                "   - `aspect`: `16:9 | 9:16 | 2.39:1 | 4:3 | 1:1`\n"
+                "   - `params`: 按模板选填 `anchor`(`left_third|center|right_third`), `vertical`/`horizon`(`upper|middle|lower`), `fg_ratio`(0-55), `frame_shape`(`doorway|window|arch|foliage|sides`), `fg_blur`(`sharp|soft|heavy|silhouette`), `shoulder_side`(`left|right`), `space_side`(`left|right|top`), `space_ratio`(40-75), `sym_mode`(`vertical_axis|corridor|reflection`), `vignette`(`none|soft|strong`), `tilt`(`mild|dramatic`), `pov_frame`(`clean|hands|viewfinder`), `diag_dir`(`bl_tr|tl_br`)\n"
+                "   - `A`(背景): `{\"visual\":\"mountains|city_street|classroom|hallway|sea_horizon|neon_night|forest|interior\",\"text\":\"简述\"}`\n"
+                "   - `B`(主体人物): `{\"character\":\"角色名\",\"framing\":\"full_body|knees|half_body|bust|head_closeup\",\"facing\":\"front|three_quarter_left|three_quarter_right|left|right|back|over_shoulder_look\",\"pose\":\"可选\",\"extras\":[{\"character\":\"角色2\",\"position\":\"left|center|right|back_left|back_right\",\"framing\":\"...\",\"facing\":\"...\"}]}`\n"
+                "   - `C`(前景): `{\"visual\":\"roadside_tree|door_frame|window_frame|blurred_crowd|branches|table_cup|railing|rain_bokeh\",\"text\":\"简述\"}` 或过肩人物 `{\"character\":\"角色名\",\"framing\":\"bust\",\"facing\":\"back\"}`\n"
+                "   示例（必须与紧邻的上一行剧本描述严格一致）：\n"
+                "   `[构图 · 前景框式] 透过虚化的玻璃窗框望向黄昏街道上的 @雾宁，半身侧朝左`\n"
+                "   `[构图台] {\"template\":\"foreground_frame\",\"aspect\":\"16:9\",\"params\":{\"frame_shape\":\"window\",\"fg_ratio\":32,\"fg_blur\":\"soft\",\"anchor\":\"center\"},\"A\":{\"visual\":\"city_street\",\"text\":\"黄昏街道\"},\"B\":{\"character\":\"雾宁\",\"framing\":\"half_body\",\"facing\":\"left\"},\"C\":{\"visual\":\"window_frame\",\"text\":\"玻璃窗框\"}}`"
+            )
+        parts = [rules]
         for idx, sk in enumerate(selected_skills, start=1):
             if sk.prompt.strip():
                 parts.append(f"【已启用 Skill {idx}：{sk.name}】\n{sk.prompt.strip()}")
+        extra = (extra_prompt or "").strip()
+        if extra:
+            parts.append(f"【用户附加系统指令】\n{extra}")
         return "\n\n".join(parts)
 
     def _on_send_clicked(self) -> None:
@@ -1707,28 +3171,74 @@ class AIAssistantPanel(QFrame):
             self._active_session.title = derive_session_title(user_text)
 
         self.chat_input.clear()
+        quoted_text = self._quoted_text.strip()
+        self._clear_quoted_text()
+        self._hide_selection_quote_btn()
+        self._prune_selected_image_refs()
+        ordered_refs = list(self._selected_image_refs)
         bundle = build_script_context(
             project=self._get_project(),
             storage=self._get_storage(),
             active_block_id=self._get_active_block_id(),
             scope=self._config_manager.config.ai_context_scope,
             pinned_scene_id=self._pinned_scene_id,
-            include_images=self.vision_chip.isChecked(),
+            include_images=bool(ordered_refs),
+            selected_image_refs=ordered_refs,
             lang=i18n.language,
         )
 
-        messages: List[Dict[str, Any]] = [
-            {"role": "system", "content": self._build_base_system_prompt(selected_skills)}
-        ]
-        for prev in self._active_session.messages[-8:]:
-            if prev.content.strip():
-                messages.append({"role": prev.role, "content": prev.content})
+        script_edit = self.script_edit_chip.isChecked()
+        sys_prompt = self._build_base_system_prompt(
+            selected_skills,
+            script_edit=script_edit,
+            extra_prompt=prof.system_prompt_extra,
+        )
+        messages: List[Dict[str, Any]] = [{"role": "system", "content": sys_prompt}]
+
+        if quoted_text:
+            quoted_lines = "\n".join(f"> {ln}" for ln in quoted_text.splitlines())
+            user_turn_text = (
+                f"【用户引用的内容】\n{quoted_lines}\n\n"
+                f"【针对上述引用的提问 / 要求】\n{user_text}"
+            )
+        else:
+            user_turn_text = user_text
 
         text_payload = (
-            f"{bundle.text_context}\n\n---\n【用户请求】\n{user_text}"
+            f"{bundle.text_context}\n\n---\n【用户请求】\n{user_turn_text}"
             if bundle.text_context
-            else user_text
+            else user_turn_text
         )
+
+        # Slice history by profile.history_turns AND fit within ~85% of profile.context_length
+        max_hist = max(0, int(prof.history_turns))
+        cand_hist = (
+            [m for m in self._active_session.messages[-max_hist:] if m.content.strip()]
+            if max_hist > 0
+            else []
+        )
+        if int(prof.context_length) > 0 and cand_hist:
+            base_tokens = _estimate_tokens(sys_prompt) + _estimate_tokens(text_payload)
+            budget = max(0, int(int(prof.context_length) * 0.85) - base_tokens)
+            kept: List[ChatMessage] = []
+            used = 0
+            for prev in reversed(cand_hist):
+                cost = _estimate_tokens(prev.content)
+                if kept and used + cost > budget:
+                    break
+                if not kept and cost > budget:
+                    break
+                kept.append(prev)
+                used += cost
+            kept.reverse()
+            cand_hist = kept
+
+        for prev in cand_hist:
+            hist_content = prev.content
+            if prev.quoted_text.strip():
+                hist_content = f"> {prev.quoted_text.strip()}\n\n{hist_content}"
+            messages.append({"role": prev.role, "content": hist_content})
+
         if bundle.attached_images:
             content_parts: List[Dict[str, Any]] = [{"type": "text", "text": text_payload}]
             for img in bundle.attached_images:
@@ -1738,39 +3248,67 @@ class AIAssistantPanel(QFrame):
             messages.append({"role": "user", "content": text_payload})
 
         skill_names = [s.name for s in selected_skills]
+        image_labels = [f"#{img.index} {img.char_name}" for img in bundle.attached_images]
         scene_hint = bundle.scene_label.split(" · ")[0] if bundle.scene_label else ""
         now = time.time()
-        self._active_session.messages.append(
-            ChatMessage(
-                role="user",
-                content=user_text,
-                scope_label=bundle.scope_label,
-                skill_names=skill_names,
-                image_count=len(bundle.attached_images),
-                scene_hint=scene_hint,
-                timestamp=now,
-            )
+        user_msg = ChatMessage(
+            role="user",
+            content=user_text,
+            scope_label=bundle.scope_label,
+            skill_names=skill_names,
+            image_count=len(bundle.attached_images),
+            image_labels=image_labels,
+            scene_hint=scene_hint,
+            script_edit=script_edit,
+            quoted_text=quoted_text,
+            timestamp=now,
         )
+        self._active_session.messages.append(user_msg)
         self._active_session.updated_at = now
         self._persist_sessions()
 
-        bubble = _UserMessageBubble(
+        urow = _UserMessageRow(
             user_text,
             scope_label=bundle.scope_label,
             skill_names=skill_names,
             image_count=len(bundle.attached_images),
+            image_labels=image_labels,
+            script_edit=script_edit,
+            quoted_text=quoted_text,
             parent=self._chat_host,
         )
-        self._append_chat_widget(bubble)
+        urow.message_obj = user_msg
+        urow.install_selection_watcher(self._selection_watcher)
+        urow.delete_requested.connect(self._on_delete_turn)
+        urow.quote_requested.connect(self._on_quote_row)
+        self._user_rows.append(urow)
+        self._append_chat_widget(urow)
 
         msg_id = f"ai_{uuid.uuid4().hex[:10]}"
-        card = _AssistantMessageCard(msg_id, scene_hint=scene_hint, parent=self._chat_host)
+        card = _AssistantMessageCard(
+            msg_id,
+            scene_hint=scene_hint,
+            show_convert_action=script_edit,
+        )
+        card.install_selection_watcher(self._selection_watcher)
         card.export_txt_requested.connect(self._on_export_prompts_txt)
-        card.insert_script_requested.connect(self.insert_text_requested.emit)
+        card.insert_script_requested.connect(self._emit_convert_request)
+        card.prompt_copy_state_changed.connect(self._on_prompt_copy_state_changed)
+        arow = _AssistantMessageRow(card, parent=self._chat_host)
+        arow.paired_user_row = urow
+        urow.paired_assistant_row = arow
+        arow.delete_requested.connect(self._on_delete_turn)
+        arow.quote_requested.connect(self._on_quote_row)
+        arow.set_streaming(True)
         self._assistant_cards[msg_id] = card
+        self._assistant_rows.append(arow)
         self._active_stream_card = card
-        self._pending_stream_meta[msg_id] = {"scene_hint": scene_hint}
-        self._append_chat_widget(card)
+        self._pending_stream_meta[msg_id] = {
+            "scene_hint": scene_hint,
+            "script_edit": script_edit,
+            "assistant_row": arow,
+        }
+        self._append_chat_widget(arow)
 
         self.send_btn.hide()
         self.stop_btn.show()
@@ -1801,23 +3339,29 @@ class AIAssistantPanel(QFrame):
         self.send_btn.show()
         card = self._assistant_cards.get(msg_id)
         meta = self._pending_stream_meta.pop(msg_id, {})
+        arow: Optional[_AssistantMessageRow] = meta.get("assistant_row")
         if card is not None:
             card.set_finished(full_reasoning, full_content)
         if full_content.strip() or full_reasoning.strip():
             now = time.time()
-            self._active_session.messages.append(
-                ChatMessage(
-                    role="assistant",
-                    content=full_content,
-                    reasoning=full_reasoning,
-                    scene_hint=meta.get("scene_hint", ""),
-                    timestamp=now,
-                )
+            ai_msg = ChatMessage(
+                role="assistant",
+                content=full_content,
+                reasoning=full_reasoning,
+                scene_hint=meta.get("scene_hint", ""),
+                script_edit=bool(meta.get("script_edit", False)),
+                timestamp=now,
             )
+            self._active_session.messages.append(ai_msg)
+            if arow is not None and shiboken6.isValid(arow):
+                arow.message_obj = ai_msg
             self._active_session.updated_at = now
             self._persist_sessions()
+        if arow is not None and shiboken6.isValid(arow):
+            arow.set_streaming(False)
         self._active_stream_card = None
         QTimer.singleShot(30, self._scroll_to_bottom)
+        QTimer.singleShot(40, self._update_sticky_prompt_copy)
 
     def _on_stream_failed(self, msg_id: str, error_text: str) -> None:
         self._stream_ui_timer.stop()
@@ -1825,19 +3369,22 @@ class AIAssistantPanel(QFrame):
         self.send_btn.show()
         card = self._assistant_cards.get(msg_id)
         meta = self._pending_stream_meta.pop(msg_id, {})
+        arow: Optional[_AssistantMessageRow] = meta.get("assistant_row")
         if card is not None:
             card.set_error(error_text)
         now = time.time()
-        self._active_session.messages.append(
-            ChatMessage(
-                role="assistant",
-                content=(card.content_text if card is not None else ""),
-                reasoning=(card.reasoning_text if card is not None else ""),
-                scene_hint=meta.get("scene_hint", ""),
-                error_text=error_text,
-                timestamp=now,
-            )
+        ai_msg = ChatMessage(
+            role="assistant",
+            content=(card.content_text if card is not None else ""),
+            reasoning=(card.reasoning_text if card is not None else ""),
+            scene_hint=meta.get("scene_hint", ""),
+            error_text=error_text,
+            timestamp=now,
         )
+        self._active_session.messages.append(ai_msg)
+        if arow is not None and shiboken6.isValid(arow):
+            arow.message_obj = ai_msg
+            arow.set_streaming(False)
         self._active_session.updated_at = now
         self._persist_sessions()
         self._active_stream_card = None
@@ -1876,17 +3423,29 @@ class AIAssistantPanel(QFrame):
         self.delete_session_btn.setToolTip(tr("ai.session_delete_tip"))
         self.add_skill_btn.setText(f" {tr('ai.add_skill_btn')}")
         self.add_skill_btn.setToolTip(tr("ai.add_skill_tip"))
+        self.script_edit_chip.setText(f" {tr('ai.script_edit_chip')}")
+        self.script_edit_chip.setToolTip(tr("ai.script_edit_tip"))
         self._update_vision_tooltip()
         self.chat_input.setPlaceholderText(tr("ai.input_placeholder_v2"))
         self.send_btn.setToolTip(tr("ai.send_tip"))
         self.stop_btn.setToolTip(tr("ai.stop_tip"))
         self._refresh_session_bar()
-        self._refresh_skill_tags()
+        self._refresh_ref_image_ui()
         self.refresh_context_preview()
+        self._selection_quote_btn.setText(f" {tr('ai.quote_selection_btn')}")
+        self._quote_clear_btn.setToolTip(tr("ai.quote_clear_tip"))
+        if self._quoted_text:
+            self._quote_preview_lbl.setText(f"{tr('ai.quote_bar_prefix')}：{_collapse_preview(self._quoted_text, 110)}")
         if self._empty_state_widget is not None:
             self._show_empty_state()
-        for card in self._assistant_cards.values():
-            card.retranslate_ui()
+        for urow in self._user_rows:
+            if shiboken6.isValid(urow):
+                urow.retranslate_ui()
+        for arow in self._assistant_rows:
+            if shiboken6.isValid(arow):
+                arow.retranslate_ui()
+        self._sync_sticky_prompt_copy_style()
+        self._update_sticky_prompt_copy()
 
     def apply_theme(self, *_: object) -> None:
         p = theme_manager.palette
@@ -1908,9 +3467,10 @@ class AIAssistantPanel(QFrame):
 
         self.add_skill_btn.setIconSize(QSize(ic_sm, ic_sm))
         self.add_skill_btn.setIcon(get_icon("plus", p.text_secondary, ic_sm, self))
-        self.vision_chip.setIconSize(QSize(ic_sm, ic_sm))
-        self.vision_chip.setIcon(
-            get_icon("image", p.accent if self.vision_chip.isChecked() else p.text_secondary, ic_sm, self)
+        self._refresh_ref_image_ui()
+        self.script_edit_chip.setIconSize(QSize(ic_sm, ic_sm))
+        self.script_edit_chip.setIcon(
+            get_icon("edit", p.comp_tag_text if self.script_edit_chip.isChecked() else p.text_secondary, ic_sm, self)
         )
 
         self.send_btn.setFixedSize(btn_sz, btn_sz)
@@ -1921,14 +3481,30 @@ class AIAssistantPanel(QFrame):
         self.stop_btn.setIconSize(QSize(ic_sm, ic_sm))
         self.stop_btn.setIcon(get_icon("stop_square", "#FFFFFF", ic_sm, self))
 
+        self._selection_quote_btn.setIconSize(QSize(ic_sm, ic_sm))
+        self._selection_quote_btn.setIcon(get_icon("quote", p.accent, ic_sm, self))
+        self._selection_quote_shadow.setColor(
+            QColor(0, 0, 0, 110) if p.name == "dark" else QColor(25, 28, 35, 42)
+        )
+        self._quote_bar_icon.setPixmap(get_icon("quote", p.accent, ic_sm, self).pixmap(QSize(ic_sm, ic_sm)))
+        self._quote_clear_btn.refresh_icon()
+
         self.context_bar.apply_theme()
         self.skills_btn.refresh_icon()
         self.settings_btn.refresh_icon()
         self.close_btn.refresh_icon()
         for pill in self._skill_tag_pills:
             pill.apply_theme()
-        for card in self._assistant_cards.values():
-            card.apply_theme()
+        for rpill in self._ref_image_pills:
+            rpill.apply_theme()
+        for urow in self._user_rows:
+            if shiboken6.isValid(urow):
+                urow.apply_theme()
+        for arow in self._assistant_rows:
+            if shiboken6.isValid(arow):
+                arow.apply_theme()
         if self._empty_state_widget is not None:
             self._show_empty_state()
         self._sync_chat_host_width()
+        self._sync_sticky_prompt_copy_style()
+        QTimer.singleShot(0, self._update_sticky_prompt_copy)

@@ -1,7 +1,7 @@
-; Inno Setup 6 installer script for XiyunScriptDesk (熙云剧本台)
+﻿; Inno Setup 6 installer script for XiyunScriptDesk (熙云剧本台)
 #define MyAppName "XiyunScriptDesk"
-#define MyAppDisplayName "XiyunScriptDesk"
-#define MyAppVersion "1.2.0"
+#define MyAppDisplayName "熙云剧本台"
+#define MyAppVersion "1.3.0"
 #define MyAppPublisher "Xiyun"
 #define MyAppURL "https://github.com/xiyunyun/Xiyun-Script-Desk"
 #define MyAppExeName "XiyunScriptDesk.exe"
@@ -16,6 +16,7 @@ AppSupportURL={#MyAppURL}/issues
 AppUpdatesURL={#MyAppURL}/releases
 DefaultDirName={autopf}\{#MyAppName}
 DefaultGroupName={#MyAppDisplayName}
+UninstallDisplayName={#MyAppDisplayName}
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog

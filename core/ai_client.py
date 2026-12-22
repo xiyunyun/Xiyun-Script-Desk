@@ -36,18 +36,34 @@ class AIProfile:
     model: str = ""
     supports_vision: bool = False
     temperature: float = 0.7
+    context_length: int = 16384
+    max_tokens: int = 0
+    top_p: float = 1.0
+    history_turns: int = 8
+    timeout_sec: int = 120
+    system_prompt_extra: str = ""
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "AIProfile":
-        raw_temp = data.get("temperature", 0.7)
-        try:
-            temp = float(raw_temp) if not isinstance(raw_temp, bool) else 0.7
-        except (TypeError, ValueError):
-            temp = 0.7
-        temp = round(max(0.0, min(2.0, temp)), 2)
+        def _clamp_float(val: Any, lo: float, hi: float, default: float) -> float:
+            try:
+                f = float(val) if not isinstance(val, bool) else default
+            except (TypeError, ValueError):
+                f = default
+            return round(max(lo, min(hi, f)), 2)
+
+        def _clamp_int(val: Any, lo: int, hi: int, default: int, allow_zero: bool = False) -> int:
+            try:
+                n = int(round(float(val))) if not isinstance(val, bool) else default
+            except (TypeError, ValueError):
+                n = default
+            if allow_zero and n <= 0:
+                return 0
+            return max(lo, min(hi, n))
+
         pid = str(data.get("id", "") or "").strip() or "custom"
         return cls(
             id=pid,
@@ -56,7 +72,13 @@ class AIProfile:
             api_key=str(data.get("api_key", "") or "").strip(),
             model=str(data.get("model", "") or "").strip(),
             supports_vision=bool(data.get("supports_vision", False)),
-            temperature=temp,
+            temperature=_clamp_float(data.get("temperature", 0.7), 0.0, 2.0, 0.7),
+            context_length=_clamp_int(data.get("context_length", 16384), 1024, 262144, 16384, allow_zero=True),
+            max_tokens=_clamp_int(data.get("max_tokens", 0), 64, 65536, 0, allow_zero=True),
+            top_p=_clamp_float(data.get("top_p", 1.0), 0.05, 1.0, 1.0),
+            history_turns=_clamp_int(data.get("history_turns", 8), 0, 40, 8),
+            timeout_sec=_clamp_int(data.get("timeout_sec", 120), 15, 600, 120),
+            system_prompt_extra=str(data.get("system_prompt_extra", "") or "").strip(),
         )
 
     def clone(self) -> "AIProfile":
@@ -74,6 +96,8 @@ def default_ai_profiles() -> List[AIProfile]:
             model="deepseek-chat",
             supports_vision=False,
             temperature=0.7,
+            context_length=65536,
+            timeout_sec=120,
         ),
         AIProfile(
             id="deepseek_reasoner",
@@ -83,6 +107,8 @@ def default_ai_profiles() -> List[AIProfile]:
             model="deepseek-reasoner",
             supports_vision=False,
             temperature=0.6,
+            context_length=65536,
+            timeout_sec=120,
         ),
         AIProfile(
             id="ollama_local",
@@ -92,6 +118,8 @@ def default_ai_profiles() -> List[AIProfile]:
             model="qwen2.5vl:7b",
             supports_vision=True,
             temperature=0.7,
+            context_length=16384,
+            timeout_sec=120,
         ),
         AIProfile(
             id="lmstudio_local",
@@ -101,6 +129,8 @@ def default_ai_profiles() -> List[AIProfile]:
             model="local-model",
             supports_vision=True,
             temperature=0.7,
+            context_length=16384,
+            timeout_sec=120,
         ),
     ]
 
@@ -343,9 +373,19 @@ class AIClientService(QObject):
             "messages": messages,
             "stream": True,
         }
-        # DeepSeek Reasoner rejects custom temperature in some API revisions; skip if R1-class
+        if int(profile.max_tokens) > 0:
+            payload["max_tokens"] = int(profile.max_tokens)
+        # DeepSeek Reasoner rejects custom temperature/top_p in some API revisions; skip if R1-class
         if not _is_reasoning_model(profile.model):
             payload["temperature"] = float(profile.temperature)
+            if float(profile.top_p) < 1.0:
+                payload["top_p"] = float(profile.top_p)
+        if int(profile.context_length) > 0 and (
+            "11434" in base_url
+            or "ollama" in base_url.lower()
+            or "ollama" in profile.name.lower()
+        ):
+            payload["options"] = {"num_ctx": int(profile.context_length)}
 
         headers: Dict[str, str] = {
             "Content-Type": "application/json",
@@ -365,7 +405,7 @@ class AIClientService(QObject):
         resp = None
 
         try:
-            resp = urllib.request.urlopen(req, timeout=90, context=ssl_ctx)
+            resp = urllib.request.urlopen(req, timeout=max(15, int(profile.timeout_sec)), context=ssl_ctx)
             with self._active_lock:
                 if cancel_ev.is_set():
                     try:

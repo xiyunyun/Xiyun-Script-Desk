@@ -201,6 +201,11 @@ SVG_ICONS: Dict[str, str] = {
         'stroke="{color}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">'
         '<polyline points="6 9 12 15 18 9"/></svg>'
     ),
+    "chevron_up": (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" '
+        'stroke="{color}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">'
+        '<polyline points="18 15 12 9 6 15"/></svg>'
+    ),
     "link": (
         '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" '
         'stroke="{color}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">'
@@ -376,6 +381,24 @@ SVG_ICONS: Dict[str, str] = {
         '<line x1="15" y1="3" x2="15" y2="21"/>'
         '<line x1="3" y1="9" x2="21" y2="9"/>'
         '<line x1="3" y1="15" x2="21" y2="15"/></svg>'
+    ),
+    "chevrons_up": (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" '
+        'stroke="{color}" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">'
+        '<polyline points="17 11 12 6 7 11"/>'
+        '<polyline points="17 18 12 13 7 18"/></svg>'
+    ),
+    "chevrons_down": (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" '
+        'stroke="{color}" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">'
+        '<polyline points="7 6 12 11 17 6"/>'
+        '<polyline points="7 13 12 18 17 13"/></svg>'
+    ),
+    "quote": (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" '
+        'stroke="{color}" stroke-width="1.95" stroke-linecap="round" stroke-linejoin="round">'
+        '<path d="M9.5 11H6.5A1.5 1.5 0 0 1 5 9.5v-2A1.5 1.5 0 0 1 6.5 6h2A1.5 1.5 0 0 1 10 7.5V12c0 3-1.5 4.8-4 5.5"/>'
+        '<path d="M18.5 11h-3a1.5 1.5 0 0 1-1.5-1.5v-2A1.5 1.5 0 0 1 15.5 6h2A1.5 1.5 0 0 1 19 7.5V12c0 3-1.5 4.8-4 5.5"/></svg>'
     ),
 }
 

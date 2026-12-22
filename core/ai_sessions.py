@@ -21,8 +21,11 @@ class ChatMessage:
     scope_label: str = ""
     skill_names: List[str] = field(default_factory=list)
     image_count: int = 0
+    image_labels: List[str] = field(default_factory=list)
     scene_hint: str = ""
     error_text: str = ""
+    script_edit: bool = False
+    quoted_text: str = ""
     timestamp: float = 0.0
 
     def to_dict(self) -> Dict[str, Any]:
@@ -32,6 +35,8 @@ class ChatMessage:
     def from_dict(cls, data: Dict[str, Any]) -> "ChatMessage":
         skills_raw = data.get("skill_names", [])
         skills = [str(s) for s in skills_raw if s] if isinstance(skills_raw, list) else []
+        img_labels_raw = data.get("image_labels", [])
+        img_labels = [str(s) for s in img_labels_raw if s] if isinstance(img_labels_raw, list) else []
         role = str(data.get("role", "user"))
         if role not in ("user", "assistant"):
             role = "user"
@@ -42,8 +47,11 @@ class ChatMessage:
             scope_label=str(data.get("scope_label", "") or ""),
             skill_names=skills,
             image_count=int(data.get("image_count", 0) or 0),
+            image_labels=img_labels,
             scene_hint=str(data.get("scene_hint", "") or ""),
             error_text=str(data.get("error_text", "") or ""),
+            script_edit=bool(data.get("script_edit", False)),
+            quoted_text=str(data.get("quoted_text", "") or ""),
             timestamp=float(data.get("timestamp", 0.0) or 0.0),
         )
 

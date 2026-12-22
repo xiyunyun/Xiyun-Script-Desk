@@ -96,26 +96,37 @@ class BaseStyledDialog(QDialog):
         if hasattr(self, "_title_label"):
             self._title_label.setText(title)
 
+    def _sync_close_icon(self, hovered: bool = False) -> None:
+        try:
+            self._close_hovered = bool(hovered)
+            close_color = "#FFFFFF" if self._close_hovered else theme_manager.palette.text_secondary
+            self._close_btn.setIcon(get_icon("win_close", close_color, 13, self))
+        except RuntimeError:
+            pass
+
     def _refresh_chrome_theme(self, *_: object) -> None:
         try:
-            p = theme_manager.palette
-            close_color = "#FFFFFF" if self._close_hovered else p.text_secondary
-            self._close_btn.setIcon(get_icon("win_close", close_color, 13, self))
+            hovered = self.isVisible() and self._close_btn.underMouse()
+            self._sync_close_icon(hovered)
             self._shadow.setColor(QColor(0, 0, 0, 56 if theme_manager.theme == "light" else 130))
         except RuntimeError:
             pass
+
+    def showEvent(self, event) -> None:  # type: ignore[override]
+        self._sync_close_icon(False)
+        super().showEvent(event)
+
+    def hideEvent(self, event) -> None:  # type: ignore[override]
+        self._sync_close_icon(False)
+        super().hideEvent(event)
 
     def eventFilter(self, watched, event) -> bool:  # type: ignore[override]
         etype = event.type()
         if watched is self._close_btn:
             if etype == QEvent.Type.Enter:
-                self._close_hovered = True
-                self._close_btn.setIcon(get_icon("win_close", "#FFFFFF", 13, self))
-            elif etype == QEvent.Type.Leave:
-                self._close_hovered = False
-                self._close_btn.setIcon(
-                    get_icon("win_close", theme_manager.palette.text_secondary, 13, self)
-                )
+                self._sync_close_icon(True)
+            elif etype in (QEvent.Type.Leave, QEvent.Type.HoverLeave):
+                self._sync_close_icon(False)
         elif watched in (self._header, self._title_label):
             if etype == QEvent.Type.MouseButtonPress and isinstance(event, QMouseEvent):
                 if event.button() == Qt.MouseButton.LeftButton:

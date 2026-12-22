@@ -251,6 +251,18 @@ def build_stylesheet(theme_name: str, scale: float = 1.0) -> str:
     handle_margin = -(handle_outer - 4) // 2
     slider_min_h = max(18, handle_outer + 4)
 
+    is_dark = p.name == "dark"
+    fp_copied_bg = "#1D352B" if is_dark else "#E6F5EE"
+    fp_copied_border = "#2E8B63" if is_dark else "#6EC19A"
+    fp_copied_fg = "#6BE0AB" if is_dark else "#1F7A52"
+    user_bubble_bg = "#1E324C" if is_dark else "#E6F0FD"
+    user_bubble_border = "#35547D" if is_dark else "#C2D7F5"
+    ref_pill_bg = "#182D29" if is_dark else "#ECF7F3"
+    ref_pill_border = "#2D5E52" if is_dark else "#A7D7C7"
+    ref_pill_fg = "#7EDBC0" if is_dark else "#1B6B55"
+    ref_badge_bg = "#2A6F5E" if is_dark else "#1F7A62"
+    user_quote_bg = "rgba(255, 255, 255, 0.06)" if is_dark else "rgba(0, 0, 0, 0.05)"
+
     return f"""
     * {{
         outline: none;
@@ -366,6 +378,19 @@ def build_stylesheet(theme_name: str, scale: float = 1.0) -> str:
     #HoverIconBtn[active="true"] {{
         background-color: {p.accent_soft};
         border-color: {p.accent};
+    }}
+    #FloatingScrollBtn {{
+        background-color: {p.surface_bg};
+        border: 1px solid {p.surface_border};
+        border-radius: {s(17, 14)}px;
+        padding: 0px;
+    }}
+    #FloatingScrollBtn:hover {{
+        background-color: {p.accent_soft};
+        border-color: {p.accent};
+    }}
+    #FloatingScrollBtn:pressed {{
+        background-color: {p.surface_active};
     }}
 
     /* Asset Reference Thumbnail Strip */
@@ -518,6 +543,137 @@ def build_stylesheet(theme_name: str, scale: float = 1.0) -> str:
     #TopBar QToolButton#ExportButton:hover {{
         background-color: {p.accent_hover};
         border-color: {p.accent_hover};
+    }}
+    #TopBar QToolButton#CompDeskBtn {{
+        border: 1px solid transparent;
+        background-color: transparent;
+        color: {p.text_muted};
+        font-weight: 600;
+        padding: {s(5)}px {s(10)}px;
+    }}
+    #TopBar QToolButton#CompDeskBtn:disabled {{
+        color: {p.text_muted};
+        background-color: transparent;
+        border-color: transparent;
+    }}
+    #TopBar QToolButton#CompDeskBtn[highlighted="true"] {{
+        background-color: {p.comp_bg};
+        border: 1px solid {p.comp_border};
+        color: {p.comp_tag_text};
+    }}
+    #TopBar QToolButton#CompDeskBtn[highlighted="true"]:hover {{
+        border-color: {p.comp_tag_text};
+        background-color: {p.comp_tag_bg};
+    }}
+
+    /* Visual Composition Desk */
+    #CompDeskSurface {{
+        background-color: {"#22242B" if theme_manager.theme == "dark" else "#FFFFFF"};
+        border: 1px solid {"rgba(255, 255, 255, 0.14)" if theme_manager.theme == "dark" else "rgba(31, 35, 41, 0.18)"};
+        border-radius: {s(12, 8)}px;
+    }}
+    #CompDeskHeader {{
+        background-color: {"#1B1D24" if theme_manager.theme == "dark" else "#F7F5EF"};
+        border-bottom: 1px solid {p.divider};
+        border-top-left-radius: {s(11, 7)}px;
+        border-top-right-radius: {s(11, 7)}px;
+    }}
+    #CompSavedBadge {{
+        background-color: {p.comp_bg};
+        color: {p.comp_tag_text};
+        border: 1px solid {p.comp_border};
+        border-radius: {s(9, 6)}px;
+        padding: {s(1)}px {s(8)}px;
+        font-size: {sf(10.5)};
+        font-weight: 600;
+    }}
+    #CompViewfinderFrame {{
+        background-color: {p.canvas_bg};
+        border: 1px solid {p.divider};
+        border-radius: {s(10, 6)}px;
+    }}
+    #CompSectionCard, #CompSlotCard {{
+        background-color: {p.surface_bg};
+        border: 1px solid {p.divider};
+        border-radius: {s(9, 6)}px;
+    }}
+    #CompSubCharCard {{
+        background-color: {p.canvas_bg};
+        border: 1px solid {p.divider};
+        border-radius: {s(7, 4)}px;
+    }}
+    #CompSummaryBox {{
+        background-color: {p.canvas_bg};
+        border: 1px solid {p.divider};
+        border-radius: {s(8, 5)}px;
+    }}
+    #CompSlotTitle {{
+        color: {p.text_primary};
+        font-size: {sf(12)};
+        font-weight: 700;
+    }}
+    #CompSubLabel {{
+        color: {p.text_secondary};
+        font-size: {sf(11)};
+        font-weight: 600;
+    }}
+    #CompHintLabel {{
+        color: {p.text_muted};
+        font-size: {sf(10.5)};
+    }}
+    #CompSummaryLabel {{
+        color: {p.text_primary};
+        font-size: {sf(11.5)};
+    }}
+    QToolButton#CompSegBtn {{
+        background-color: {p.canvas_bg};
+        color: {p.text_secondary};
+        border: 1px solid {p.divider};
+        border-radius: {s(6, 4)}px;
+        padding: {s(3)}px {s(8)}px;
+        font-size: {sf(11)};
+        font-weight: 600;
+    }}
+    QToolButton#CompSegBtn:hover {{
+        border-color: {p.comp_tag_text};
+        color: {p.comp_tag_text};
+    }}
+    QToolButton#CompSegBtn:checked {{
+        background-color: {p.comp_tag_bg};
+        border-color: {p.comp_tag_text};
+        color: {p.comp_tag_text};
+    }}
+    QToolButton#CompQuickChip {{
+        background-color: {p.surface_hover};
+        color: {p.text_secondary};
+        border: 1px solid transparent;
+        border-radius: {s(10, 6)}px;
+        padding: {s(2)}px {s(7)}px;
+        font-size: {sf(10.5)};
+    }}
+    QToolButton#CompQuickChip:hover {{
+        background-color: {p.comp_bg};
+        border-color: {p.comp_border};
+        color: {p.comp_tag_text};
+    }}
+    QToolButton#CompQuickChip:checked {{
+        background-color: {p.comp_tag_bg};
+        border-color: {p.comp_tag_text};
+        color: {p.comp_tag_text};
+        font-weight: 600;
+    }}
+    QPushButton#CompCharPickBtn {{
+        background-color: {p.canvas_bg};
+        color: {p.text_primary};
+        border: 1px solid {p.divider};
+        border-radius: {s(7, 4)}px;
+        padding: {s(5)}px {s(9)}px;
+        font-size: {sf(11.5)};
+        font-weight: 600;
+        text-align: left;
+    }}
+    QPushButton#CompCharPickBtn:hover {{
+        border-color: {p.comp_tag_text};
     }}
     #SaveStatusLabel {{
         color: {p.text_secondary};
@@ -1375,10 +1531,76 @@ def build_stylesheet(theme_name: str, scale: float = 1.0) -> str:
         color: {p.accent};
         background-color: {p.accent_soft};
     }}
-    #AIUserBubble {{
-        background-color: {p.accent_soft};
+    #AIRefImagePill {{
+        background-color: {ref_pill_bg};
+        border: 1px solid {ref_pill_border};
+        border-radius: {s(8, 5)}px;
+    }}
+    #AIRefImagePill:hover {{
+        border-color: {ref_badge_bg};
+    }}
+    #AIRefIndexBadge {{
+        background-color: {ref_badge_bg};
+        color: #FFFFFF;
+        border-radius: {s(5, 3)}px;
+        padding: 0px {s(4, 3)}px;
+        font-size: {sf(10)};
+        font-weight: 700;
+    }}
+    #AIRefImageLabel {{
+        color: {ref_pill_fg};
+        font-size: {sf(11)};
+        font-weight: 600;
+    }}
+    QToolButton#AIRefImageRemove {{
+        background-color: transparent;
+        border: none;
+        border-radius: {s(6, 4)}px;
+        padding: 0px;
+    }}
+    QToolButton#AIRefImageRemove:hover {{
+        background-color: rgba(217, 83, 79, 0.16);
+    }}
+    #AIRefPickerRow {{
+        background-color: transparent;
+        border: 1px solid transparent;
+        border-radius: {s(7, 5)}px;
+    }}
+    #AIRefPickerRow[active="true"] {{
+        background-color: {ref_pill_bg};
+        border-color: {ref_pill_border};
+    }}
+    #AIRefPickerRow:hover {{
+        background-color: {p.surface_hover};
+        border-color: {p.divider};
+    }}
+    #AIRefPickerRow[active="true"]:hover {{
+        background-color: {ref_pill_bg};
+        border-color: {ref_badge_bg};
+    }}
+    QToolButton#AIRefPickerActionBtn {{
+        background-color: {p.canvas_bg};
         border: 1px solid {p.divider};
-        border-radius: {s(11, 7)}px;
+        border-radius: {s(6, 4)}px;
+        padding: {s(2, 1)}px {s(7, 5)}px;
+        color: {p.text_secondary};
+        font-size: {sf(10.5)};
+        font-weight: 600;
+    }}
+    QToolButton#AIRefPickerActionBtn:hover {{
+        border-color: {p.accent};
+        color: {p.accent};
+        background-color: {p.accent_soft};
+    }}
+    QToolButton#AIRefPickerActionBtn:disabled {{
+        color: {p.text_muted};
+        background-color: transparent;
+    }}
+    #AIUserBubble {{
+        background-color: {user_bubble_bg};
+        border: 1px solid {user_bubble_border};
+        border-radius: {s(12, 8)}px;
+        border-bottom-right-radius: {s(4, 3)}px;
     }}
     #AIUserMeta {{
         font-size: {sf(10.5)};
@@ -1388,10 +1610,60 @@ def build_stylesheet(theme_name: str, scale: float = 1.0) -> str:
         font-size: {sf(12.5)};
         color: {p.text_primary};
     }}
+    #AIUserQuoteBox {{
+        background-color: {user_quote_bg};
+        border: none;
+        border-left: 3px solid {p.accent};
+        border-top-left-radius: 1px;
+        border-bottom-left-radius: 1px;
+        border-top-right-radius: {s(5, 3)}px;
+        border-bottom-right-radius: {s(5, 3)}px;
+    }}
+    #AIUserQuoteText {{
+        font-size: {sf(11)};
+        color: {p.text_secondary};
+    }}
+    #AIQuotePreviewBar {{
+        background-color: {p.canvas_bg};
+        border: 1px solid {p.divider};
+        border-left: 3px solid {p.accent};
+        border-top-left-radius: 1px;
+        border-bottom-left-radius: 1px;
+        border-top-right-radius: {s(6, 4)}px;
+        border-bottom-right-radius: {s(6, 4)}px;
+    }}
+    #AIQuotePreviewText {{
+        font-size: {sf(11)};
+        color: {p.text_secondary};
+    }}
+    QToolButton#AISelectionQuoteBtn {{
+        background-color: {p.surface_bg};
+        border: 1px solid {p.accent};
+        border-radius: {s(8, 5)}px;
+        padding: {s(4, 3)}px {s(10, 6)}px;
+        color: {p.accent};
+        font-size: {sf(11.5)};
+        font-weight: 600;
+    }}
+    QToolButton#AISelectionQuoteBtn:hover {{
+        background-color: {p.accent};
+        color: #FFFFFF;
+    }}
+    #AIAssistantAvatar {{
+        background-color: {p.accent_soft};
+        border: 1px solid {p.divider};
+        border-radius: {s(9, 6)}px;
+    }}
+    #AIAssistantRoleLbl {{
+        font-size: {sf(11)};
+        font-weight: 700;
+        color: {p.text_secondary};
+    }}
     #AIAssistantCard {{
         background-color: {p.surface_bg};
         border: 1px solid {p.divider};
-        border-radius: {s(11, 7)}px;
+        border-radius: {s(12, 8)}px;
+        border-top-left-radius: {s(4, 3)}px;
     }}
     #AIReasoningToggle {{
         background-color: transparent;
@@ -1469,11 +1741,31 @@ def build_stylesheet(theme_name: str, scale: float = 1.0) -> str:
         border-color: rgba(46, 155, 107, 0.45);
         color: #1F7A52;
     }}
+    QToolButton#AIPromptFloatingCopyBtn {{
+        background-color: {p.surface_bg};
+        border: 1px solid {p.scene_card_border};
+        border-radius: {s(7, 5)}px;
+        padding: {s(4, 3)}px {s(9, 6)}px;
+        color: {p.text_primary};
+        font-size: {sf(11)};
+        font-weight: 600;
+    }}
+    QToolButton#AIPromptFloatingCopyBtn:hover {{
+        background-color: {p.surface_hover};
+        border-color: {p.accent};
+        color: {p.accent};
+    }}
+    QToolButton#AIPromptFloatingCopyBtn[copied="true"],
+    QToolButton#AIPromptFloatingCopyBtn[copied="true"]:hover {{
+        background-color: {fp_copied_bg};
+        border-color: {fp_copied_border};
+        color: {fp_copied_fg};
+    }}
     #AIComposer {{
         background-color: {p.topbar_bg};
         border-top: 1px solid {p.divider};
     }}
-    QToolButton#AIContextChip, QToolButton#AIVisionChip, QToolButton#AISkillChip {{
+    QToolButton#AIContextChip, QToolButton#AIVisionChip, QToolButton#AISkillChip, QToolButton#AIScriptEditChip {{
         background-color: {p.surface_bg};
         border: 1px solid {p.divider};
         border-radius: {s(10, 6)}px;
@@ -1486,10 +1778,21 @@ def build_stylesheet(theme_name: str, scale: float = 1.0) -> str:
         color: {p.accent};
         background-color: {p.accent_soft};
     }}
-    QToolButton#AIVisionChip:checked, QToolButton#AISkillChip[active="true"] {{
+    QToolButton#AIScriptEditChip:hover {{
+        border-color: {p.comp_tag_text};
+        color: {p.comp_tag_text};
+        background-color: {p.comp_bg};
+    }}
+    QToolButton#AIVisionChip:checked, QToolButton#AIVisionChip[active="true"], QToolButton#AISkillChip[active="true"] {{
         background-color: {p.accent_soft};
         border-color: {p.accent};
         color: {p.accent};
+        font-weight: 600;
+    }}
+    QToolButton#AIScriptEditChip:checked {{
+        background-color: {p.comp_bg};
+        border-color: {p.comp_tag_text};
+        color: {p.comp_tag_text};
         font-weight: 600;
     }}
     #AIWarnBanner {{
@@ -1729,7 +2032,7 @@ def build_stylesheet(theme_name: str, scale: float = 1.0) -> str:
     }}
 
     /* Inputs & Combos */
-    QLineEdit, QComboBox {{
+    QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox {{
         background-color: {p.input_bg};
         border: 1px solid {p.input_border};
         border-radius: 7px;
@@ -1738,7 +2041,7 @@ def build_stylesheet(theme_name: str, scale: float = 1.0) -> str:
         selection-background-color: {p.accent};
         selection-color: #FFFFFF;
     }}
-    QLineEdit:focus, QComboBox:focus {{
+    QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus {{
         border-color: {p.input_focus};
     }}
     QComboBox::drop-down {{

@@ -190,8 +190,6 @@ class _AddBlockBar(QFrame):
     """Compact smart bar inserting below active line (or appending at end when deselected)."""
 
     add_requested = Signal(str)
-    scroll_top_requested = Signal()
-    scroll_bottom_requested = Signal()
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
@@ -228,18 +226,6 @@ class _AddBlockBar(QFrame):
 
         layout.addStretch(1)
 
-        self.scroll_top_btn = HoverIconButton(
-            "to_top", size=14, normal_color_attr="text_secondary", hover_color_attr="accent", parent=self
-        )
-        self.scroll_top_btn.clicked.connect(self.scroll_top_requested.emit)
-        layout.addWidget(self.scroll_top_btn, 0, Qt.AlignmentFlag.AlignVCenter)
-
-        self.scroll_bottom_btn = HoverIconButton(
-            "to_bottom", size=14, normal_color_attr="text_secondary", hover_color_attr="accent", parent=self
-        )
-        self.scroll_bottom_btn.clicked.connect(self.scroll_bottom_requested.emit)
-        layout.addWidget(self.scroll_bottom_btn, 0, Qt.AlignmentFlag.AlignVCenter)
-
         self.retranslate_ui()
         self.apply_theme()
 
@@ -253,7 +239,7 @@ class _AddBlockBar(QFrame):
         else:
             full_text = tr("editor.append_end_hint")
         self._target_hint.setToolTip(full_text)
-        btns_w = sum(b.sizeHint().width() for b in self._buttons.values()) + 6 * len(self._buttons) + 74
+        btns_w = sum(b.sizeHint().width() for b in self._buttons.values()) + 6 * len(self._buttons)
         avail_w = self.width() - btns_w
         if self.width() > 0 and avail_w < 70:
             self._target_hint.hide()
@@ -274,8 +260,6 @@ class _AddBlockBar(QFrame):
     def retranslate_ui(self) -> None:
         for btype, _icon_name, key in self._specs:
             self._buttons[btype].setText(f"+ {tr(key)}")
-        self.scroll_top_btn.setToolTip(tr("editor.scroll_top_tip"))
-        self.scroll_bottom_btn.setToolTip(tr("editor.scroll_bottom_tip"))
         self._refresh_target_hint()
 
     def apply_theme(self) -> None:
@@ -284,8 +268,88 @@ class _AddBlockBar(QFrame):
         for btype, icon_name, _key in self._specs:
             self._buttons[btype].setIconSize(QSize(ic_sz, ic_sz))
             self._buttons[btype].setIcon(get_icon(icon_name, p.text_secondary, ic_sz, self))
-        self.scroll_top_btn.refresh_icon()
-        self.scroll_bottom_btn.refresh_icon()
+
+
+class _FloatingScrollNav(QWidget):
+    """Smart bottom-right floating double-chevron buttons reacting to scroll position."""
+
+    scroll_top_requested = Signal()
+    scroll_bottom_requested = Signal()
+
+    def __init__(self, viewport: QWidget) -> None:
+        super().__init__(viewport)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(6)
+        self._layout = lay
+
+        self.up_btn = HoverIconButton(
+            "chevrons_up",
+            size=15,
+            normal_color_attr="text_secondary",
+            hover_color_attr="accent",
+            parent=self,
+            object_name="FloatingScrollBtn",
+        )
+        self.up_btn.clicked.connect(self.scroll_top_requested.emit)
+        lay.addWidget(self.up_btn, 0, Qt.AlignmentFlag.AlignHCenter)
+
+        self.down_btn = HoverIconButton(
+            "chevrons_down",
+            size=15,
+            normal_color_attr="text_secondary",
+            hover_color_attr="accent",
+            parent=self,
+            object_name="FloatingScrollBtn",
+        )
+        self.down_btn.clicked.connect(self.scroll_bottom_requested.emit)
+        lay.addWidget(self.down_btn, 0, Qt.AlignmentFlag.AlignHCenter)
+
+        self.apply_theme()
+        self.retranslate_ui()
+        self.hide()
+
+    def update_state(self, val: int, max_val: int) -> None:
+        threshold = 12
+        if max_val <= threshold:
+            self.up_btn.hide()
+            self.down_btn.hide()
+            self.hide()
+            return
+        show_up = val > threshold
+        show_down = val < max_val - threshold
+        self.up_btn.setVisible(show_up)
+        self.down_btn.setVisible(show_down)
+        self._layout.activate()
+        self.adjustSize()
+        self.setVisible(show_up or show_down)
+
+    def reposition(self, viewport_size: QSize) -> None:
+        if not self.isVisible():
+            return
+        self.adjustSize()
+        mx = theme_manager.scaled(18, 12)
+        my = theme_manager.scaled(18, 12)
+        x = max(8, viewport_size.width() - self.width() - mx)
+        y = max(8, viewport_size.height() - self.height() - my)
+        self.move(x, y)
+        self.raise_()
+
+    def retranslate_ui(self) -> None:
+        self.up_btn.setToolTip(tr("editor.scroll_top_tip"))
+        self.down_btn.setToolTip(tr("editor.scroll_bottom_tip"))
+
+    def apply_theme(self) -> None:
+        sz = theme_manager.scaled(34, 28)
+        self._layout.setSpacing(theme_manager.scaled(6, 4))
+        self.up_btn.setFixedSize(sz, sz)
+        self.down_btn.setFixedSize(sz, sz)
+        self.up_btn.refresh_icon()
+        self.down_btn.refresh_icon()
+        self.adjustSize()
 
 
 class _SceneGroupCard(QFrame):
@@ -536,6 +600,7 @@ class EditorCanvas(QWidget):
     active_block_changed = Signal(object)
     clear_filters_requested = Signal()
     import_images_requested = Signal()
+    composition_edit_requested = Signal(str)
 
     def __init__(
         self,
@@ -642,8 +707,6 @@ class EditorCanvas(QWidget):
 
         self._add_bar = _AddBlockBar(self._sticky_inner)
         self._add_bar.add_requested.connect(self._on_add_bar_clicked)
-        self._add_bar.scroll_top_requested.connect(self.scroll_to_top)
-        self._add_bar.scroll_bottom_requested.connect(self.scroll_to_bottom)
         sticky_col.addWidget(self._add_bar)
 
         sh_outer.addWidget(self._sticky_inner, 0)
@@ -738,7 +801,21 @@ class EditorCanvas(QWidget):
 
         self._scroll.setWidget(self._host)
         outer_root.addWidget(self._scroll, 1)
+
+        self._floating_scroll_nav = _FloatingScrollNav(self._scroll.viewport())
+        self._floating_scroll_nav.scroll_top_requested.connect(self.scroll_to_top)
+        self._floating_scroll_nav.scroll_bottom_requested.connect(self.scroll_to_bottom)
+        vbar = self._scroll.verticalScrollBar()
+        vbar.valueChanged.connect(lambda *_: self._update_floating_scroll_nav())
+        vbar.rangeChanged.connect(lambda *_: self._update_floating_scroll_nav())
         self.retranslate_ui()
+
+    def _update_floating_scroll_nav(self) -> None:
+        if not hasattr(self, "_floating_scroll_nav"):
+            return
+        vbar = self._scroll.verticalScrollBar()
+        self._floating_scroll_nav.update_state(vbar.value(), vbar.maximum())
+        self._floating_scroll_nav.reposition(self._scroll.viewport().size())
 
     def _characters_provider(self) -> List[CharacterAsset]:
         if self._project is None:
@@ -1119,6 +1196,7 @@ class EditorCanvas(QWidget):
         etype = event.type()
         if watched is self.viewport() and etype == QEvent.Type.Resize:
             self._update_flow_width()
+            self._update_floating_scroll_nav()
             self.hide_popups()
         elif watched in (self.viewport(), self._host, self._flow_container) and etype == QEvent.Type.MouseButtonPress:
             if isinstance(event, QMouseEvent) and event.button() == Qt.MouseButton.LeftButton:
@@ -1211,12 +1289,14 @@ class EditorCanvas(QWidget):
     def _on_scale_changed(self, *_: object) -> None:
         self._asset_strip.apply_theme()
         self._add_bar.apply_theme()
+        self._floating_scroll_nav.apply_theme()
         self._scene_groups_layout.setSpacing(theme_manager.scaled(14, 10))
         self._pre_scene_layout.setSpacing(theme_manager.scaled(5, 3))
         for grp in self._scene_groups:
             grp.apply_scale()
         self._last_reflow_width = -1
         self.schedule_reflow()
+        self._update_floating_scroll_nav()
 
     def schedule_reflow(self) -> None:
         self._update_flow_width()
@@ -1230,6 +1310,7 @@ class EditorCanvas(QWidget):
                 card.recalculate_height()
         finally:
             self._flow_container.setUpdatesEnabled(True)
+        self._update_floating_scroll_nav()
 
     def _create_card(self, block: ScriptBlock, scene_number: int = 1) -> BlockCard:
         card = BlockCard(
@@ -1256,8 +1337,18 @@ class EditorCanvas(QWidget):
         card.move_up_requested.connect(lambda bid: self.move_block(bid, -1))
         card.move_down_requested.connect(lambda bid: self.move_block(bid, 1))
         card.insert_after_requested.connect(self._on_insert_after)
+        card.composition_edit_requested.connect(self.composition_edit_requested.emit)
         card.activated.connect(self.set_active_block)
         return card
+
+    def refresh_block_composition(self, block_id: str) -> None:
+        card = self._cards_by_id.get(block_id)
+        if card is None:
+            return
+        if card.block.type == "composition" and card.composition_pill is not None:
+            card._populate_composition_pill()
+        card.refresh_composition_thumb()
+        card.recalculate_height()
 
     def _destroy_scene_groups(self) -> None:
         for grp in self._scene_groups:
@@ -1717,6 +1808,119 @@ class EditorCanvas(QWidget):
         self.project_modified.emit()
         return len(blocks)
 
+    def get_scene_range_for_target(
+        self,
+        active_block_id: Optional[str],
+        pinned_scene_id: Optional[str] = None,
+    ) -> Optional[Tuple[int, int, str]]:
+        """Return (start_idx, end_idx, scene_title) matching core.ai_context._locate_scene_slice."""
+        if self._project is None or not self._project.blocks:
+            return None
+        blocks = self._project.blocks
+        scene_indices = [i for i, b in enumerate(blocks) if b.type == "scene"]
+        if not scene_indices:
+            return None
+
+        chosen_pos = -1
+        if pinned_scene_id:
+            for pos, sidx in enumerate(scene_indices):
+                if blocks[sidx].id == pinned_scene_id:
+                    chosen_pos = pos
+                    break
+        if chosen_pos < 0:
+            active_idx = -1
+            if active_block_id:
+                for i, b in enumerate(blocks):
+                    if b.id == active_block_id:
+                        active_idx = i
+                        break
+            if active_idx < 0:
+                chosen_pos = 0
+            elif active_idx < scene_indices[0]:
+                return None
+            else:
+                chosen_pos = 0
+                for pos, sidx in enumerate(scene_indices):
+                    if sidx <= active_idx:
+                        chosen_pos = pos
+                    else:
+                        break
+
+        start = scene_indices[chosen_pos]
+        end = scene_indices[chosen_pos + 1] if chosen_pos + 1 < len(scene_indices) else len(blocks)
+        sb = blocks[start]
+        code = f"S{chosen_pos + 1:02d}"
+        loc = sb.scene_location.strip() or tr("block.scene")
+        title = f"{code} · {loc}" + (f" · {sb.scene_time.strip()}" if sb.scene_time.strip() else "")
+        return (start, end, title)
+
+    def replace_blocks_range(
+        self,
+        start_idx: int,
+        end_idx: int,
+        new_blocks: List[ScriptBlock],
+        focus_first: bool = True,
+    ) -> int:
+        """Replace blocks[start_idx:end_idx] with new_blocks in a single Undo/Redo step."""
+        if self._project is None or not new_blocks:
+            return 0
+        s_idx = max(0, min(len(self._project.blocks), int(start_idx)))
+        e_idx = max(s_idx, min(len(self._project.blocks), int(end_idx)))
+
+        self.before_structural_change.emit()
+        self.hide_popups()
+
+        # Remove old cards cleanly
+        removed_ids: List[str] = []
+        for _ in range(e_idx - s_idx):
+            old_blk = self._project.blocks.pop(s_idx)
+            removed_ids.append(old_blk.id)
+            old_card = self._cards.pop(s_idx)
+            self._cards_by_id.pop(old_blk.id, None)
+            self._collapsed_scenes.discard(old_blk.id)
+            old_card.dispose()
+            old_card.hide()
+            old_card.setParent(None)
+            old_card.deleteLater()
+
+        if self._active_block_id in removed_ids:
+            self._active_block_id = None
+
+        # Insert new blocks at s_idx
+        first_card: Optional[BlockCard] = None
+        for offset, blk in enumerate(new_blocks):
+            pos = s_idx + offset
+            self._project.blocks.insert(pos, blk)
+            card = self._create_card(blk)
+            self._cards.insert(pos, card)
+            self._cards_by_id[blk.id] = card
+            if first_card is None:
+                first_card = card
+
+        # Expand enclosing scene if collapsed
+        if any(b.type != "scene" for b in new_blocks):
+            for back_i in range(s_idx - 1, -1, -1):
+                if self._project.blocks[back_i].type == "scene":
+                    self._collapsed_scenes.discard(self._project.blocks[back_i].id)
+                    break
+
+        self._sync_scene_groups()
+        self.refresh_scene_numbers()
+        self._update_empty_hint()
+        self.apply_view_filters()
+        self._refresh_add_bar_hint()
+        for blk in new_blocks:
+            c = self._cards_by_id.get(blk.id)
+            if c is not None:
+                c.recalculate_height()
+
+        if focus_first and first_card is not None:
+            self.set_active_block(first_card.block.id)
+            QTimer.singleShot(0, lambda c=first_card: self._focus_and_reveal(c))
+
+        self.project_modified.emit()
+        return len(new_blocks)
+
     def get_active_focus_state(self) -> Tuple[Optional[str], str, int]:
         if self._active_block_id and self._active_block_id in self._cards_by_id:
             field_name, cursor_pos = self._cards_by_id[self._active_block_id].get_focus_state()
@@ -1858,6 +2062,7 @@ class EditorCanvas(QWidget):
         self._filter_clear_btn.setText(tr("filter.clear"))
         self._asset_strip.retranslate_ui()
         self._add_bar.retranslate_ui()
+        self._floating_scroll_nav.retranslate_ui()
         for grp in self._scene_groups:
             grp.retranslate_ui()
         self.apply_view_filters()
@@ -1865,3 +2070,5 @@ class EditorCanvas(QWidget):
     def apply_theme(self, *_: object) -> None:
         self._asset_strip.apply_theme()
         self._add_bar.apply_theme()
+        self._floating_scroll_nav.apply_theme()
+        self._update_floating_scroll_nav()

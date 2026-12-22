@@ -47,6 +47,7 @@ class AppConfig:
     active_ai_profile_id: str = "deepseek_chat"
     ai_context_scope: str = "scene"
     ai_include_images: bool = False
+    ai_script_edit_mode: bool = False
     ai_active_skill_ids: List[str] = field(default_factory=list)
 
     @classmethod
@@ -132,6 +133,7 @@ class AppConfig:
             active_ai_profile_id=active_prof_id,
             ai_context_scope=scope,
             ai_include_images=bool(data.get("ai_include_images", False)),
+            ai_script_edit_mode=bool(data.get("ai_script_edit_mode", False)),
             ai_active_skill_ids=skill_ids,
         )
 

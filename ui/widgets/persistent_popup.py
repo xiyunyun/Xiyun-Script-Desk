@@ -12,6 +12,7 @@ from __future__ import annotations
 import time
 from typing import Callable, List, Optional, Tuple
 
+import shiboken6
 from PySide6.QtCore import QEvent, QPoint, QRect, QRectF, QSize, Qt
 from PySide6.QtGui import QColor, QGuiApplication, QIcon, QKeyEvent, QMouseEvent, QPainter
 from PySide6.QtWidgets import (
@@ -29,8 +30,17 @@ from ui.icons import get_icon
 from ui.theme import theme_manager
 
 _ACTIVE_OVERLAYS: List["PersistentOverlay"] = []
-_LAST_ANCHOR_DISMISS: Tuple[int, float] = (0, 0.0)
-_SUPPRESS_RELEASE_UNTIL: Tuple[int, float] = (0, 0.0)
+
+
+def _is_overlay_alive(ov: object) -> bool:
+    try:
+        return bool(shiboken6.isValid(ov))
+    except Exception:
+        return False
+
+
+def _prune_dead_overlays() -> None:
+    _ACTIVE_OVERLAYS[:] = [ov for ov in _ACTIVE_OVERLAYS if _is_overlay_alive(ov)]
 
 
 def _is_same_or_descendant(widget: Optional[QWidget], ancestor: Optional[QWidget]) -> bool:
@@ -70,19 +80,24 @@ class PersistentOverlay(QFrame):
 
     @classmethod
     def close_all(cls) -> None:
+        _prune_dead_overlays()
         for ov in list(_ACTIVE_OVERLAYS):
-            ov.dismiss()
+            if _is_overlay_alive(ov):
+                ov.dismiss()
 
     @classmethod
     def is_open_for(cls, anchor: QWidget) -> bool:
+        _prune_dead_overlays()
         return any(
-            ov.isVisible() and ov._anchor_widget is anchor for ov in _ACTIVE_OVERLAYS
+            _is_overlay_alive(ov) and ov.isVisible() and ov._anchor_widget is anchor
+            for ov in _ACTIVE_OVERLAYS
         )
 
     @classmethod
     def was_just_toggled_closed(cls, anchor: QWidget, window_sec: float = 0.28) -> bool:
-        aid, ts = _LAST_ANCHOR_DISMISS
-        return aid == id(anchor) and (time.monotonic() - ts) < window_sec
+        # Kept for API compatibility; toggle-close now relies on swallowing the
+        # anchor press event so rapid reopen clicks never hit a dead zone.
+        return False
 
     def _register_overlay(self) -> None:
         if self not in _ACTIVE_OVERLAYS:
@@ -111,30 +126,39 @@ class PersistentOverlay(QFrame):
     def _contains_widget_in_tree(self, target: Optional[QWidget]) -> bool:
         if _is_same_or_descendant(target, self):
             return True
-        return any(child._contains_widget_in_tree(target) for child in self._child_overlays)
+        return any(
+            _is_overlay_alive(child) and child._contains_widget_in_tree(target)
+            for child in self._child_overlays
+        )
+
+    def _contains_global_point_in_tree(self, global_pt: QPoint) -> bool:
+        if _is_overlay_alive(self) and self.isVisible():
+            surface = getattr(self, "_surface", self)
+            if surface.isVisible() and surface.rect().contains(surface.mapFromGlobal(global_pt)):
+                return True
+        return any(
+            _is_overlay_alive(child) and child._contains_global_point_in_tree(global_pt)
+            for child in self._child_overlays
+        )
 
     def _close_children(self) -> None:
         for child in list(self._child_overlays):
-            child.dismiss()
+            if _is_overlay_alive(child):
+                child.dismiss()
         self._child_overlays.clear()
 
     def root_overlay(self) -> "PersistentOverlay":
         cur: PersistentOverlay = self
-        while cur._parent_overlay is not None:
+        while cur._parent_overlay is not None and _is_overlay_alive(cur._parent_overlay):
             cur = cur._parent_overlay
         return cur
 
     def dismiss(self, from_anchor_click: bool = False) -> None:
-        global _LAST_ANCHOR_DISMISS, _SUPPRESS_RELEASE_UNTIL
-        if self._is_closing:
+        if not _is_overlay_alive(self) or self._is_closing:
             return
         self._is_closing = True
         try:
             self._close_children()
-            if from_anchor_click and self._anchor_widget is not None:
-                now = time.monotonic()
-                _LAST_ANCHOR_DISMISS = (id(self._anchor_widget), now)
-                _SUPPRESS_RELEASE_UNTIL = (id(self._anchor_widget), now + 0.35)
             self._unregister_overlay()
             self.hide()
             if self._auto_destroy_on_close:
@@ -279,19 +303,12 @@ class PersistentOverlay(QFrame):
                 self.dismiss_tree()
                 return True
 
-        if etype == QEvent.Type.MouseButtonRelease and isinstance(event, QMouseEvent):
-            aid, until_ts = _SUPPRESS_RELEASE_UNTIL
-            if aid and time.monotonic() < until_ts:
-                if isinstance(watched, QWidget) and id(watched) == aid:
-                    return True
-                hit = _widget_at_global(event.globalPosition().toPoint())
-                if self._anchor_widget is not None and _is_same_or_descendant(hit, self._anchor_widget):
-                    return True
-
-        if etype == QEvent.Type.MouseButtonPress and isinstance(event, QMouseEvent):
+        if etype in (QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonDblClick) and isinstance(
+            event, QMouseEvent
+        ):
             global_pt = event.globalPosition().toPoint()
             hit = _widget_at_global(global_pt)
-            if self._contains_widget_in_tree(hit):
+            if self._contains_widget_in_tree(hit) or self._contains_global_point_in_tree(global_pt):
                 return False
             # Also tolerate Qt dispatching to child window coordinates directly
             if isinstance(watched, QWidget) and self._contains_widget_in_tree(watched):
@@ -300,7 +317,7 @@ class PersistentOverlay(QFrame):
                 _is_same_or_descendant(hit, self._anchor_widget)
                 or (isinstance(watched, QWidget) and _is_same_or_descendant(watched, self._anchor_widget))
             ):
-                # Toggle closed on second click; swallow press & matching release
+                # Toggle closed on second click; swallow press so unpaired release never reopens
                 self.dismiss_tree(from_anchor_click=True)
                 return True
             self.dismiss_tree(from_anchor_click=False)
@@ -335,6 +352,7 @@ class _PersistentMenuItem(QFrame):
         self._danger = danger
         self._hovered = False
         self._kb_focused = False
+        self._pressed = False
         self._keep_open = keep_open
         self._submenu = submenu
 
@@ -451,7 +469,8 @@ class _PersistentMenuItem(QFrame):
         painter.restore()
 
     def mousePressEvent(self, event: QMouseEvent) -> None:  # type: ignore[override]
-        # Accept press so Qt delivers the matching mouseReleaseEvent to this row instead of bubbling
+        if event.button() == Qt.MouseButton.LeftButton and self._enabled:
+            self._pressed = True
         event.accept()
 
     def trigger(self) -> None:
@@ -474,8 +493,12 @@ class _PersistentMenuItem(QFrame):
 
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:  # type: ignore[override]
         if event.button() != Qt.MouseButton.LeftButton or not self._enabled:
+            self._pressed = False
             return
-        self.trigger()
+        was_pressed = self._pressed
+        self._pressed = False
+        if was_pressed and self.rect().contains(event.position().toPoint()):
+            self.trigger()
         event.accept()
 
 
@@ -635,14 +658,16 @@ class PersistentMenu(PersistentOverlay):
 
     def _close_children(self) -> None:
         for child in list(self._child_overlays):
-            child.hide()
+            if _is_overlay_alive(child):
+                child._unregister_overlay()
+                child.hide()
         self._active_submenu = None
 
     def dismiss(self, from_anchor_click: bool = False) -> None:
         for child in list(self._child_overlays):
-            child.hide()
-            child.setParent(None)
-            child.deleteLater()
+            if _is_overlay_alive(child):
+                child._auto_destroy_on_close = True
+                child.dismiss(from_anchor_click=False)
         self._child_overlays.clear()
         self._active_submenu = None
         super().dismiss(from_anchor_click=from_anchor_click)
@@ -669,13 +694,12 @@ class PersistentMenu(PersistentOverlay):
         position_anchor: Optional[QWidget] = None,
         select_first: bool = False,
     ) -> Optional["PersistentMenu"]:
-        # If menu is already open for this anchor (or just dismissed by its click), close cleanly!
+        _prune_dead_overlays()
+        # If menu is already open for this anchor, close cleanly!
         for ov in list(_ACTIVE_OVERLAYS):
-            if ov.isVisible() and ov._anchor_widget is anchor:
+            if _is_overlay_alive(ov) and ov.isVisible() and ov._anchor_widget is anchor:
                 ov.dismiss_tree(from_anchor_click=True)
                 return None
-        if cls.was_just_toggled_closed(anchor):
-            return None
 
         cls.close_all()
         host = anchor.window()

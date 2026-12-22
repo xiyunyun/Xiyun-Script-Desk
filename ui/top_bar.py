@@ -40,6 +40,7 @@ class TopBar(QFrame):
     delete_project_clicked = Signal(str)    # project_id
     dialogue_only_toggled = Signal(bool)
     auto_alternate_toggled = Signal(bool)
+    composition_desk_clicked = Signal()
     toggle_ai_panel_clicked = Signal()
     settings_clicked = Signal()
     export_clicked = Signal()
@@ -145,6 +146,12 @@ class TopBar(QFrame):
         layout.addWidget(self.update_badge_btn)
 
         layout.addStretch(1)
+
+        self.comp_desk_btn = self._make_tool_btn(object_name="CompDeskBtn")
+        self.comp_desk_btn.setProperty("highlighted", "false")
+        self.comp_desk_btn.setEnabled(False)
+        self.comp_desk_btn.clicked.connect(self.composition_desk_clicked.emit)
+        layout.addWidget(self.comp_desk_btn)
 
         self.dialogue_only_btn = self._make_tool_btn(checkable=True)
         self.dialogue_only_btn.toggled.connect(self.dialogue_only_toggled.emit)
@@ -303,6 +310,26 @@ class TopBar(QFrame):
         self.dialogue_only_btn.setChecked(enabled)
         self.dialogue_only_btn.blockSignals(False)
 
+    def set_composition_desk_enabled(self, enabled: bool, has_spec: bool = False) -> None:
+        enabled = bool(enabled)
+        self.comp_desk_btn.setEnabled(enabled)
+        val = "true" if enabled else "false"
+        spec_val = "true" if (enabled and has_spec) else "false"
+        if (
+            self.comp_desk_btn.property("highlighted") != val
+            or self.comp_desk_btn.property("hasSpec") != spec_val
+        ):
+            self.comp_desk_btn.setProperty("highlighted", val)
+            self.comp_desk_btn.setProperty("hasSpec", spec_val)
+            self.comp_desk_btn.style().unpolish(self.comp_desk_btn)
+            self.comp_desk_btn.style().polish(self.comp_desk_btn)
+        p = theme_manager.palette
+        color = p.comp_tag_text if enabled else p.text_muted
+        self.comp_desk_btn.setIcon(get_icon("composition", color, theme_manager.scaled(14, 11), self))
+        self.comp_desk_btn.setToolTip(
+            tr("topbar.comp_desk_tip" if enabled else "topbar.comp_desk_disabled_tip")
+        )
+
     def set_auto_alternate_checked(self, enabled: bool) -> None:
         self.auto_alternate_btn.blockSignals(True)
         self.auto_alternate_btn.setChecked(enabled)
@@ -325,6 +352,7 @@ class TopBar(QFrame):
         )
         for btn in (
             self.sidebar_btn,
+            self.comp_desk_btn,
             self.dialogue_only_btn,
             self.auto_alternate_btn,
             self.ai_btn,
@@ -347,6 +375,10 @@ class TopBar(QFrame):
         self.new_project_btn.setToolTip(tr("topbar.new_project_tip"))
         self.save_status_label.setText(tr(self._save_status_key))
 
+        self.comp_desk_btn.setText(tr("topbar.comp_desk"))
+        self.comp_desk_btn.setToolTip(
+            tr("topbar.comp_desk_tip" if self.comp_desk_btn.isEnabled() else "topbar.comp_desk_disabled_tip")
+        )
         self.dialogue_only_btn.setText(tr("topbar.dialogue_only"))
         self.dialogue_only_btn.setToolTip(tr("topbar.dialogue_only_tip"))
         self.auto_alternate_btn.setText(tr("topbar.auto_alternate"))
@@ -373,6 +405,7 @@ class TopBar(QFrame):
         for btn in (
             self.sidebar_btn,
             self.new_project_btn,
+            self.comp_desk_btn,
             self.dialogue_only_btn,
             self.auto_alternate_btn,
             self.ai_btn,
@@ -398,6 +431,9 @@ class TopBar(QFrame):
         self.project_btn.setIcon(get_icon("chevron_down", p.text_secondary, sz_sm, self))
         self.new_project_btn.setIcon(get_icon("plus", p.text_primary, sz_lg, self))
         self.dialogue_only_btn.setIcon(get_icon("filter", p.text_primary, sz_md, self))
+        self.comp_desk_btn.setIcon(
+            get_icon("composition", p.comp_tag_text if self.comp_desk_btn.isEnabled() else p.text_muted, sz_md, self)
+        )
         self.auto_alternate_btn.setIcon(get_icon("repeat", p.text_primary, sz_md, self))
         self.ai_btn.setIcon(get_icon("sparkles", p.accent if self.ai_btn.isChecked() else p.text_primary, sz_md, self))
         self.settings_btn.setIcon(get_icon("settings", p.text_primary, sz_md, self))

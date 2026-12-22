@@ -9,18 +9,21 @@ from typing import List, Optional
 from PySide6.QtCore import QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
+    QAbstractSpinBox,
     QCheckBox,
     QComboBox,
     QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
     QFrame,
+    QGridLayout,
     QGroupBox,
     QHBoxLayout,
     QLabel,
     QLineEdit,
     QPushButton,
     QSlider,
+    QSpinBox,
     QTabWidget,
     QVBoxLayout,
     QWidget,
@@ -91,7 +94,7 @@ class SettingsDialog(BaseStyledDialog):
             self._ai_profiles = default_ai_profiles()
         self._key_visible = False
 
-        self.setMinimumWidth(580)
+        self.setMinimumWidth(620)
 
         self._build_ui()
         self._load_ai_profiles_into_combo()
@@ -297,6 +300,28 @@ class SettingsDialog(BaseStyledDialog):
         self.ai_model_edit = QLineEdit(self.ai_group)
         self.ai_model_edit.textChanged.connect(self._on_ai_field_changed)
         ai_form.addRow(self.ai_model_lbl, self.ai_model_edit)
+        ai_inner.addLayout(ai_form)
+
+        # General API parameters in a tidy 2-column grid
+        params_grid = QGridLayout()
+        params_grid.setHorizontalSpacing(14)
+        params_grid.setVerticalSpacing(8)
+
+        self.ai_ctx_lbl = QLabel(self.ai_group)
+        self.ai_ctx_spin = QSpinBox(self.ai_group)
+        self.ai_ctx_spin.setRange(0, 262144)
+        self.ai_ctx_spin.setSingleStep(1024)
+        self.ai_ctx_spin.valueChanged.connect(self._on_ai_field_changed)
+        params_grid.addWidget(self.ai_ctx_lbl, 0, 0)
+        params_grid.addWidget(self.ai_ctx_spin, 0, 1)
+
+        self.ai_max_tokens_lbl = QLabel(self.ai_group)
+        self.ai_max_tokens_spin = QSpinBox(self.ai_group)
+        self.ai_max_tokens_spin.setRange(0, 65536)
+        self.ai_max_tokens_spin.setSingleStep(256)
+        self.ai_max_tokens_spin.valueChanged.connect(self._on_ai_field_changed)
+        params_grid.addWidget(self.ai_max_tokens_lbl, 0, 2)
+        params_grid.addWidget(self.ai_max_tokens_spin, 0, 3)
 
         self.ai_temp_lbl = QLabel(self.ai_group)
         self.ai_temp_spin = QDoubleSpinBox(self.ai_group)
@@ -304,12 +329,57 @@ class SettingsDialog(BaseStyledDialog):
         self.ai_temp_spin.setSingleStep(0.1)
         self.ai_temp_spin.setDecimals(2)
         self.ai_temp_spin.valueChanged.connect(self._on_ai_field_changed)
-        ai_form.addRow(self.ai_temp_lbl, self.ai_temp_spin)
-        ai_inner.addLayout(ai_form)
+        params_grid.addWidget(self.ai_temp_lbl, 1, 0)
+        params_grid.addWidget(self.ai_temp_spin, 1, 1)
+
+        self.ai_top_p_lbl = QLabel(self.ai_group)
+        self.ai_top_p_spin = QDoubleSpinBox(self.ai_group)
+        self.ai_top_p_spin.setRange(0.05, 1.0)
+        self.ai_top_p_spin.setSingleStep(0.05)
+        self.ai_top_p_spin.setDecimals(2)
+        self.ai_top_p_spin.valueChanged.connect(self._on_ai_field_changed)
+        params_grid.addWidget(self.ai_top_p_lbl, 1, 2)
+        params_grid.addWidget(self.ai_top_p_spin, 1, 3)
+
+        self.ai_history_lbl = QLabel(self.ai_group)
+        self.ai_history_spin = QSpinBox(self.ai_group)
+        self.ai_history_spin.setRange(0, 40)
+        self.ai_history_spin.valueChanged.connect(self._on_ai_field_changed)
+        params_grid.addWidget(self.ai_history_lbl, 2, 0)
+        params_grid.addWidget(self.ai_history_spin, 2, 1)
+
+        self.ai_timeout_lbl = QLabel(self.ai_group)
+        self.ai_timeout_spin = QSpinBox(self.ai_group)
+        self.ai_timeout_spin.setRange(15, 600)
+        self.ai_timeout_spin.setSingleStep(15)
+        self.ai_timeout_spin.valueChanged.connect(self._on_ai_field_changed)
+        params_grid.addWidget(self.ai_timeout_lbl, 2, 2)
+        params_grid.addWidget(self.ai_timeout_spin, 2, 3)
+
+        params_grid.setColumnStretch(1, 1)
+        params_grid.setColumnStretch(3, 1)
+        for sp in (
+            self.ai_ctx_spin,
+            self.ai_max_tokens_spin,
+            self.ai_temp_spin,
+            self.ai_top_p_spin,
+            self.ai_history_spin,
+            self.ai_timeout_spin,
+        ):
+            sp.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)
+        ai_inner.addLayout(params_grid)
 
         self.ai_vision_cb = QCheckBox(self.ai_group)
         self.ai_vision_cb.toggled.connect(self._on_ai_field_changed)
         ai_inner.addWidget(self.ai_vision_cb)
+
+        extra_sys_form = QFormLayout()
+        extra_sys_form.setSpacing(6)
+        self.ai_extra_sys_lbl = QLabel(self.ai_group)
+        self.ai_extra_sys_edit = QLineEdit(self.ai_group)
+        self.ai_extra_sys_edit.textChanged.connect(self._on_ai_field_changed)
+        extra_sys_form.addRow(self.ai_extra_sys_lbl, self.ai_extra_sys_edit)
+        ai_inner.addLayout(extra_sys_form)
 
         test_row = QHBoxLayout()
         test_row.setSpacing(8)
@@ -659,8 +729,14 @@ class SettingsDialog(BaseStyledDialog):
             self.ai_url_edit.setText(prof.base_url)
             self.ai_key_edit.setText(prof.api_key)
             self.ai_model_edit.setText(prof.model)
+            self.ai_ctx_spin.setValue(int(prof.context_length))
+            self.ai_max_tokens_spin.setValue(int(prof.max_tokens))
             self.ai_temp_spin.setValue(float(prof.temperature))
+            self.ai_top_p_spin.setValue(float(prof.top_p))
+            self.ai_history_spin.setValue(int(prof.history_turns))
+            self.ai_timeout_spin.setValue(int(prof.timeout_sec))
             self.ai_vision_cb.setChecked(bool(prof.supports_vision))
+            self.ai_extra_sys_edit.setText(prof.system_prompt_extra)
             self.ai_del_btn.setEnabled(len(self._ai_profiles) > 1)
             self.ai_test_status_lbl.clear()
         finally:
@@ -682,8 +758,14 @@ class SettingsDialog(BaseStyledDialog):
         prof.base_url = self.ai_url_edit.text().strip()
         prof.api_key = self.ai_key_edit.text().strip()
         prof.model = self.ai_model_edit.text().strip()
+        prof.context_length = int(self.ai_ctx_spin.value())
+        prof.max_tokens = int(self.ai_max_tokens_spin.value())
         prof.temperature = round(float(self.ai_temp_spin.value()), 2)
+        prof.top_p = round(float(self.ai_top_p_spin.value()), 2)
+        prof.history_turns = int(self.ai_history_spin.value())
+        prof.timeout_sec = int(self.ai_timeout_spin.value())
         prof.supports_vision = bool(self.ai_vision_cb.isChecked())
+        prof.system_prompt_extra = self.ai_extra_sys_edit.text().strip()
         idx = self.ai_profile_combo.currentIndex()
         if idx >= 0:
             self._syncing_ai = True
@@ -818,8 +900,19 @@ class SettingsDialog(BaseStyledDialog):
         self.ai_key_toggle_btn.setText(tr("ai.cfg_hide_key" if self._key_visible else "ai.cfg_show_key"))
         self.ai_model_lbl.setText(tr("ai.cfg_model_label"))
         self.ai_model_edit.setPlaceholderText(tr("ai.cfg_model_placeholder"))
-        self.ai_temp_lbl.setText(tr("ai.cfg_temp_label"))
+        self.ai_ctx_lbl.setText(tr("ai.cfg_context_length"))
+        self.ai_ctx_spin.setSpecialValueText(tr("ai.cfg_auto_default"))
+        self.ai_max_tokens_lbl.setText(tr("ai.cfg_max_tokens"))
+        self.ai_max_tokens_spin.setSpecialValueText(tr("ai.cfg_auto_default"))
+        self.ai_temp_lbl.setText(tr("ai.cfg_temp_label").rstrip(":："))
+        self.ai_top_p_lbl.setText(tr("ai.cfg_top_p"))
+        self.ai_history_lbl.setText(tr("ai.cfg_history_turns"))
+        self.ai_history_spin.setSuffix(tr("ai.cfg_unit_msgs"))
+        self.ai_timeout_lbl.setText(tr("ai.cfg_timeout"))
+        self.ai_timeout_spin.setSuffix(tr("ai.cfg_unit_sec"))
         self.ai_vision_cb.setText(tr("ai.cfg_vision_check"))
+        self.ai_extra_sys_lbl.setText(tr("ai.cfg_extra_sys"))
+        self.ai_extra_sys_edit.setPlaceholderText(tr("ai.cfg_extra_sys_placeholder"))
         self.ai_test_btn.setText(tr("ai.cfg_test_btn"))
         self.ai_note_lbl.setText(tr("ai.cfg_note"))
 

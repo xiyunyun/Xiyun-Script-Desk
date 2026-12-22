@@ -128,17 +128,28 @@ def render_markdown_to_html(
     def _flush_code() -> None:
         nonlocal code_lang
         raw_code = html.escape("\n".join(code_buf), quote=False).replace("\n", "<br/>")
-        badge = f"{html.escape(code_lang.upper())}" if code_lang else "PROMPT"
-        if streaming:
-            badge = f"{badge} · 生成中"
+        lang_low = code_lang.strip().lower()
+        is_script = lang_low in ("script", "xiyun")
+        if is_script:
+            badge = "SCRIPT · 生成中" if streaming else "SCRIPT · 剧本片段"
+            hdr_bg = p.comp_bg
+            hdr_fg = p.comp_tag_text
+            border_col = p.comp_border
+        else:
+            badge = f"{html.escape(code_lang.upper())}" if code_lang else "PROMPT"
+            if streaming:
+                badge = f"{badge} · 生成中"
+            hdr_bg = p.scene_card_header_bg
+            hdr_fg = p.text_secondary
+            border_col = p.scene_card_border
         html_parts.append(
             f'<table cellspacing="0" cellpadding="0" width="100%" '
-            f'style="margin-top:4px;margin-bottom:8px;border:1px solid {p.scene_card_border};">'
-            f'<tr><td style="background-color:{p.scene_card_header_bg};padding:3px 8px;'
-            f'color:{p.text_secondary};font-size:{_px(10.0, s)};font-weight:700;">{badge}</td></tr>'
+            f'style="margin-top:4px;margin-bottom:8px;border:1px solid {border_col};">'
+            f'<tr><td style="background-color:{hdr_bg};padding:3px 8px;'
+            f'color:{hdr_fg};font-size:{_px(10.0, s)};font-weight:700;">{badge}</td></tr>'
             f'<tr><td style="background-color:{p.canvas_bg};padding:7px 9px;'
-            f'color:{p.text_primary};font-family:Consolas,monospace;font-size:{code_fs};'
-            f'line-height:148%;">{raw_code}</td></tr></table>'
+            f'color:{p.text_primary};font-family:{"Microsoft YaHei UI,sans-serif" if is_script else "Consolas,monospace"};'
+            f'font-size:{code_fs};line-height:152%;">{raw_code}</td></tr></table>'
         )
         code_buf.clear()
         code_lang = ""
