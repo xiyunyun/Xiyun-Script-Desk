@@ -1078,13 +1078,16 @@ def parse_ai_composition_directive(
             amap = _BG_VISUAL_ALIASES if slot_key == "background" else _FG_VISUAL_ALIASES
             raw_vis = str(item.get("visual") or "").strip()
             if raw_vis:
-                match = amap.get(raw_vis.lower())
-                if match:
-                    dst["visual"], preset_col = match
-                    if not item.get("color"):
-                        dst["color"] = preset_col
+                if raw_vis.lower() == "auto":
+                    dst["visual"] = "auto"
                 else:
-                    dst["visual"] = infer_slot_visual(slot_key, {"visual": "auto", "text": raw_vis})
+                    match = amap.get(raw_vis.lower())
+                    if match:
+                        dst["visual"], preset_col = match
+                        if not item.get("color"):
+                            dst["color"] = preset_col
+                    else:
+                        dst["visual"] = infer_slot_visual(slot_key, {"visual": "auto", "text": raw_vis})
             elif dst["text"]:
                 match = amap.get(dst["text"].lower())
                 if match:
@@ -1124,6 +1127,81 @@ def parse_ai_composition_directive(
         spec["params"]["fg_ratio"] = 22
 
     return normalize_spec(spec, fallback_template=tmpl)
+
+
+def serialize_composition_directive(
+    raw_spec: Optional[Dict[str, Any]],
+    project: ScriptProject,
+) -> str:
+    """Serialize a normalized composition spec into compact single-line JSON for `[构图台]`."""
+    spec = normalize_spec(raw_spec)
+    name_counts: Dict[str, int] = {}
+    for ch in project.characters:
+        nm = (ch.name or "").strip()
+        if nm:
+            name_counts[nm] = name_counts.get(nm, 0) + 1
+
+    def _char_ref_token(cid: Optional[str]) -> str:
+        if not cid:
+            return ""
+        ch = project.get_character(cid)
+        if ch is None:
+            return ""
+        nm = (ch.name or "").strip()
+        if nm and name_counts.get(nm, 0) == 1:
+            return nm
+        return ch.id
+
+    payload: Dict[str, Any] = {
+        "template": spec["template"],
+        "aspect": spec["aspect_ratio"],
+    }
+    if not spec["show_guides"]:
+        payload["show_guides"] = False
+    payload["params"] = dict(spec["params"])
+
+    slot_codes = (("A", "background"), ("B", "subject"), ("C", "foreground"))
+    for code, slot_key in slot_codes:
+        slot = spec["slots"][slot_key]
+        if slot["kind"] == "character":
+            obj: Dict[str, Any] = {
+                "kind": "character",
+                "character": _char_ref_token(slot.get("character_id")),
+                "framing": slot["framing"],
+                "facing": slot["facing"],
+                "color": slot["color"],
+            }
+            if slot.get("pose"):
+                obj["pose"] = slot["pose"]
+            if slot_key == "subject":
+                extras = slot.get("extra_characters") or []
+                if extras:
+                    ex_list: List[Dict[str, Any]] = []
+                    for ex in extras:
+                        ex_obj: Dict[str, Any] = {
+                            "character": _char_ref_token(ex.get("character_id")),
+                            "position": ex["position"],
+                            "framing": ex["framing"],
+                            "facing": ex["facing"],
+                            "color": ex["color"],
+                        }
+                        if ex.get("pose"):
+                            ex_obj["pose"] = ex["pose"]
+                        ex_list.append(ex_obj)
+                    obj["extras"] = ex_list
+            payload[code] = obj
+        else:
+            obj = {
+                "kind": "text",
+                "text": slot["text"],
+                "color": slot["color"],
+            }
+            if slot_key in ("background", "foreground"):
+                if slot.get("visual") != "auto" or slot["text"].strip():
+                    obj["visual"] = slot.get("visual", "auto")
+            payload[code] = obj
+
+    return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
 
 
 def _unused_tr_check() -> str:

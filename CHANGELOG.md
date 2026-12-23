@@ -2,6 +2,25 @@
 
 All notable changes to **XiyunScriptDesk（熙云剧本台）** will be documented in this file.
 
+## [1.4.0] - 2026-12-23
+
+### Added
+- **Subscription AI / External Agent Bridge (Zero-MCP)**:
+  - **Local Agent Live File Hot-Reload (`script.xiyun.md`)**: Every project now maintains a lossless AI- & human-readable mirror file (`script.xiyun.md`) alongside `script.json`, featuring a metadata header with character names/aliases and relative `assets/` paths, native 6-block syntax, 2-space multiline continuation (including blank lines), `@Name` inline references, and compact single-line `[构图台] {...}` directives. `QFileSystemWatcher` monitors both project directory and mirror file (surviving atomic `os.replace` on Windows) with 380ms debounce, SHA-256 self-write suppression, empty/malformed-file guards, live open Composition Desk syncing, stable block IDs, TopBar synced indicator, and single-step `Ctrl+Z` undo.
+  - **Auto-Maintained `AGENTS.md` & Skills Directory Handoff**: Automatically writes `<storage_root>/AGENTS.md` documenting directory layout, live hot-reload rules, 6-block syntax, `[构图台]` JSON schema, and prompt rules. The **Copy Local Agent Handoff Prompt** action always includes absolute paths to `AGENTS.md`, `script.xiyun.md`, reference images, and the local `skills/` directory (plus concise list of available Skills even when none are pre-selected).
+  - **Web / App Subscription AI Clipboard Bridge**: Added `#AIBridgeBtn` (`外接` / `Bridge` / `連携`) in the AI composer with a screenshot-safe `PersistentMenu` offering **Copy for Web AI (Script + Skill)** (bundles active scope, Skills, `#1 = <Picture 1>` upload order, rules, quotes, and draft), **Sync from Clipboard to Script…** (reuses `ScriptConvertDialog` with thumbnail preview & Replace/Insert modes), **Open Character Images Folder**, **Open Mirror Script Folder**, and a persisted **Live Mirror File Hot-Reload** toggle (`AppConfig.agent_mirror_hot_reload`, default ON).
+  - **Pure `.txt` Prompt-Only Separation**: Strengthened `AGENTS.md`, local Agent handoff prompt, and Web AI prompt rules so generated `.txt` files / ```` ```prompt ```` blocks contain ONLY copy-ready prompt text (director notes, `<Picture N>` upload reminders, and commentary stay in chat). Single-prompt exports from the built-in AI panel now omit `### [01]` headers (`include_headers=False`).
+- **Visual Composition Desk v3 Studio Inspector Redesign**: Replaced the cramped single vertical column with a pinned 4-tab inspector (`Framing | A Bg | B Subject | C Fg`) showing live layer fill status dots (`●`/`○`), `QStackedWidget` per-tab height sync, unified recessed segmented tracks (`#CompSegTrack`), spacious `2×5` template tiles, `2×4` color-dot visual preset tiles, and an inline `Foreground Ratio` slider on Tab `C` synced bidirectionally with Tab `Framing`.
+- **Multi-State Scene Deletion Confirmation**: Deleting an empty scene deletes immediately; deleting a scene containing child blocks opens a frameless 3-way `StyledChoiceDialog` (**Delete Scene & All N Items** / **Delete Scene Header Only (Keep Items)** / **Cancel**), both undoable in one `Ctrl+Z` step. Automatically closes any open Composition Desk referencing a deleted block and renumbers remaining scenes.
+
+### Changed
+- **Camera Presets & Positive Scriptwriting Rhythm**: Moved `sfx` out of the dropdown preset list into `LEGACY_CAMERA_TAG_KEYS` (preserving 100% backward compatibility for older scripts) and added `pan` (`摇镜` / `Pan` / `パン`) and `tracking` (`跟镜` / `Tracking` / `トラッキング`). Moved sound/SFX slash-command keywords to Direction (`action`). Replaced rigid negative bans in AI scriptwriting guidance with positive structural strengths plus a 5-line silent mixed-rhythm example across `AGENTS.md`, Web AI packs, and the built-in API system prompt. Strict `zh` / `en` / `ja` parity at 630 keys each.
+- **Lossless `[构图台]` Directive Serialization & CJK `@Name` Matching**: Added `serialize_composition_directive()` preserving `show_guides=False`, `fg_ratio=0`, explicit `"visual": "auto"`, and multi-character `extras`; improved `_restore_inline_refs()` to match CJK `@角色名` without requiring a trailing space.
+
+### Fixed
+- **Composition Desk Right-Edge Overflow & Scale-Down Leak**: Clamped `_inspector_host` strictly to viewport width, eliminated right-edge clipping at `1.0x` and `1.25x` UI scale, and added `_clear_layout_recursive()` to prevent nested `QHBoxLayout` badge leaks on `1.25x → 1.0x` scale-down.
+- **Orphaned Composition Desk Startup Guard**: Added `hasattr(self, "_comp_desk")` guards in `_sync_comp_desk_btn()` and `mark_dirty()`.
+
 ## [1.3.0] - 2026-12-22
 
 ### Added

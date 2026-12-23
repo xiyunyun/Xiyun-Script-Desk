@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 from pathlib import Path
 from typing import List, Optional, Tuple
 
-from PySide6.QtCore import QEvent, QRect, Qt, QTimer
+from PySide6.QtCore import QEvent, QFileSystemWatcher, QRect, Qt, QTimer
 from PySide6.QtGui import (
     QAction,
     QCloseEvent,
@@ -33,6 +34,13 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from core.agent_bridge import (
+    align_block_ids,
+    blocks_semantically_equal,
+    compute_file_sha256,
+    parse_mirror_md_to_blocks,
+    write_agent_guide_files,
+)
 from core.ai_parser import parse_ai_text_to_blocks, preserve_composition_specs
 from core.config import ConfigManager
 from core.exporter import compute_script_stats
@@ -96,6 +104,10 @@ class MainWindow(QMainWindow):
         )
         self.storage = StorageManager(storage_root)
         self.storage.ensure_ready()
+        try:
+            write_agent_guide_files(self.storage.storage_root)
+        except OSError:
+            pass
 
         migrated_map = self.storage.migrate_legacy_project_dirs()
         if self.cfg.last_project_id and self.cfg.last_project_id in migrated_map:
@@ -164,6 +176,19 @@ class MainWindow(QMainWindow):
         self._tray_menu: Optional[QMenu] = None
         self._tray_show_action: Optional[QAction] = None
         self._tray_quit_action: Optional[QAction] = None
+
+        self._mirror_watcher = QFileSystemWatcher(self)
+        self._mirror_watcher.fileChanged.connect(self._schedule_mirror_reload_check)
+        self._mirror_watcher.directoryChanged.connect(self._schedule_mirror_reload_check)
+        self._mirror_reload_timer = QTimer(self)
+        self._mirror_reload_timer.setSingleShot(True)
+        self._mirror_reload_timer.setInterval(380)
+        self._mirror_reload_timer.timeout.connect(self._check_external_mirror_change)
+
+        self._external_status_timer = QTimer(self)
+        self._external_status_timer.setSingleShot(True)
+        self._external_status_timer.setInterval(4000)
+        self._external_status_timer.timeout.connect(self._restore_saved_status_after_sync)
 
         self.setMinimumSize(640, 480)
         self._build_ui()
@@ -315,6 +340,7 @@ class MainWindow(QMainWindow):
         self.ai_panel.close_requested.connect(self._on_close_ai_panel)
         self.ai_panel.insert_text_requested.connect(self._on_ai_insert_text)
         self.ai_panel.convert_script_requested.connect(self._on_ai_convert_to_script)
+        self.ai_panel.hot_reload_toggled.connect(self._on_hot_reload_toggled)
 
         self.splitter.addWidget(self.sidebar)
         self.splitter.addWidget(self.editor_canvas)
@@ -770,6 +796,10 @@ class MainWindow(QMainWindow):
     def _sync_comp_desk_btn(self, active_bid: Optional[str] = None) -> None:
         if not hasattr(self, "top_bar"):
             return
+        if hasattr(self, "_comp_desk") and self._comp_desk is not None and self._comp_desk.isVisible():
+            desk_bid = self._comp_desk.current_block_id()
+            if desk_bid and not any(b.id == desk_bid for b in self.project.blocks):
+                self._comp_desk.close()
         bid = active_bid if active_bid is not None else self.editor_canvas.get_active_block_id()
         blk = next((b for b in self.project.blocks if b.id == bid), None) if bid else None
         enabled = blk is not None and blk.type in ("camera", "composition")
@@ -833,6 +863,144 @@ class MainWindow(QMainWindow):
                 self.ai_panel.refresh_context_preview()
         if reset_history:
             self._reset_history_baseline()
+        self._ensure_and_watch_project_mirror()
+
+    def _restore_saved_status_after_sync(self) -> None:
+        if not self._dirty:
+            self.top_bar.set_save_status("topbar.saved")
+
+    def _ensure_and_watch_project_mirror(self) -> None:
+        mirror_path = self.storage.mirror_script_path(self.project.id)
+        if not mirror_path.is_file():
+            try:
+                self.storage.sync_project_mirror(self.project)
+            except OSError:
+                pass
+        self._update_mirror_watcher()
+
+    def _update_mirror_watcher(self) -> None:
+        if not hasattr(self, "_mirror_watcher"):
+            return
+        self._mirror_reload_timer.stop()
+        old_files = self._mirror_watcher.files()
+        if old_files:
+            self._mirror_watcher.removePaths(old_files)
+        old_dirs = self._mirror_watcher.directories()
+        if old_dirs:
+            self._mirror_watcher.removePaths(old_dirs)
+        if not self.cfg.agent_mirror_hot_reload:
+            return
+        proj_dir = self.storage.project_dir(self.project.id)
+        mirror_path = self.storage.mirror_script_path(self.project.id)
+        if proj_dir.is_dir():
+            self._mirror_watcher.addPath(str(proj_dir))
+        if mirror_path.is_file():
+            self._mirror_watcher.addPath(str(mirror_path))
+            if self.storage.last_mirror_hash(self.project.id) is None:
+                digest = compute_file_sha256(mirror_path)
+                if digest is not None:
+                    self.storage.set_last_mirror_hash(self.project.id, digest)
+
+    def _on_hot_reload_toggled(self, enabled: bool) -> None:
+        self.cfg.agent_mirror_hot_reload = bool(enabled)
+        self.config_manager.save()
+        if enabled:
+            self._ensure_and_watch_project_mirror()
+        else:
+            self._update_mirror_watcher()
+
+    def _schedule_mirror_reload_check(self, _path: str = "") -> None:
+        if not self.cfg.agent_mirror_hot_reload:
+            return
+        self._mirror_reload_timer.start()
+
+    def _check_external_mirror_change(self) -> bool:
+        if not self.cfg.agent_mirror_hot_reload:
+            return False
+        mirror_path = self.storage.mirror_script_path(self.project.id)
+        if mirror_path.is_file():
+            m_str = str(mirror_path)
+            if m_str not in self._mirror_watcher.files():
+                self._mirror_watcher.addPath(m_str)
+        else:
+            return False
+
+        try:
+            raw_bytes = mirror_path.read_bytes()
+        except OSError:
+            # File briefly locked by an external Agent; retry once
+            QTimer.singleShot(250, self._check_external_mirror_change)
+            return False
+
+        digest = hashlib.sha256(raw_bytes).hexdigest()
+        if digest == self.storage.last_mirror_hash(self.project.id):
+            return False
+
+        text = raw_bytes.decode("utf-8", errors="replace")
+        if not text.strip():
+            # Guard against empty file mid-write
+            return False
+
+        new_blocks = parse_mirror_md_to_blocks(text, self.project)
+        if not new_blocks:
+            return False
+
+        if blocks_semantically_equal(self.project.blocks, new_blocks):
+            self.storage.set_last_mirror_hash(self.project.id, digest)
+            return False
+
+        self._save_timer.stop()
+        self._record_structural_before()
+        align_block_ids(self.project.blocks, new_blocks)
+        prev_active_id = self.editor_canvas.get_active_block_id()
+        prev_scroll = self.editor_canvas.verticalScrollBar().value()
+
+        self.project.blocks = new_blocks
+        try:
+            self.storage.save_project(self.project, sync_mirror=False)
+            self.storage.set_last_mirror_hash(self.project.id, digest)
+            self._dirty = False
+        except OSError:
+            self.top_bar.set_save_status("topbar.save_failed")
+            return False
+
+        self.editor_canvas.load_project(self.project)
+        if prev_active_id and any(b.id == prev_active_id for b in self.project.blocks):
+            self.editor_canvas.set_active_block(prev_active_id)
+        QTimer.singleShot(
+            0,
+            lambda v=prev_scroll: self.editor_canvas.verticalScrollBar().setValue(
+                min(v, self.editor_canvas.verticalScrollBar().maximum())
+            ),
+        )
+
+        if self._comp_desk is not None and self._comp_desk.isVisible():
+            cur_bid = self._comp_desk.current_block_id()
+            matched = next(
+                ((idx, blk) for idx, blk in enumerate(self.project.blocks) if blk.id == cur_bid),
+                None,
+            )
+            if matched is not None and matched[1].type in ("camera", "composition"):
+                self._comp_desk.open_for_block(self.project, matched[1], matched[0] + 1)
+            else:
+                self._comp_desk.close()
+
+        self._sync_comp_desk_btn()
+        self._update_status_bar()
+        self._sync_committed_after_structural()
+        self.top_bar.update_active_project_summary(
+            self.storage.build_project_summary(self.project)
+        )
+        self._project_list_dirty = True
+        self._refresh_ai_context_if_visible()
+
+        self.top_bar.set_save_status("topbar.synced_external")
+        self._external_status_timer.start()
+        if hasattr(self, "ai_panel") and self.ai_panel.isVisible():
+            self.ai_panel.show_feedback_banner(
+                tr("bridge.hot_reloaded_toast", count=len(new_blocks))
+            )
+        return True
 
     def _refresh_sidebar_and_bindings(self) -> None:
         self.sidebar.set_characters(self.project.characters, self._focused_char_id)
@@ -844,7 +1012,12 @@ class MainWindow(QMainWindow):
 
     def mark_dirty(self) -> None:
         self._dirty = True
+        self._external_status_timer.stop()
         self.top_bar.set_save_status("topbar.saving")
+        if hasattr(self, "_comp_desk") and self._comp_desk is not None and self._comp_desk.isVisible():
+            desk_bid = self._comp_desk.current_block_id()
+            if desk_bid and not any(b.id == desk_bid for b in self.project.blocks):
+                self._comp_desk.close()
         self._stats_timer.start()
         self._save_timer.start()
 
@@ -1035,6 +1208,7 @@ class MainWindow(QMainWindow):
                 clear_pill_cache()
                 self.sidebar.set_characters(self.project.characters, self._focused_char_id)
                 self.editor_canvas.refresh_character_bindings()
+                self._update_mirror_watcher()
             self._dirty = False
             self.top_bar.set_save_status("topbar.saved")
             self._refresh_window_title()
@@ -1064,6 +1238,7 @@ class MainWindow(QMainWindow):
 
         self._typing_timer.stop()
         self._save_timer.stop()
+        self._mirror_reload_timer.stop()
         self._typing_active_key = None
         PersistentOverlay.close_all()
         self.editor_canvas.hide_popups()
@@ -1258,6 +1433,10 @@ class MainWindow(QMainWindow):
         new_root = Path(new_dir_str).resolve()
         self.storage.storage_root = new_root
         self.storage.ensure_ready()
+        try:
+            write_agent_guide_files(new_root)
+        except OSError:
+            pass
         migrated_map = self.storage.migrate_legacy_project_dirs()
         self.cfg.storage_dir = str(new_root)
         clear_avatar_cache()
@@ -1451,6 +1630,8 @@ class MainWindow(QMainWindow):
         self._ai_ctx_timer.stop()
         self._splitter_save_timer.stop()
         self._stats_timer.stop()
+        self._mirror_reload_timer.stop()
+        self._external_status_timer.stop()
         PersistentOverlay.close_all()
         if hasattr(self, "ai_panel"):
             self.ai_panel.dispose()

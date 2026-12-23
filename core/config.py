@@ -49,6 +49,7 @@ class AppConfig:
     ai_include_images: bool = False
     ai_script_edit_mode: bool = False
     ai_active_skill_ids: List[str] = field(default_factory=list)
+    agent_mirror_hot_reload: bool = True
 
     @classmethod
     def from_dict(cls, data: dict) -> "AppConfig":
@@ -135,6 +136,7 @@ class AppConfig:
             ai_include_images=bool(data.get("ai_include_images", False)),
             ai_script_edit_mode=bool(data.get("ai_script_edit_mode", False)),
             ai_active_skill_ids=skill_ids,
+            agent_mirror_hot_reload=bool(data.get("agent_mirror_hot_reload", True)),
         )
 
 

@@ -11,7 +11,13 @@ from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 from core.composition import parse_ai_composition_directive
-from core.i18n import CAMERA_TAG_KEYS, COMPOSITION_TAG_KEYS, SUPPORTED_LANGUAGES, TRANSLATIONS
+from core.i18n import (
+    CAMERA_TAG_KEYS,
+    COMPOSITION_TAG_KEYS,
+    LEGACY_CAMERA_TAG_KEYS,
+    SUPPORTED_LANGUAGES,
+    TRANSLATIONS,
+)
 from core.models import ScriptBlock, ScriptProject
 
 _FENCE_RE = re.compile(r"```([A-Za-z0-9_-]*)[ \t]*\r?\n(.*?)\r?\n?```", re.DOTALL)
@@ -87,7 +93,7 @@ class PromptBlock:
 
 def _build_camera_label_reverse_map() -> Dict[str, str]:
     rev: Dict[str, str] = {}
-    for key in CAMERA_TAG_KEYS:
+    for key in CAMERA_TAG_KEYS + LEGACY_CAMERA_TAG_KEYS:
         rev[key.lower()] = key
         for lang in SUPPORTED_LANGUAGES:
             lbl = TRANSLATIONS.get(lang, {}).get(f"camera.{key}")
@@ -238,11 +244,11 @@ def _restore_inline_refs(text: str, project: ScriptProject, match_plain: bool = 
             if not tok:
                 continue
             escaped = re.escape(tok)
-            result = re.sub(
-                rf"[@＠]{escaped}(?=[\s，。！？；：、,.!?;:)\]]|$)",
-                f"[[ref:{char.id}]]",
-                result,
-            )
+            if tok[-1].isascii() and (tok[-1].isalnum() or tok[-1] == "_"):
+                pattern = rf"[@＠]{escaped}(?![A-Za-z0-9_])"
+            else:
+                pattern = rf"[@＠]{escaped}"
+            result = re.sub(pattern, f"[[ref:{char.id}]]", result)
     if not match_plain:
         return result
 

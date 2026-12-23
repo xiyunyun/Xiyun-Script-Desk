@@ -37,9 +37,9 @@ _CMD_KEYWORDS = {
     "dialogue": ("dialogue", "dial", "d", "台词", "taici"),
     "action": (
         "action", "act", "a", "direction", "dir", "desc", "description", "narration", "note",
-        "动作", "描写", "旁白", "环境", "氛围", "补充", "dongzuo", "miaoxie", "pangbai",
+        "动作", "描写", "旁白", "环境", "氛围", "补充", "音效", "声音", "dongzuo", "miaoxie", "pangbai", "sfx",
     ),
-    "camera": ("camera", "cam", "c", "镜头", "音效", "jingtou", "sfx"),
+    "camera": ("camera", "cam", "c", "镜头", "摇镜", "跟镜", "jingtou"),
     "composition": ("composition", "comp", "frame", "framing", "g", "构图", "構図", "画面", "goutu"),
     "scene": ("scene", "sc", "s", "场景", "changjing"),
 }

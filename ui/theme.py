@@ -568,12 +568,12 @@ def build_stylesheet(theme_name: str, scale: float = 1.0) -> str:
 
     /* Visual Composition Desk */
     #CompDeskSurface {{
-        background-color: {"#22242B" if theme_manager.theme == "dark" else "#FFFFFF"};
-        border: 1px solid {"rgba(255, 255, 255, 0.14)" if theme_manager.theme == "dark" else "rgba(31, 35, 41, 0.18)"};
+        background-color: {"#22242B" if is_dark else "#FFFFFF"};
+        border: 1px solid {"rgba(255, 255, 255, 0.14)" if is_dark else "rgba(31, 35, 41, 0.18)"};
         border-radius: {s(12, 8)}px;
     }}
     #CompDeskHeader {{
-        background-color: {"#1B1D24" if theme_manager.theme == "dark" else "#F7F5EF"};
+        background-color: {"#1B1D24" if is_dark else "#F7F5EF"};
         border-bottom: 1px solid {p.divider};
         border-top-left-radius: {s(11, 7)}px;
         border-top-right-radius: {s(11, 7)}px;
@@ -592,30 +592,145 @@ def build_stylesheet(theme_name: str, scale: float = 1.0) -> str:
         border: 1px solid {p.divider};
         border-radius: {s(10, 6)}px;
     }}
-    #CompSectionCard, #CompSlotCard {{
-        background-color: {p.surface_bg};
-        border: 1px solid {p.divider};
-        border-radius: {s(9, 6)}px;
-    }}
-    #CompSubCharCard {{
+    #CompInspectorPane {{
         background-color: {p.canvas_bg};
         border: 1px solid {p.divider};
-        border-radius: {s(7, 4)}px;
+        border-radius: {s(10, 6)}px;
+    }}
+    #CompTabTrack {{
+        background-color: {p.surface_hover};
+        border: 1px solid {p.divider};
+        border-radius: {s(8, 5)}px;
+    }}
+    QToolButton#CompTabBtn {{
+        background-color: transparent;
+        color: {p.text_secondary};
+        border: 1px solid transparent;
+        border-radius: {s(6, 4)}px;
+        padding: {s(4, 3)}px {s(4, 2)}px;
+        font-size: {sf(11.5)};
+        font-weight: 600;
+    }}
+    QToolButton#CompTabBtn:hover {{
+        color: {p.text_primary};
+    }}
+    QToolButton#CompTabBtn:checked {{
+        background-color: {p.surface_bg};
+        border-color: {p.comp_border};
+        color: {p.comp_tag_text};
+        font-weight: 700;
+    }}
+    #CompSegTrack {{
+        background-color: {p.surface_hover};
+        border: 1px solid {p.divider};
+        border-radius: {s(7, 5)}px;
+    }}
+    QToolButton#CompTrackBtn {{
+        background-color: transparent;
+        color: {p.text_secondary};
+        border: 1px solid transparent;
+        border-radius: {s(5, 3)}px;
+        padding: {s(3, 2)}px {s(5, 3)}px;
+        font-size: {sf(11)};
+        font-weight: 600;
+    }}
+    QToolButton#CompTrackBtn:hover {{
+        color: {p.comp_tag_text};
+    }}
+    QToolButton#CompTrackBtn:checked {{
+        background-color: {p.comp_tag_bg};
+        border-color: {p.comp_tag_text};
+        color: {p.comp_tag_text};
+        font-weight: 700;
+    }}
+    QToolButton#CompTemplateTile {{
+        background-color: {p.surface_bg};
+        color: {p.text_secondary};
+        border: 1px solid {p.divider};
+        border-radius: {s(8, 5)}px;
+        padding: {s(6, 4)}px {s(9, 6)}px;
+        font-size: {sf(11.5)};
+        font-weight: 600;
+        text-align: left;
+    }}
+    QToolButton#CompTemplateTile:hover {{
+        border-color: {p.comp_border};
+        background-color: {p.comp_bg};
+        color: {p.comp_tag_text};
+    }}
+    QToolButton#CompTemplateTile:checked {{
+        background-color: {p.comp_bg};
+        border: 1.5px solid {p.comp_tag_text};
+        color: {p.comp_tag_text};
+        font-weight: 700;
+    }}
+    QToolButton#CompPresetTile {{
+        background-color: {p.surface_bg};
+        color: {p.text_secondary};
+        border: 1px solid {p.divider};
+        border-radius: {s(7, 5)}px;
+        padding: {s(5, 3)}px {s(8, 5)}px;
+        font-size: {sf(11)};
+        font-weight: 500;
+        text-align: left;
+    }}
+    QToolButton#CompPresetTile:hover {{
+        background-color: {p.comp_bg};
+        border-color: {p.comp_border};
+        color: {p.comp_tag_text};
+    }}
+    QToolButton#CompPresetTile:checked {{
+        background-color: {p.comp_tag_bg};
+        border: 1px solid {p.comp_tag_text};
+        color: {p.comp_tag_text};
+        font-weight: 700;
+    }}
+    #CompDivider {{
+        background-color: {p.divider};
+        border: none;
+    }}
+    #CompSubPanel {{
+        background-color: {p.surface_bg};
+        border: 1px solid {p.divider};
+        border-radius: {s(8, 5)}px;
+    }}
+    #CompSectionCard, #CompSlotCard {{
+        background-color: transparent;
+        border: none;
+    }}
+    #CompSubCharCard {{
+        background-color: {p.surface_bg};
+        border: 1px solid {p.divider};
+        border-radius: {s(8, 5)}px;
     }}
     #CompSummaryBox {{
         background-color: {p.canvas_bg};
         border: 1px solid {p.divider};
         border-radius: {s(8, 5)}px;
     }}
+    #CompGroupTitle {{
+        color: {p.text_primary};
+        font-size: {sf(12.5)};
+        font-weight: 700;
+    }}
     #CompSlotTitle {{
         color: {p.text_primary};
         font-size: {sf(12)};
         font-weight: 700;
     }}
-    #CompSubLabel {{
+    #CompFieldLabel, #CompSubLabel {{
         color: {p.text_secondary};
         font-size: {sf(11)};
         font-weight: 600;
+    }}
+    #CompValueBadge {{
+        background-color: {p.comp_bg};
+        color: {p.comp_tag_text};
+        border: 1px solid {p.comp_border};
+        border-radius: {s(5, 3)}px;
+        padding: {s(1)}px {s(6, 4)}px;
+        font-size: {sf(11)};
+        font-weight: 700;
     }}
     #CompHintLabel {{
         color: {p.text_muted};
@@ -626,11 +741,11 @@ def build_stylesheet(theme_name: str, scale: float = 1.0) -> str:
         font-size: {sf(11.5)};
     }}
     QToolButton#CompSegBtn {{
-        background-color: {p.canvas_bg};
+        background-color: {p.surface_bg};
         color: {p.text_secondary};
         border: 1px solid {p.divider};
         border-radius: {s(6, 4)}px;
-        padding: {s(3)}px {s(8)}px;
+        padding: {s(3, 2)}px {s(5, 3)}px;
         font-size: {sf(11)};
         font-weight: 600;
     }}
@@ -663,11 +778,11 @@ def build_stylesheet(theme_name: str, scale: float = 1.0) -> str:
         font-weight: 600;
     }}
     QPushButton#CompCharPickBtn {{
-        background-color: {p.canvas_bg};
+        background-color: {p.surface_bg};
         color: {p.text_primary};
         border: 1px solid {p.divider};
-        border-radius: {s(7, 4)}px;
-        padding: {s(5)}px {s(9)}px;
+        border-radius: {s(8, 5)}px;
+        padding: {s(6, 4)}px {s(10, 6)}px;
         font-size: {sf(11.5)};
         font-weight: 600;
         text-align: left;
@@ -1765,18 +1880,23 @@ def build_stylesheet(theme_name: str, scale: float = 1.0) -> str:
         background-color: {p.topbar_bg};
         border-top: 1px solid {p.divider};
     }}
-    QToolButton#AIContextChip, QToolButton#AIVisionChip, QToolButton#AISkillChip, QToolButton#AIScriptEditChip {{
+    QToolButton#AIContextChip, QToolButton#AIVisionChip, QToolButton#AISkillChip, QToolButton#AIBridgeBtn, QToolButton#AIScriptEditChip {{
         background-color: {p.surface_bg};
         border: 1px solid {p.divider};
         border-radius: {s(10, 6)}px;
-        padding: {s(2, 2)}px {s(8, 5)}px;
+        padding: {s(2, 2)}px {s(7, 5)}px;
         color: {p.text_secondary};
         font-size: {sf(11)};
     }}
-    QToolButton#AIContextChip:hover, QToolButton#AIVisionChip:hover, QToolButton#AISkillChip:hover {{
+    QToolButton#AIContextChip:hover, QToolButton#AIVisionChip:hover, QToolButton#AISkillChip:hover, QToolButton#AIBridgeBtn:hover {{
         border-color: {p.accent};
         color: {p.accent};
         background-color: {p.accent_soft};
+    }}
+    QToolButton#AIBridgeBtn[hotReload="true"] {{
+        border-color: {p.accent};
+        color: {p.accent};
+        font-weight: 600;
     }}
     QToolButton#AIScriptEditChip:hover {{
         border-color: {p.comp_tag_text};

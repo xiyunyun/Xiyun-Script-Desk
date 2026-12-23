@@ -1,7 +1,7 @@
 ﻿; Inno Setup 6 installer script for XiyunScriptDesk (熙云剧本台)
 #define MyAppName "XiyunScriptDesk"
 #define MyAppDisplayName "熙云剧本台"
-#define MyAppVersion "1.3.0"
+#define MyAppVersion "1.4.0"
 #define MyAppPublisher "Xiyun"
 #define MyAppURL "https://github.com/xiyunyun/Xiyun-Script-Desk"
 #define MyAppExeName "XiyunScriptDesk.exe"

@@ -8,7 +8,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
-from core.i18n import CAMERA_TAG_KEYS, COMPOSITION_TAG_KEYS, TRANSLATIONS, i18n
+from core.i18n import (
+    CAMERA_TAG_KEYS,
+    COMPOSITION_TAG_KEYS,
+    LEGACY_CAMERA_TAG_KEYS,
+    TRANSLATIONS,
+    i18n,
+)
 from core.models import ScriptProject
 
 INLINE_REF_RE = re.compile(r"\[\[ref:([A-Za-z0-9_-]+)\]\]")
@@ -38,7 +44,7 @@ def _tr_lang(key: str, lang: str) -> str:
 
 
 def _camera_tag_for_lang(tag_key: str, lang: str) -> str:
-    if tag_key in CAMERA_TAG_KEYS:
+    if tag_key in CAMERA_TAG_KEYS or tag_key in LEGACY_CAMERA_TAG_KEYS:
         return _tr_lang(f"camera.{tag_key}", lang)
     return tag_key
 

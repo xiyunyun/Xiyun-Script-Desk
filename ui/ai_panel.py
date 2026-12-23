@@ -9,9 +9,10 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
 import shiboken6
-from PySide6.QtCore import QEvent, QObject, QPoint, QRect, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QObject, QPoint, QRect, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import (
     QColor,
+    QDesktopServices,
     QFocusEvent,
     QFontMetrics,
     QInputMethodEvent,
@@ -38,6 +39,12 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from core.agent_bridge import (
+    MIRROR_FILENAME,
+    build_local_agent_handoff_prompt,
+    build_web_ai_clipboard_pack,
+    write_agent_guide_files,
+)
 from core.ai_client import AIClientService, AIProfile
 from core.ai_context import (
     ImageCandidates,
@@ -53,6 +60,7 @@ from core.ai_parser import (
     PromptBlock,
     export_prompts_to_txt,
     extract_prompt_blocks,
+    parse_ai_text_to_blocks,
     split_markdown_and_prompt_segments,
 )
 from core.ai_sessions import (
@@ -1667,6 +1675,7 @@ class AIAssistantPanel(QFrame):
     close_requested = Signal()
     insert_text_requested = Signal(str)
     convert_script_requested = Signal(str, str, str)
+    hot_reload_toggled = Signal(bool)
 
     def __init__(
         self,
@@ -1897,6 +1906,17 @@ class AIAssistantPanel(QFrame):
         self.vision_chip.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         self.vision_chip.clicked.connect(self._show_ref_image_picker)
 
+        self.bridge_btn = QToolButton(self._composer)
+        self.bridge_btn.setObjectName("AIBridgeBtn")
+        self.bridge_btn.setProperty(
+            "hotReload",
+            "true" if self._config_manager.config.agent_mirror_hot_reload else "false",
+        )
+        self.bridge_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.bridge_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.bridge_btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.bridge_btn.clicked.connect(self._show_bridge_menu)
+
         self.script_edit_chip = QToolButton(self._composer)
         self.script_edit_chip.setObjectName("AIScriptEditChip")
         self.script_edit_chip.setCheckable(True)
@@ -1908,6 +1928,7 @@ class AIAssistantPanel(QFrame):
 
         top_row.addWidget(self.add_skill_btn)
         top_row.addWidget(self.vision_chip)
+        top_row.addWidget(self.bridge_btn)
         top_row.addStretch(1)
         top_row.addWidget(self.script_edit_chip)
         c_lay.addLayout(top_row)
@@ -3097,6 +3118,162 @@ class AIAssistantPanel(QFrame):
         dlg.skills_changed.connect(self.reload_skills)
         dlg.exec()
 
+    # ---- Subscription AI / External Agent Bridge (Plan A + Plan B) ----
+
+    def _refresh_bridge_btn_style(self) -> None:
+        enabled = bool(self._config_manager.config.agent_mirror_hot_reload)
+        val = "true" if enabled else "false"
+        if self.bridge_btn.property("hotReload") != val:
+            self.bridge_btn.setProperty("hotReload", val)
+            self.bridge_btn.style().unpolish(self.bridge_btn)
+            self.bridge_btn.style().polish(self.bridge_btn)
+        p = theme_manager.palette
+        ic_sm = theme_manager.scaled(12, 10)
+        self.bridge_btn.setIconSize(QSize(ic_sm, ic_sm))
+        self.bridge_btn.setIcon(
+            get_icon("link", p.accent if enabled else p.text_secondary, ic_sm, self)
+        )
+
+    def _show_bridge_menu(self) -> None:
+        def _populate(menu: PersistentMenu) -> None:
+            p = theme_manager.palette
+            ic_sz = theme_manager.scaled(13, 11)
+            menu.add_section(tr("bridge.section_web"))
+            menu.add_item(
+                tr("bridge.copy_web_pack"),
+                callback=self._on_copy_web_ai_pack,
+                icon=get_icon("copy", p.text_secondary, ic_sz, self),
+                tooltip=tr("bridge.copy_web_pack_tip"),
+            )
+            menu.add_item(
+                tr("bridge.sync_from_clipboard"),
+                callback=self._on_sync_from_clipboard,
+                icon=get_icon("insert_below", p.accent, ic_sz, self),
+                tooltip=tr("bridge.sync_from_clipboard_tip"),
+            )
+            menu.add_item(
+                tr("bridge.open_assets_folder"),
+                callback=self._on_open_assets_folder,
+                icon=get_icon("folder", p.text_secondary, ic_sz, self),
+            )
+            menu.add_separator()
+            menu.add_section(tr("bridge.section_local_agent"))
+            menu.add_item(
+                tr("bridge.copy_local_agent_prompt"),
+                callback=self._on_copy_local_agent_handoff,
+                icon=get_icon("sparkles", p.accent, ic_sz, self),
+                tooltip=tr("bridge.copy_local_agent_prompt_tip"),
+            )
+            menu.add_item(
+                tr("bridge.open_mirror_folder"),
+                callback=self._on_open_mirror_folder,
+                icon=get_icon("external_link", p.text_secondary, ic_sz, self),
+            )
+            menu.add_item(
+                tr("bridge.toggle_hot_reload"),
+                callback=self._on_toggle_hot_reload,
+                checkable=True,
+                checked=bool(self._config_manager.config.agent_mirror_hot_reload),
+            )
+
+        PersistentMenu.toggle_for(
+            self.bridge_btn,
+            _populate,
+            prefer_above=True,
+            min_width=270,
+            max_width=360,
+            offset_y=6,
+        )
+
+    def _on_copy_web_ai_pack(self) -> None:
+        self._prune_selected_image_refs()
+        prof = self.active_profile()
+        pack_text, meta = build_web_ai_clipboard_pack(
+            project=self._get_project(),
+            storage=self._get_storage(),
+            active_block_id=self._get_active_block_id(),
+            scope=self._config_manager.config.ai_context_scope,
+            pinned_scene_id=self._pinned_scene_id,
+            selected_skills=self.active_skills(),
+            selected_image_refs=list(self._selected_image_refs) or None,
+            user_draft=self.chat_input.toPlainText().strip(),
+            quoted_text=self._quoted_text,
+            script_edit=self.script_edit_chip.isChecked(),
+            extra_system_prompt=(prof.system_prompt_extra if prof is not None else ""),
+            lang=i18n.language,
+        )
+        QApplication.clipboard().setText(pack_text)
+        self.show_feedback_banner(
+            tr(
+                "bridge.copied_web_pack_toast",
+                chars=meta["char_count"],
+                skills=meta["skill_count"],
+                refs=meta["ref_count"],
+            )
+        )
+
+    def _on_sync_from_clipboard(self) -> None:
+        raw = QApplication.clipboard().text() or ""
+        if not raw.strip() or not parse_ai_text_to_blocks(raw, self._get_project()):
+            self.show_feedback_banner(tr("bridge.clipboard_empty_warn"))
+            return
+        self._emit_convert_request(raw)
+
+    def _on_open_assets_folder(self) -> None:
+        storage = self._get_storage()
+        project = self._get_project()
+        assets_dir = storage.assets_dir(project.id)
+        assets_dir.mkdir(parents=True, exist_ok=True)
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(assets_dir)))
+
+    def _on_copy_local_agent_handoff(self) -> None:
+        storage = self._get_storage()
+        project = self._get_project()
+        try:
+            write_agent_guide_files(storage.storage_root)
+            storage.sync_project_mirror(project)
+        except OSError:
+            pass
+        self._prune_selected_image_refs()
+        prompt = build_local_agent_handoff_prompt(
+            project=project,
+            storage=storage,
+            active_block_id=self._get_active_block_id(),
+            scope=self._config_manager.config.ai_context_scope,
+            pinned_scene_id=self._pinned_scene_id,
+            selected_skills=self.active_skills(),
+            selected_image_refs=list(self._selected_image_refs) or None,
+            user_draft=self.chat_input.toPlainText().strip(),
+            quoted_text=self._quoted_text,
+            script_edit=self.script_edit_chip.isChecked(),
+            lang=i18n.language,
+            all_skills=self._skills,
+        )
+        QApplication.clipboard().setText(prompt)
+        self.show_feedback_banner(tr("bridge.copied_local_agent_toast", file=MIRROR_FILENAME))
+
+    def _on_open_mirror_folder(self) -> None:
+        storage = self._get_storage()
+        project = self._get_project()
+        try:
+            write_agent_guide_files(storage.storage_root)
+            storage.sync_project_mirror(project)
+        except OSError:
+            pass
+        proj_dir = storage.project_dir(project.id)
+        proj_dir.mkdir(parents=True, exist_ok=True)
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(proj_dir)))
+
+    def _on_toggle_hot_reload(self) -> None:
+        new_val = not bool(self._config_manager.config.agent_mirror_hot_reload)
+        self._config_manager.config.agent_mirror_hot_reload = new_val
+        self._config_manager.save()
+        self._refresh_bridge_btn_style()
+        self.hot_reload_toggled.emit(new_val)
+        self.show_feedback_banner(
+            tr("bridge.hot_reload_on_toast" if new_val else "bridge.hot_reload_off_toast")
+        )
+
     # ---- Sending & Streaming ----
 
     def _emit_convert_request(self, raw_text: str) -> None:
@@ -3129,6 +3306,7 @@ class AIAssistantPanel(QFrame):
                 "   - `[台词] 角色名（神态）：台词内容`\n"
                 "   - `[正文] 叙述段落`\n"
                 "   正文中提及角色时写 `@角色名`；简短改动说明放在 ` ```script ` 代码块之外。\n"
+                "   **编排节奏建议**：充分发挥 6 类块的各自优势交替排布（即便是纯视觉/无台词戏，也可省略 `[台词]` 后自然穿插 `[镜头]` 交代运镜、`[构图]` 锚定关键空间、`[描写]` 刻画微动作/光影与声效、`[正文]` 做情绪留白），`[构图台]` 优先配在关键调度画面下，使节奏有主次和呼吸感。\n"
                 "6. **`[构图台]` 自动同步规则（重要）**：每当你新增或改写 `[镜头 · ...]` / `[构图 · ...]` 行，并且剧本里涉及可视化构图、人物站位、入镜占比、多人同框或前景/背景设计时，请紧跟在该行正下方输出一行单行 JSON `[构图台] {...}`，软件会自动据此生成/同步构图台画面！\n"
                 "   字段说明：\n"
                 "   - `template`: `rule_of_thirds | center | symmetry | foreground_frame | over_shoulder | negative_space | low_angle | high_angle | pov | diagonal`\n"
@@ -3406,7 +3584,7 @@ class AIAssistantPanel(QFrame):
         if not picked:
             return
         try:
-            export_prompts_to_txt(Path(picked), blocks, include_headers=True)
+            export_prompts_to_txt(Path(picked), blocks, include_headers=(len(blocks) > 1))
             self.show_feedback_banner(tr("ai.export_prompts_done", count=len(blocks), path=picked))
         except OSError as exc:
             self.show_feedback_banner(tr("ai.export_prompts_fail", error=str(exc)))
@@ -3423,6 +3601,8 @@ class AIAssistantPanel(QFrame):
         self.delete_session_btn.setToolTip(tr("ai.session_delete_tip"))
         self.add_skill_btn.setText(f" {tr('ai.add_skill_btn')}")
         self.add_skill_btn.setToolTip(tr("ai.add_skill_tip"))
+        self.bridge_btn.setText(f" {tr('bridge.btn_label')}")
+        self.bridge_btn.setToolTip(tr("bridge.btn_tip"))
         self.script_edit_chip.setText(f" {tr('ai.script_edit_chip')}")
         self.script_edit_chip.setToolTip(tr("ai.script_edit_tip"))
         self._update_vision_tooltip()
@@ -3468,6 +3648,7 @@ class AIAssistantPanel(QFrame):
         self.add_skill_btn.setIconSize(QSize(ic_sm, ic_sm))
         self.add_skill_btn.setIcon(get_icon("plus", p.text_secondary, ic_sm, self))
         self._refresh_ref_image_ui()
+        self._refresh_bridge_btn_style()
         self.script_edit_chip.setIconSize(QSize(ic_sm, ic_sm))
         self.script_edit_chip.setIcon(
             get_icon("edit", p.comp_tag_text if self.script_edit_chip.isChecked() else p.text_secondary, ic_sm, self)

@@ -36,6 +36,7 @@ from ui.icons import get_icon
 from ui.theme import get_character_color, theme_manager
 from ui.widgets.avatar_label import AvatarLabel
 from ui.widgets.block_card import BLOCK_DRAG_MIME, BlockCard
+from ui.widgets.custom_dialogs import StyledChoiceDialog
 from ui.widgets.hover_button import HoverIconButton
 from ui.widgets.popup_menu import BlockTypePopup, CharacterMentionPopup
 
@@ -1178,7 +1179,7 @@ class EditorCanvas(QWidget):
         card = self._cards_by_id.get(block_id)
         if card is None or not card.is_empty():
             return
-        self.delete_block(block_id)
+        self._on_delete_block_requested(block_id)
 
     def _navigate_adjacent(self, block_id: str, delta: int) -> None:
         idx = next((i for i, c in enumerate(self._cards) if c.block.id == block_id), -1)
@@ -1333,7 +1334,7 @@ class EditorCanvas(QWidget):
         card.escape_pressed.connect(self._on_card_escape)
         card.type_change_requested.connect(self.change_block_type)
         card.character_change_requested.connect(self.set_block_character)
-        card.delete_requested.connect(self.delete_block)
+        card.delete_requested.connect(self._on_delete_block_requested)
         card.move_up_requested.connect(lambda bid: self.move_block(bid, -1))
         card.move_down_requested.connect(lambda bid: self.move_block(bid, 1))
         card.insert_after_requested.connect(self._on_insert_after)
@@ -1596,6 +1597,90 @@ class EditorCanvas(QWidget):
         self.typing_activity.emit(block_id, field_name)
         self.project_modified.emit()
 
+    def _get_scene_span(self, block_id: str) -> Optional[Tuple[int, int, str]]:
+        """Return (start_idx, end_idx, scene_label) if block_id is a scene block, else None."""
+        if self._project is None:
+            return None
+        blocks = self._project.blocks
+        idx = next((i for i, b in enumerate(blocks) if b.id == block_id), -1)
+        if idx < 0 or blocks[idx].type != "scene":
+            return None
+        scene_num = sum(1 for i in range(idx + 1) if blocks[i].type == "scene")
+        end_idx = idx + 1
+        while end_idx < len(blocks) and blocks[end_idx].type != "scene":
+            end_idx += 1
+        loc = (blocks[idx].scene_location or "").strip()
+        label = f"S{scene_num:02d} · {loc}" if loc else f"S{scene_num:02d}"
+        return (idx, end_idx, label)
+
+    def _on_delete_block_requested(self, block_id: str) -> None:
+        span = self._get_scene_span(block_id)
+        if span is None:
+            self.delete_block(block_id, record_history=True)
+            return
+        start_idx, end_idx, scene_label = span
+        child_count = end_idx - start_idx - 1
+        if child_count <= 0:
+            self.delete_block(block_id, record_history=True)
+            return
+        choice = StyledChoiceDialog.choose(
+            self.window(),
+            tr("scene.delete_confirm_title"),
+            tr("scene.delete_confirm_body", scene=scene_label, count=child_count),
+            [
+                ("delete_all", tr("scene.delete_all_btn", count=child_count), "danger"),
+                ("delete_header", tr("scene.delete_header_only_btn"), "normal"),
+                ("cancel", tr("common.cancel"), "normal"),
+            ],
+        )
+        if choice == "delete_all":
+            self.delete_scene_with_contents(block_id, record_history=True)
+        elif choice == "delete_header":
+            self.delete_block(block_id, record_history=True)
+
+    def delete_scene_with_contents(self, block_id: str, record_history: bool = True) -> int:
+        """Delete a scene header together with all child blocks belonging to it in one undo step."""
+        if self._project is None:
+            return 0
+        span = self._get_scene_span(block_id)
+        if span is None:
+            return 0
+        start_idx, end_idx, _scene_label = span
+
+        if record_history:
+            self.before_structural_change.emit()
+        self.hide_popups()
+
+        removed_ids = {b.id for b in self._project.blocks[start_idx:end_idx]}
+        del self._project.blocks[start_idx:end_idx]
+        removed_cards = self._cards[start_idx:end_idx]
+        del self._cards[start_idx:end_idx]
+        for card in removed_cards:
+            self._cards_by_id.pop(card.block.id, None)
+            self._collapsed_scenes.discard(card.block.id)
+            card.dispose()
+            card.hide()
+            card.setParent(None)
+            card.deleteLater()
+
+        self._sync_scene_groups()
+        self.refresh_scene_numbers()
+        self._update_empty_hint()
+        self.apply_view_filters()
+
+        if self._active_block_id in removed_ids:
+            self._active_block_id = None
+            if self._cards:
+                neighbor = self._cards[start_idx - 1] if start_idx > 0 else self._cards[0]
+                self.set_active_block(neighbor.block.id)
+                neighbor.focus_primary_input(cursor_at_end=(start_idx > 0))
+            else:
+                self.active_block_changed.emit(None)
+        self._refresh_add_bar_hint()
+
+        self.project_modified.emit()
+        return end_idx - start_idx
+
     def delete_block(self, block_id: str, record_history: bool = True) -> bool:
         if self._project is None or block_id not in self._cards_by_id:
             return False
@@ -1627,6 +1712,8 @@ class EditorCanvas(QWidget):
                 neighbor = self._cards[idx - 1] if idx > 0 else self._cards[0]
                 self.set_active_block(neighbor.block.id)
                 neighbor.focus_primary_input(cursor_at_end=(idx > 0))
+            else:
+                self.active_block_changed.emit(None)
         self._refresh_add_bar_hint()
 
         self.project_modified.emit()

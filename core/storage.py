@@ -14,6 +14,11 @@ from typing import Dict, List, Optional, Tuple
 
 from PIL import Image, UnidentifiedImageError
 
+from core.agent_bridge import (
+    MIRROR_FILENAME,
+    atomic_write_text_with_hash,
+    serialize_project_to_mirror_md,
+)
 from core.config import atomic_write_json
 from core.models import SUPPORTED_IMAGE_EXTS, CharacterAsset, ScriptProject
 from core.paths import ensure_storage_layout, is_dir_writable, is_same_or_subpath
@@ -101,6 +106,7 @@ class StorageManager:
     def __init__(self, storage_root: Path) -> None:
         self._storage_root = Path(storage_root).resolve()
         self._projects_dir_norm = os.path.normcase(os.path.normpath(str(self.projects_dir)))
+        self._last_mirror_hashes: Dict[str, str] = {}
 
     @property
     def storage_root(self) -> Path:
@@ -123,6 +129,23 @@ class StorageManager:
 
     def script_path(self, project_id: str) -> Path:
         return self.project_dir(project_id) / "script.json"
+
+    def mirror_script_path(self, project_id: str) -> Path:
+        return self.project_dir(project_id) / MIRROR_FILENAME
+
+    def last_mirror_hash(self, project_id: str) -> Optional[str]:
+        return self._last_mirror_hashes.get(project_id)
+
+    def set_last_mirror_hash(self, project_id: str, digest: str) -> None:
+        self._last_mirror_hashes[project_id] = digest
+
+    def sync_project_mirror(self, project: ScriptProject) -> Tuple[Path, str]:
+        """Write AI/human-readable mirror `script.xiyun.md` atomically and cache its SHA-256."""
+        mirror_path = self.mirror_script_path(project.id)
+        md_text = serialize_project_to_mirror_md(project, self)
+        digest = atomic_write_text_with_hash(mirror_path, md_text)
+        self._last_mirror_hashes[project.id] = digest
+        return (mirror_path, digest)
 
     def assets_dir(self, project_id: str) -> Path:
         return self.project_dir(project_id) / "assets"
@@ -329,6 +352,8 @@ class StorageManager:
                 new_id = new_folder
 
         project.id = new_id
+        if new_id != old_id:
+            self._last_mirror_hashes.pop(old_id, None)
         self.save_project(project)
         return (old_id, new_id)
 
@@ -375,11 +400,13 @@ class StorageManager:
         except (OSError, json.JSONDecodeError, ValueError):
             return None
 
-    def save_project(self, project: ScriptProject) -> None:
+    def save_project(self, project: ScriptProject, sync_mirror: bool = True) -> None:
         project.updated_at = time.time()
         proj_dir = self.project_dir(project.id)
         (proj_dir / "assets").mkdir(parents=True, exist_ok=True)
         atomic_write_json(proj_dir / "script.json", project.to_dict())
+        if sync_mirror:
+            self.sync_project_mirror(project)
 
     def delete_project(self, project_id: str) -> bool:
         proj_dir = self.project_dir(project_id)
