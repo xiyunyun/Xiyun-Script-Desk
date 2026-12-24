@@ -36,6 +36,7 @@ class TopBar(QFrame):
     project_selected = Signal(str)
     project_switcher_about_to_open = Signal()
     new_project_clicked = Signal()
+    duplicate_project_clicked = Signal(str) # project_id
     rename_project_clicked = Signal(str)    # project_id
     delete_project_clicked = Signal(str)    # project_id
     dialogue_only_toggled = Signal(bool)
@@ -68,6 +69,7 @@ class TopBar(QFrame):
         self.switcher_popup.hide()
         self.switcher_popup.project_selected.connect(self.project_selected.emit)
         self.switcher_popup.new_project_requested.connect(self.new_project_clicked.emit)
+        self.switcher_popup.duplicate_project_requested.connect(self.duplicate_project_clicked.emit)
         self.switcher_popup.rename_project_requested.connect(self.rename_project_clicked.emit)
         self.switcher_popup.delete_project_requested.connect(self.delete_project_clicked.emit)
 

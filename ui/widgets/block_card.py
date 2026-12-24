@@ -660,9 +660,8 @@ class BlockCard(QFrame):
 
         self.scene_location_edit = QLineEdit(self)
         self.scene_location_edit.setObjectName("SceneMetaInput")
-        self.scene_location_edit.setMinimumWidth(72)
-        self.scene_location_edit.setMaximumWidth(210)
         self.scene_location_edit.setText(self.block.scene_location)
+        self.scene_location_edit.setCursorPosition(0)
         self.scene_location_edit.textChanged.connect(self._on_scene_location_changed)
         self.scene_location_edit.installEventFilter(self)
         outer.addWidget(self.scene_location_edit, 0, Qt.AlignmentFlag.AlignVCenter)
@@ -673,9 +672,8 @@ class BlockCard(QFrame):
 
         self.scene_time_edit = QLineEdit(self)
         self.scene_time_edit.setObjectName("SceneMetaInput")
-        self.scene_time_edit.setMinimumWidth(60)
-        self.scene_time_edit.setMaximumWidth(120)
         self.scene_time_edit.setText(self.block.scene_time)
+        self.scene_time_edit.setCursorPosition(0)
         self.scene_time_edit.textChanged.connect(self._on_scene_time_changed)
         self.scene_time_edit.installEventFilter(self)
         outer.addWidget(self.scene_time_edit, 0, Qt.AlignmentFlag.AlignVCenter)
@@ -683,10 +681,71 @@ class BlockCard(QFrame):
         self.scene_line = QFrame(self)
         self.scene_line.setObjectName("SceneDividerLine")
         self.scene_line.setFixedHeight(1)
+        self.scene_line.setMinimumWidth(0)
         self.scene_line.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         outer.addWidget(self.scene_line, 1, Qt.AlignmentFlag.AlignVCenter)
 
         self._build_right_controls(outer, Qt.AlignmentFlag.AlignVCenter)
+        self._fit_scene_meta_widths()
+
+    def _fit_scene_meta_widths(self) -> None:
+        if (
+            self.block.type != "scene"
+            or self.scene_location_edit is None
+            or self.scene_time_edit is None
+        ):
+            return
+        s = theme_manager.scaled
+        loc_edit = self.scene_location_edit
+        time_edit = self.scene_time_edit
+        loc_edit.ensurePolished()
+        time_edit.ensurePolished()
+
+        loc_text = loc_edit.text()
+        time_text = time_edit.text()
+        loc_edit.setToolTip(loc_text.strip())
+        time_edit.setToolTip(time_text.strip())
+
+        loc_sample = loc_text or loc_edit.placeholderText()
+        time_sample = time_text or time_edit.placeholderText()
+        want_loc = max(s(76, 58), loc_edit.fontMetrics().horizontalAdvance(loc_sample) + s(26, 20))
+        want_time = max(s(64, 50), time_edit.fontMetrics().horizontalAdvance(time_sample) + s(26, 20))
+
+        if self.width() > 0:
+            reserved = s(48, 36)
+            for w in (
+                self.drag_handle,
+                self.scene_pill,
+                getattr(self, "scene_sep_label", None),
+                self.more_btn,
+                self.delete_btn,
+            ):
+                if w is not None:
+                    reserved += max(w.width(), w.sizeHint().width())
+            budget = max(s(160, 120), self.width() - reserved)
+        else:
+            budget = s(640, 420)
+
+        if want_loc + want_time <= budget:
+            loc_w = want_loc
+            time_w = want_time
+        else:
+            min_loc = s(64, 48)
+            min_time = s(64, 48)
+            ratio = want_loc / max(1, want_loc + want_time)
+            ratio = max(0.35, min(0.72, ratio))
+            loc_w = max(min_loc, min(budget - min_time, int(round(budget * ratio))))
+            time_w = max(min_time, budget - loc_w)
+
+        if loc_edit.minimumWidth() != loc_w or loc_edit.maximumWidth() != loc_w:
+            loc_edit.setFixedWidth(int(loc_w))
+        if time_edit.minimumWidth() != time_w or time_edit.maximumWidth() != time_w:
+            time_edit.setFixedWidth(int(time_w))
+
+    def resizeEvent(self, event) -> None:  # type: ignore[override]
+        super().resizeEvent(event)
+        if self.block.type == "scene":
+            self._fit_scene_meta_widths()
 
     def eventFilter(self, watched, event) -> bool:  # type: ignore[override]
         etype = event.type()
@@ -712,6 +771,8 @@ class BlockCard(QFrame):
             if watched is self.emotion_edit:
                 from PySide6.QtCore import QTimer
                 QTimer.singleShot(0, self._update_emotion_visibility)
+            if watched in (self.scene_location_edit, self.scene_time_edit) and isinstance(watched, QLineEdit):
+                watched.setCursorPosition(0)
             if self.camera_pill is not None and watched is self.camera_pill.edit:
                 self.camera_pill.set_focused_visual(False)
             if self.composition_pill is not None and watched is self.composition_pill.edit:
@@ -924,6 +985,7 @@ class BlockCard(QFrame):
         if self._syncing:
             return
         self.block.scene_location = text
+        self._fit_scene_meta_widths()
         self.content_changed.emit(self.block.id)
         self.field_edited.emit(self.block.id, "scene_location")
 
@@ -931,6 +993,7 @@ class BlockCard(QFrame):
         if self._syncing:
             return
         self.block.scene_time = text
+        self._fit_scene_meta_widths()
         self.content_changed.emit(self.block.id)
         self.field_edited.emit(self.block.id, "scene_time")
 
@@ -1313,6 +1376,7 @@ class BlockCard(QFrame):
                 self.scene_location_edit.setPlaceholderText(tr("block.placeholder.scene_location"))
             if self.scene_time_edit is not None:
                 self.scene_time_edit.setPlaceholderText(tr("block.placeholder.scene_time"))
+            self._fit_scene_meta_widths()
 
     def apply_theme(self, *_: object) -> None:
         p = theme_manager.palette
@@ -1390,14 +1454,9 @@ class BlockCard(QFrame):
                 self.comp_thumb.apply_scale()
                 self.refresh_composition_thumb()
         elif self.block.type == "scene":
-            if self.scene_location_edit is not None:
-                self.scene_location_edit.setMinimumWidth(s(76, 56))
-                self.scene_location_edit.setMaximumWidth(s(240, 150))
-            if self.scene_time_edit is not None:
-                self.scene_time_edit.setMinimumWidth(s(64, 48))
-                self.scene_time_edit.setMaximumWidth(s(140, 90))
             if hasattr(self, "scene_sep_label"):
                 self.scene_sep_label.setStyleSheet(f"color: {p.text_muted}; font-weight: 700;")
+            self._fit_scene_meta_widths()
 
         if self.text_edit is not None:
             self.text_edit.recalculate_height()

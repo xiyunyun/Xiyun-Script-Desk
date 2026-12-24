@@ -31,6 +31,7 @@ class _ProjectPreviewCard(QFrame):
     """Clickable project item showing full title, snippet preview, used images, rename & delete."""
 
     selected = Signal(str)
+    duplicate_clicked = Signal(str)
     rename_clicked = Signal(str)
     delete_clicked = Signal(str)
 
@@ -69,6 +70,13 @@ class _ProjectPreviewCard(QFrame):
         )
         title_lbl.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         header.addWidget(title_lbl, 1)
+
+        self.duplicate_btn = HoverIconButton(
+            "copy", size=13, normal_color_attr="text_muted", hover_color_attr="accent", parent=self
+        )
+        self.duplicate_btn.setToolTip(tr("project.duplicate"))
+        self.duplicate_btn.clicked.connect(lambda: self.duplicate_clicked.emit(self.summary.id))
+        header.addWidget(self.duplicate_btn, 0, Qt.AlignmentFlag.AlignTop)
 
         self.rename_btn = HoverIconButton(
             "edit", size=13, normal_color_attr="text_muted", hover_color_attr="accent", parent=self
@@ -139,13 +147,14 @@ class _ProjectPreviewCard(QFrame):
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:  # type: ignore[override]
         if event.button() == Qt.MouseButton.LeftButton:
             child = self.childAt(event.position().toPoint())
-            if child not in (self.rename_btn, self.delete_btn):
+            if child not in (self.duplicate_btn, self.rename_btn, self.delete_btn):
                 self.selected.emit(self.summary.id)
                 event.accept()
                 return
         super().mouseReleaseEvent(event)
 
     def dispose(self) -> None:
+        self.duplicate_btn.dispose()
         self.rename_btn.dispose()
         self.delete_btn.dispose()
 
@@ -155,6 +164,7 @@ class ProjectSwitcherPopup(PersistentOverlay):
 
     project_selected = Signal(str)
     new_project_requested = Signal()
+    duplicate_project_requested = Signal(str)
     rename_project_requested = Signal(str)
     delete_project_requested = Signal(str)
 
@@ -224,6 +234,10 @@ class ProjectSwitcherPopup(PersistentOverlay):
         self.dismiss_tree()
         self.project_selected.emit(project_id)
 
+    def _on_duplicate(self, project_id: str) -> None:
+        self.dismiss_tree()
+        self.duplicate_project_requested.emit(project_id)
+
     def _on_rename(self, project_id: str) -> None:
         self.dismiss_tree()
         self.rename_project_requested.emit(project_id)
@@ -270,6 +284,7 @@ class ProjectSwitcherPopup(PersistentOverlay):
         for summary in projects:
             card = _ProjectPreviewCard(summary, is_active=(summary.id == active_id), parent=self._list_host)
             card.selected.connect(self._on_select)
+            card.duplicate_clicked.connect(self._on_duplicate)
             card.rename_clicked.connect(self._on_rename)
             card.delete_clicked.connect(self._on_delete)
             self._list_layout.addWidget(card)

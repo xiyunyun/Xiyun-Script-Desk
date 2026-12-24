@@ -62,6 +62,7 @@ from ui.update_dialog import UpdateDialog
 from ui.widgets.avatar_label import clear_avatar_cache
 from ui.widgets.backdrop_overlay import WindowBackdropOverlay
 from ui.widgets.custom_dialogs import (
+    DuplicateProjectDialog,
     StyledChoiceDialog,
     StyledInputDialog,
     StyledMessageDialog,
@@ -277,6 +278,7 @@ class MainWindow(QMainWindow):
         self.top_bar.project_selected.connect(self._on_project_selected)
         self.top_bar.project_switcher_about_to_open.connect(self._ensure_project_list_fresh)
         self.top_bar.new_project_clicked.connect(self._on_new_project)
+        self.top_bar.duplicate_project_clicked.connect(self._on_duplicate_project)
         self.top_bar.rename_project_clicked.connect(self._on_rename_project)
         self.top_bar.delete_project_clicked.connect(self._on_delete_project)
         self.top_bar.composition_desk_clicked.connect(lambda: self._on_open_composition_desk(""))
@@ -1182,6 +1184,53 @@ class MainWindow(QMainWindow):
         for entry in self.history._redo_stack:
             if entry.project_snapshot.id != new_id:
                 entry.project_snapshot.id = new_id
+
+    def _on_duplicate_project(self, project_id: str = "") -> None:
+        target_id = project_id or self.project.id
+        if target_id == self.project.id:
+            self._commit_pending_typing()
+            self.flush_save()
+            target_proj = self.project
+        else:
+            loaded = self.storage.load_project(target_id)
+            if loaded is None:
+                return
+            target_proj = loaded
+
+        res = DuplicateProjectDialog.prompt(
+            self,
+            source_title=target_proj.title,
+            char_count=len(target_proj.characters),
+            block_count=len(target_proj.blocks),
+        )
+        if res is None:
+            return
+        new_title, include_blocks = res
+        try:
+            created = self.storage.duplicate_project(
+                target_id,
+                new_title,
+                include_script_blocks=include_blocks,
+            )
+        except OSError:
+            created = None
+        if created is None:
+            StyledMessageDialog.warning(
+                self,
+                tr("common.warning"),
+                tr("project.duplicate_failed"),
+            )
+            return
+
+        PersistentOverlay.close_all()
+        self.storage.cleanup_orphan_assets(self.project)
+        clear_avatar_cache()
+        clear_pill_cache()
+        self.project = created
+        self._focused_char_id = None
+        self.cfg.last_project_id = created.id
+        self.config_manager.save()
+        self._reload_project_ui(reset_history=True)
 
     def _on_rename_project(self, project_id: str = "") -> None:
         target_id = project_id or self.project.id

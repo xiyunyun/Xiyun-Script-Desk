@@ -327,3 +327,170 @@ class StyledChoiceDialog(BaseStyledDialog):
         if dlg.exec() == QDialog.DialogCode.Accepted:
             return dlg.selected_choice
         return None
+
+
+class _DupOptionCard(QFrame):
+    """Selectable copy-mode card used inside DuplicateProjectDialog."""
+
+    def __init__(
+        self,
+        title: str,
+        desc: str,
+        on_pick,
+        selected: bool = False,
+        parent: Optional[QWidget] = None,
+    ) -> None:
+        super().__init__(parent)
+        self.setObjectName("DupOptionCard")
+        self.setProperty("selected", "true" if selected else "false")
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._on_pick = on_pick
+
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(12, 10, 12, 10)
+        lay.setSpacing(10)
+
+        self._check_lbl = QLabel(self)
+        self._check_lbl.setFixedSize(theme_manager.scaled(18, 15), theme_manager.scaled(18, 15))
+        self._check_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        lay.addWidget(self._check_lbl, 0, Qt.AlignmentFlag.AlignTop)
+
+        col = QVBoxLayout()
+        col.setContentsMargins(0, 0, 0, 0)
+        col.setSpacing(2)
+        p = theme_manager.palette
+        self._title_lbl = QLabel(title, self)
+        self._title_lbl.setStyleSheet(f"font-size: 13px; font-weight: 700; color: {p.text_primary};")
+        self._title_lbl.setWordWrap(True)
+        col.addWidget(self._title_lbl)
+
+        self._desc_lbl = QLabel(desc, self)
+        self._desc_lbl.setStyleSheet(f"font-size: 11.5px; color: {p.text_secondary};")
+        self._desc_lbl.setWordWrap(True)
+        col.addWidget(self._desc_lbl)
+        lay.addLayout(col, 1)
+
+        self.set_selected(selected)
+
+    def set_selected(self, selected: bool) -> None:
+        val = "true" if selected else "false"
+        if self.property("selected") != val:
+            self.setProperty("selected", val)
+            self.style().unpolish(self)
+            self.style().polish(self)
+        p = theme_manager.palette
+        ic_sz = theme_manager.scaled(13, 11)
+        if selected:
+            self._title_lbl.setStyleSheet(f"font-size: 13px; font-weight: 700; color: {p.accent};")
+            self._check_lbl.setStyleSheet(
+                f"background-color: {p.accent}; border-radius: {theme_manager.scaled(9, 7)}px; border: none;"
+            )
+            self._check_lbl.setPixmap(get_icon("check", "#FFFFFF", ic_sz, self).pixmap(QSize(ic_sz, ic_sz)))
+        else:
+            self._title_lbl.setStyleSheet(f"font-size: 13px; font-weight: 700; color: {p.text_primary};")
+            self._check_lbl.setStyleSheet(
+                f"background-color: transparent; border: 1.5px solid {p.divider}; border-radius: {theme_manager.scaled(9, 7)}px;"
+            )
+            self._check_lbl.clear()
+
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:  # type: ignore[override]
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._on_pick()
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+
+class DuplicateProjectDialog(BaseStyledDialog):
+    """Frameless dialog letting user duplicate a full script or copy cast/assets into a blank script."""
+
+    def __init__(
+        self,
+        source_title: str,
+        char_count: int,
+        block_count: int,
+        parent: Optional[QWidget] = None,
+    ) -> None:
+        super().__init__(tr("project.duplicate_title"), parent)
+        self.setMinimumWidth(460)
+        self.setMaximumWidth(540)
+        self.include_script_blocks: bool = True
+
+        name_lbl = QLabel(tr("project.duplicate_name_label"), self._body_widget)
+        name_lbl.setStyleSheet("font-size: 12.5px; font-weight: 600;")
+        self.content_layout.addWidget(name_lbl)
+
+        self.name_edit = QLineEdit(self._body_widget)
+        self.name_edit.setText(f"{source_title}{tr('project.duplicate_default_suffix')}")
+        self.name_edit.selectAll()
+        self.name_edit.textChanged.connect(self._sync_ok_state)
+        self.name_edit.returnPressed.connect(self._on_confirm)
+        self.content_layout.addWidget(self.name_edit)
+
+        self.content_layout.addSpacing(6)
+        mode_lbl = QLabel(tr("project.duplicate_mode_label"), self._body_widget)
+        mode_lbl.setStyleSheet("font-size: 12.5px; font-weight: 600;")
+        self.content_layout.addWidget(mode_lbl)
+
+        self._full_card = _DupOptionCard(
+            tr("project.duplicate_mode_full"),
+            tr("project.duplicate_mode_full_desc", chars=char_count, blocks=block_count),
+            on_pick=lambda: self._select_mode(True),
+            selected=True,
+            parent=self._body_widget,
+        )
+        self._assets_card = _DupOptionCard(
+            tr("project.duplicate_mode_assets"),
+            tr("project.duplicate_mode_assets_desc", chars=char_count),
+            on_pick=lambda: self._select_mode(False),
+            selected=False,
+            parent=self._body_widget,
+        )
+        self.content_layout.addWidget(self._full_card)
+        self.content_layout.addWidget(self._assets_card)
+
+        self.content_layout.addSpacing(8)
+        footer = QHBoxLayout()
+        footer.setSpacing(8)
+        footer.addStretch(1)
+
+        cancel_btn = QPushButton(tr("common.cancel"), self._body_widget)
+        cancel_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        cancel_btn.clicked.connect(self.reject)
+        footer.addWidget(cancel_btn)
+
+        self._ok_btn = QPushButton(tr("project.duplicate_confirm"), self._body_widget)
+        self._ok_btn.setObjectName("PrimaryButton")
+        self._ok_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._ok_btn.setDefault(True)
+        self._ok_btn.clicked.connect(self._on_confirm)
+        footer.addWidget(self._ok_btn)
+
+        self.content_layout.addLayout(footer)
+        self.name_edit.setFocus()
+        self._sync_ok_state()
+
+    def _select_mode(self, include_blocks: bool) -> None:
+        self.include_script_blocks = bool(include_blocks)
+        self._full_card.set_selected(self.include_script_blocks)
+        self._assets_card.set_selected(not self.include_script_blocks)
+
+    def _sync_ok_state(self) -> None:
+        self._ok_btn.setEnabled(bool(self.name_edit.text().strip()))
+
+    def _on_confirm(self) -> None:
+        if not self.name_edit.text().strip():
+            return
+        self.accept()
+
+    @staticmethod
+    def prompt(
+        parent: Optional[QWidget],
+        source_title: str,
+        char_count: int,
+        block_count: int,
+    ) -> Optional[Tuple[str, bool]]:
+        dlg = DuplicateProjectDialog(source_title, char_count, block_count, parent=parent)
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            return (dlg.name_edit.text().strip(), dlg.include_script_blocks)
+        return None

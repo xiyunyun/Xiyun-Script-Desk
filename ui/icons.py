@@ -400,6 +400,30 @@ SVG_ICONS: Dict[str, str] = {
         '<path d="M9.5 11H6.5A1.5 1.5 0 0 1 5 9.5v-2A1.5 1.5 0 0 1 6.5 6h2A1.5 1.5 0 0 1 10 7.5V12c0 3-1.5 4.8-4 5.5"/>'
         '<path d="M18.5 11h-3a1.5 1.5 0 0 1-1.5-1.5v-2A1.5 1.5 0 0 1 15.5 6h2A1.5 1.5 0 0 1 19 7.5V12c0 3-1.5 4.8-4 5.5"/></svg>'
     ),
+    "scene_toc": (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" '
+        'stroke="{color}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">'
+        '<line x1="9" y1="6" x2="20" y2="6"/>'
+        '<line x1="9" y1="12" x2="20" y2="12"/>'
+        '<line x1="9" y1="18" x2="20" y2="18"/>'
+        '<circle cx="4.5" cy="6" r="1" fill="{color}" stroke="none"/>'
+        '<circle cx="4.5" cy="12" r="1" fill="{color}" stroke="none"/>'
+        '<circle cx="4.5" cy="18" r="1" fill="{color}" stroke="none"/></svg>'
+    ),
+    "fold_all": (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" '
+        'stroke="{color}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">'
+        '<polyline points="8 4 12 8 16 4"/>'
+        '<line x1="5" y1="12" x2="19" y2="12"/>'
+        '<polyline points="8 20 12 16 16 20"/></svg>'
+    ),
+    "unfold_all": (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" '
+        'stroke="{color}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">'
+        '<polyline points="8 8 12 4 16 8"/>'
+        '<line x1="5" y1="12" x2="19" y2="12"/>'
+        '<polyline points="8 16 12 20 16 16"/></svg>'
+    ),
 }
 
 _PIXMAP_CACHE: Dict[Tuple[str, int, str, float], QPixmap] = {}

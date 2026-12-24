@@ -14,6 +14,7 @@ from PySide6.QtGui import (
     QDropEvent,
     QKeyEvent,
     QMouseEvent,
+    QPainter,
     QTextCursor,
 )
 from PySide6.QtWidgets import (
@@ -21,6 +22,8 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
+    QLayout,
+    QLineEdit,
     QPushButton,
     QScrollArea,
     QSizePolicy,
@@ -38,6 +41,7 @@ from ui.widgets.avatar_label import AvatarLabel
 from ui.widgets.block_card import BLOCK_DRAG_MIME, BlockCard
 from ui.widgets.custom_dialogs import StyledChoiceDialog
 from ui.widgets.hover_button import HoverIconButton
+from ui.widgets.persistent_popup import PersistentOverlay
 from ui.widgets.popup_menu import BlockTypePopup, CharacterMentionPopup
 
 _CMD_TRIGGERS = ("/", "、")
@@ -272,8 +276,10 @@ class _AddBlockBar(QFrame):
 
 
 class _FloatingScrollNav(QWidget):
-    """Smart bottom-right floating double-chevron buttons reacting to scroll position."""
+    """Smart bottom-right floating rail: Scene Jump, Fold/Unfold All, and scroll arrows."""
 
+    scene_jump_requested = Signal()
+    toggle_collapse_all_requested = Signal()
     scroll_top_requested = Signal()
     scroll_bottom_requested = Signal()
 
@@ -281,11 +287,39 @@ class _FloatingScrollNav(QWidget):
         super().__init__(viewport)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._all_collapsed = False
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(6)
         self._layout = lay
+
+        self.toc_btn = HoverIconButton(
+            "scene_toc",
+            size=15,
+            normal_color_attr="text_secondary",
+            hover_color_attr="accent",
+            parent=self,
+            object_name="FloatingScrollBtn",
+        )
+        self.toc_btn.clicked.connect(self.scene_jump_requested.emit)
+        lay.addWidget(self.toc_btn, 0, Qt.AlignmentFlag.AlignHCenter)
+
+        self.fold_btn = HoverIconButton(
+            "fold_all",
+            size=15,
+            normal_color_attr="text_secondary",
+            hover_color_attr="accent",
+            parent=self,
+            object_name="FloatingScrollBtn",
+        )
+        self.fold_btn.clicked.connect(self.toggle_collapse_all_requested.emit)
+        lay.addWidget(self.fold_btn, 0, Qt.AlignmentFlag.AlignHCenter)
+
+        self._divider = QFrame(self)
+        self._divider.setObjectName("FloatingNavDivider")
+        self._divider.setFixedSize(18, 1)
+        lay.addWidget(self._divider, 0, Qt.AlignmentFlag.AlignHCenter)
 
         self.up_btn = HoverIconButton(
             "chevrons_up",
@@ -313,20 +347,34 @@ class _FloatingScrollNav(QWidget):
         self.retranslate_ui()
         self.hide()
 
-    def update_state(self, val: int, max_val: int) -> None:
+    def update_state(
+        self,
+        val: int,
+        max_val: int,
+        scene_count: int = 0,
+        all_collapsed: bool = False,
+    ) -> None:
         threshold = 12
-        if max_val <= threshold:
-            self.up_btn.hide()
-            self.down_btn.hide()
-            self.hide()
-            return
-        show_up = val > threshold
-        show_down = val < max_val - threshold
+        show_scene_ctrls = scene_count >= 1
+        show_up = max_val > threshold and val > threshold
+        show_down = max_val > threshold and val < max_val - threshold
+        show_scroll = show_up or show_down
+
+        self._all_collapsed = bool(all_collapsed)
+        self.fold_btn.set_icon_name("unfold_all" if self._all_collapsed else "fold_all")
+        self.fold_btn.setToolTip(
+            tr("editor.expand_all_scenes_tip" if self._all_collapsed else "editor.collapse_all_scenes_tip")
+        )
+
+        self.toc_btn.setVisible(show_scene_ctrls)
+        self.fold_btn.setVisible(show_scene_ctrls)
+        self._divider.setVisible(show_scene_ctrls and show_scroll)
         self.up_btn.setVisible(show_up)
         self.down_btn.setVisible(show_down)
+
         self._layout.activate()
         self.adjustSize()
-        self.setVisible(show_up or show_down)
+        self.setVisible(show_scene_ctrls or show_scroll)
 
     def reposition(self, viewport_size: QSize) -> None:
         if not self.isVisible():
@@ -340,17 +388,276 @@ class _FloatingScrollNav(QWidget):
         self.raise_()
 
     def retranslate_ui(self) -> None:
+        self.toc_btn.setToolTip(tr("editor.scene_jump_tip"))
+        self.fold_btn.setToolTip(
+            tr("editor.expand_all_scenes_tip" if self._all_collapsed else "editor.collapse_all_scenes_tip")
+        )
         self.up_btn.setToolTip(tr("editor.scroll_top_tip"))
         self.down_btn.setToolTip(tr("editor.scroll_bottom_tip"))
 
     def apply_theme(self) -> None:
         sz = theme_manager.scaled(34, 28)
         self._layout.setSpacing(theme_manager.scaled(6, 4))
-        self.up_btn.setFixedSize(sz, sz)
-        self.down_btn.setFixedSize(sz, sz)
-        self.up_btn.refresh_icon()
-        self.down_btn.refresh_icon()
+        self._divider.setFixedSize(theme_manager.scaled(18, 14), 1)
+        for btn in (self.toc_btn, self.fold_btn, self.up_btn, self.down_btn):
+            btn.setFixedSize(sz, sz)
+            btn.refresh_icon()
         self.adjustSize()
+
+
+class _SceneJumpRow(QFrame):
+    """Clickable scene entry inside _SceneJumpOverlay."""
+
+    clicked = Signal(str)
+
+    def __init__(
+        self,
+        block_id: str,
+        code: str,
+        location: str,
+        time_str: str,
+        child_count: int,
+        is_active: bool,
+        is_collapsed: bool,
+        parent: Optional[QWidget] = None,
+    ) -> None:
+        super().__init__(parent)
+        self.block_id = block_id
+        self.setObjectName("SceneJumpRow")
+        self.setProperty("active", "true" if is_active else "false")
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(8, 6, 8, 6)
+        lay.setSpacing(7)
+
+        code_lbl = QLabel(code, self)
+        code_lbl.setObjectName("SceneJumpCode")
+        code_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        lay.addWidget(code_lbl, 0)
+
+        loc_disp = location.strip() or tr("editor.scene_jump_untitled")
+        title_full = f"{loc_disp} · {time_str.strip()}" if time_str.strip() else loc_disp
+        title_lbl = QLabel(title_full, self)
+        title_lbl.setObjectName("SceneJumpTitle")
+        title_lbl.setMinimumWidth(0)
+        title_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        title_lbl.setToolTip(title_full)
+        lay.addWidget(title_lbl, 1)
+
+        if is_collapsed:
+            col_lbl = QLabel(tr("editor.scene_jump_collapsed_tag"), self)
+            col_lbl.setObjectName("SceneJumpCollapsedTag")
+            lay.addWidget(col_lbl, 0)
+
+        cnt_lbl = QLabel(tr("scene.block_count", count=child_count), self)
+        cnt_lbl.setObjectName("SceneJumpMeta")
+        lay.addWidget(cnt_lbl, 0)
+
+        self._title_lbl = title_lbl
+        self._title_full = title_full
+        self._cnt_lbl = cnt_lbl
+
+    def _update_elided_title(self) -> None:
+        if self._title_lbl.width() > 0:
+            elided = self._title_lbl.fontMetrics().elidedText(
+                self._title_full, Qt.TextElideMode.ElideRight, max(24, self._title_lbl.width())
+            )
+            self._title_lbl.setText(elided)
+
+    def resizeEvent(self, event) -> None:  # type: ignore[override]
+        super().resizeEvent(event)
+        self._update_elided_title()
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:  # type: ignore[override]
+        event.accept()
+
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:  # type: ignore[override]
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.clicked.emit(self.block_id)
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+
+class _SceneJumpOverlay(PersistentOverlay):
+    """Agent-style screenshot-safe floating scene directory & jump popover."""
+
+    scene_selected = Signal(str)
+    toggle_collapse_all_requested = Signal()
+
+    def __init__(self, host_window: QWidget, anchor: QWidget) -> None:
+        super().__init__(host_window, anchor=anchor)
+        self._auto_destroy_on_close = True
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self._items: List[Tuple[str, str, str, str, int, bool, bool]] = []
+        self._rows: List[_SceneJumpRow] = []
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(8, 6, 8, 10)
+        outer.setSpacing(0)
+
+        self._surface = QFrame(self)
+        self._surface.setObjectName("SceneJumpPopup")
+
+        surf_lay = QVBoxLayout(self._surface)
+        surf_lay.setContentsMargins(10, 9, 10, 9)
+        surf_lay.setSpacing(7)
+
+        hdr = QHBoxLayout()
+        hdr.setContentsMargins(2, 0, 0, 0)
+        hdr.setSpacing(6)
+        self._title_lbl = QLabel(self._surface)
+        self._title_lbl.setStyleSheet("font-size: 12.5px; font-weight: 700;")
+        hdr.addWidget(self._title_lbl, 1)
+
+        self._toggle_all_btn = QToolButton(self._surface)
+        self._toggle_all_btn.setObjectName("SceneJumpToggleBtn")
+        self._toggle_all_btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self._toggle_all_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._toggle_all_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._toggle_all_btn.clicked.connect(self.toggle_collapse_all_requested.emit)
+        hdr.addWidget(self._toggle_all_btn, 0)
+        surf_lay.addLayout(hdr)
+
+        self.search_edit = QLineEdit(self._surface)
+        self.search_edit.setObjectName("SceneJumpSearch")
+        self.search_edit.setClearButtonEnabled(True)
+        self.search_edit.textChanged.connect(self._rebuild_rows)
+        surf_lay.addWidget(self.search_edit)
+
+        self._scroll = QScrollArea(self._surface)
+        self._scroll.setObjectName("TransparentScroll")
+        self._scroll.setWidgetResizable(True)
+        self._scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+
+        self._host = QWidget(self._scroll)
+        self._host.setObjectName("TransparentHost")
+        self._rows_lay = QVBoxLayout(self._host)
+        self._rows_lay.setContentsMargins(1, 1, 1, 1)
+        self._rows_lay.setSpacing(4)
+        self._rows_lay.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
+        self._scroll.setWidget(self._host)
+        surf_lay.addWidget(self._scroll, 1)
+
+        outer.addWidget(self._surface)
+
+    def paintEvent(self, event) -> None:  # type: ignore[override]
+        painter = QPainter(self)
+        self._paint_soft_shadow(painter, self._surface, radius=float(theme_manager.scaled(12, 8)))
+        painter.end()
+        super().paintEvent(event)
+
+    def populate(
+        self,
+        items: List[Tuple[str, str, str, str, int, bool, bool]],
+        all_collapsed: bool,
+        anchor: QWidget,
+    ) -> None:
+        self._items = list(items)
+        self._title_lbl.setText(tr("editor.scene_jump_title", count=len(items)))
+        self.search_edit.setPlaceholderText(tr("editor.scene_jump_search"))
+        self.search_edit.setVisible(len(items) >= 5)
+
+        p = theme_manager.palette
+        ic_sz = theme_manager.scaled(12, 10)
+        self._toggle_all_btn.setIconSize(QSize(ic_sz, ic_sz))
+        self._toggle_all_btn.setIcon(
+            get_icon("unfold_all" if all_collapsed else "fold_all", p.text_secondary, ic_sz, self)
+        )
+        self._toggle_all_btn.setText(
+            f" {tr('editor.expand_all_scenes' if all_collapsed else 'editor.collapse_all_scenes')}"
+        )
+
+        self._rebuild_rows(self.search_edit.text(), anchor=anchor)
+
+    def _clear_rows(self) -> None:
+        while self._rows_lay.count():
+            it = self._rows_lay.takeAt(0)
+            w = it.widget()
+            if w is not None:
+                w.hide()
+                w.setParent(None)
+                w.deleteLater()
+        self._rows.clear()
+
+    def _rebuild_rows(self, query: str = "", anchor: Optional[QWidget] = None) -> None:
+        self._clear_rows()
+        q = (query or "").strip().lower()
+        filtered = [
+            item
+            for item in self._items
+            if not q
+            or q in item[1].lower()
+            or q in item[2].lower()
+            or q in item[3].lower()
+        ]
+        if not filtered:
+            empty = QLabel(tr("editor.scene_jump_empty"), self._host)
+            empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            empty.setStyleSheet(
+                f"color: {theme_manager.palette.text_muted}; font-size: 12px; padding: 14px;"
+            )
+            empty.show()
+            self._rows_lay.addWidget(empty)
+        else:
+            for bid, code, loc, tm, cnt, is_act, is_col in filtered:
+                row = _SceneJumpRow(
+                    bid, code, loc, tm, cnt, is_act, is_col, parent=self._host
+                )
+                row.clicked.connect(self._on_pick)
+                row.show()
+                self._rows_lay.addWidget(row)
+                self._rows.append(row)
+
+        self._rows_lay.invalidate()
+        self._rows_lay.activate()
+        self._host.adjustSize()
+
+        target_w = theme_manager.scaled(420, 310)
+        if self._host_window is not None and self._host_window.width() > 0:
+            target_w = min(target_w, max(280, self._host_window.width() - 90))
+        extra_h = theme_manager.scaled(86, 72) if self.search_edit.isVisible() else theme_manager.scaled(48, 40)
+        row_h_est = theme_manager.scaled(36, 30)
+        rows_h = sum(max(r.sizeHint().height(), row_h_est) for r in self._rows) + max(0, len(self._rows) - 1) * 4 + 8
+        if not self._rows:
+            rows_h = 54
+        max_h = theme_manager.scaled(440, 340)
+        target_h = max(124, min(max_h, rows_h + extra_h + 24))
+        need_scroll = (rows_h + extra_h + 24) > max_h
+        host_w = max(140, target_w - 22 - (12 if need_scroll else 2))
+        self._host.setFixedWidth(host_w)
+        self._surface.setFixedSize(target_w, target_h)
+        self.adjustSize()
+        self.position_beside_anchor(anchor or self._anchor_widget)
+        for r in self._rows:
+            r._update_elided_title()
+
+    def position_beside_anchor(self, anchor: Optional[QWidget]) -> None:
+        if anchor is None or self._host_window is None:
+            return
+        self._anchor_widget = anchor
+        self._position_widget = anchor
+        win_rect = self._host_window.rect()
+        a_tl = anchor.mapTo(self._host_window, QPoint(0, 0))
+        a_br = anchor.mapTo(self._host_window, QPoint(anchor.width(), anchor.height()))
+        gap = theme_manager.scaled(10, 6)
+        pad = 10
+
+        x = a_tl.x() - self.width() - gap
+        if x < pad:
+            x = max(pad, min(win_rect.width() - self.width() - pad, a_br.x() - self.width()))
+        y = a_br.y() - self.height() + 8
+        y = max(pad, min(win_rect.height() - self.height() - pad, y))
+        self.move(int(x), int(y))
+        self._register_overlay()
+        self.show()
+        self.raise_()
+
+    def _on_pick(self, block_id: str) -> None:
+        self.dismiss_tree()
+        self.scene_selected.emit(block_id)
 
 
 class _SceneGroupCard(QFrame):
@@ -804,19 +1111,119 @@ class EditorCanvas(QWidget):
         outer_root.addWidget(self._scroll, 1)
 
         self._floating_scroll_nav = _FloatingScrollNav(self._scroll.viewport())
+        self._floating_scroll_nav.scene_jump_requested.connect(self._show_scene_jump_overlay)
+        self._floating_scroll_nav.toggle_collapse_all_requested.connect(self.toggle_all_scenes_collapsed)
         self._floating_scroll_nav.scroll_top_requested.connect(self.scroll_to_top)
         self._floating_scroll_nav.scroll_bottom_requested.connect(self.scroll_to_bottom)
+        self._active_scene_jump_overlay: Optional[_SceneJumpOverlay] = None
         vbar = self._scroll.verticalScrollBar()
         vbar.valueChanged.connect(lambda *_: self._update_floating_scroll_nav())
         vbar.rangeChanged.connect(lambda *_: self._update_floating_scroll_nav())
         self.retranslate_ui()
 
+    def _all_scenes_collapsed(self) -> bool:
+        if not self._scene_groups:
+            return False
+        return all(g.scene_block_id in self._collapsed_scenes for g in self._scene_groups)
+
     def _update_floating_scroll_nav(self) -> None:
         if not hasattr(self, "_floating_scroll_nav"):
             return
         vbar = self._scroll.verticalScrollBar()
-        self._floating_scroll_nav.update_state(vbar.value(), vbar.maximum())
+        scene_count = 0 if self._dialogue_only else len(self._scene_groups)
+        self._floating_scroll_nav.update_state(
+            vbar.value(),
+            vbar.maximum(),
+            scene_count=scene_count,
+            all_collapsed=self._all_scenes_collapsed(),
+        )
         self._floating_scroll_nav.reposition(self._scroll.viewport().size())
+
+    def _collect_scene_jump_items(self) -> List[Tuple[str, str, str, str, int, bool, bool]]:
+        items: List[Tuple[str, str, str, str, int, bool, bool]] = []
+        aid = self._active_block_id
+        for idx, grp in enumerate(self._scene_groups, start=1):
+            blk = grp.scene_card.block
+            is_active = bool(
+                aid and (aid == grp.scene_block_id or any(c.block.id == aid for c in grp.child_cards))
+            )
+            items.append(
+                (
+                    grp.scene_block_id,
+                    f"S{idx:02d}",
+                    blk.scene_location or "",
+                    blk.scene_time or "",
+                    len(grp.child_cards),
+                    is_active,
+                    grp.scene_block_id in self._collapsed_scenes,
+                )
+            )
+        return items
+
+    def _show_scene_jump_overlay(self) -> None:
+        anchor = self._floating_scroll_nav.toc_btn
+        if PersistentOverlay.is_open_for(anchor):
+            PersistentOverlay.close_all()
+            return
+        if PersistentOverlay.was_just_toggled_closed(anchor):
+            return
+        PersistentOverlay.close_all()
+        items = self._collect_scene_jump_items()
+        if not items:
+            return
+        ov = _SceneJumpOverlay(self.window(), anchor)
+        ov.scene_selected.connect(self.jump_to_scene)
+        ov.toggle_collapse_all_requested.connect(self._on_jump_overlay_toggle_all)
+        self._active_scene_jump_overlay = ov
+        ov.populate(items, self._all_scenes_collapsed(), anchor)
+        if len(items) >= 5:
+            ov.search_edit.setFocus(Qt.FocusReason.PopupFocusReason)
+
+    def _on_jump_overlay_toggle_all(self) -> None:
+        self.toggle_all_scenes_collapsed()
+        ov = self._active_scene_jump_overlay
+        if ov is not None:
+            try:
+                if ov.isVisible():
+                    ov.populate(
+                        self._collect_scene_jump_items(),
+                        self._all_scenes_collapsed(),
+                        self._floating_scroll_nav.toc_btn,
+                    )
+            except RuntimeError:
+                self._active_scene_jump_overlay = None
+
+    def toggle_all_scenes_collapsed(self) -> bool:
+        """Toggle collapsing/expanding all scene group cards; returns new all_collapsed state."""
+        scene_ids = [g.scene_block_id for g in self._scene_groups]
+        if not scene_ids:
+            return False
+        if all(sid in self._collapsed_scenes for sid in scene_ids):
+            self._collapsed_scenes.clear()
+            all_collapsed = False
+        else:
+            self._collapsed_scenes.update(scene_ids)
+            all_collapsed = True
+        self.apply_view_filters()
+        self._update_floating_scroll_nav()
+        return all_collapsed
+
+    def jump_to_scene(self, scene_block_id: str) -> bool:
+        """Auto-expand if collapsed, highlight active, and smooth-scroll to a scene group card."""
+        grp = next((g for g in self._scene_groups if g.scene_block_id == scene_block_id), None)
+        if grp is None:
+            return False
+        if scene_block_id in self._collapsed_scenes:
+            self._collapsed_scenes.discard(scene_block_id)
+            self.apply_view_filters()
+        self.set_active_block(scene_block_id)
+
+        def _scroll_now() -> None:
+            target_y = grp.mapTo(self._host, QPoint(0, 0)).y() - theme_manager.scaled(12, 8)
+            self.smooth_scroll_to(max(0, target_y))
+
+        QTimer.singleShot(0, _scroll_now)
+        return True
 
     def _characters_provider(self) -> List[CharacterAsset]:
         if self._project is None:
@@ -1437,6 +1844,7 @@ class EditorCanvas(QWidget):
             self._refresh_group_active_highlights()
         finally:
             self._flow_container.setUpdatesEnabled(True)
+        self._update_floating_scroll_nav()
 
     def _on_scene_collapse_toggled(self, scene_block_id: str) -> None:
         if scene_block_id in self._collapsed_scenes:
@@ -2125,6 +2533,7 @@ class EditorCanvas(QWidget):
                 self._filter_banner.hide()
         finally:
             self._flow_container.setUpdatesEnabled(True)
+        self._update_floating_scroll_nav()
 
     def set_auto_alternate_speaker(self, enabled: bool) -> None:
         self._auto_alternate_speaker = bool(enabled)

@@ -2,6 +2,16 @@
 
 All notable changes to **XiyunScriptDesk（熙云剧本台）** will be documented in this file.
 
+## [1.4.1] - 2026-12-24
+
+### Added
+- **Floating Scene Jump Card & Collapse/Expand All**: Upgraded the bottom-right floating navigation bar with a screenshot-safe Scene Jump directory (keyword filter shown when 5+ scenes exist, active scene highlight, collapsed badges, item counts, click to auto-expand & smooth scroll) and one-click Collapse All / Expand All buttons that stay accessible even when all scenes are collapsed.
+- **Duplicate Script Project (Dual Mode)**: Added an inline Duplicate icon on every project card inside the Project Switcher opening `DuplicateProjectDialog` with customizable title and two modes: **Full Copy (Cast + All Script)** or **Cast / Assets Only (Blank Script)**, copying all referenced images and avatars into an independent readable folder.
+- **In-App Development Changelog (`Settings → About`)**: Added a scrollable, multi-level card changelog directly beneath the Developer card covering every release from `v1.0.0` to `v1.4.1` in plain, jargon-free `zh` / `en` / `ja` prose, grouped by version/date and color-coded category sub-cards with individual and Expand/Collapse All toggles.
+
+### Changed
+- **Dynamic Auto-Sizing Scene Inputs**: Removed fixed width caps on scene location and time inputs so they grow dynamically with text (clamped proportionally on narrow windows), show full text on hover tooltips, and reset cursor position to the start on blur/init.
+
 ## [1.4.0] - 2026-12-23
 
 ### Added

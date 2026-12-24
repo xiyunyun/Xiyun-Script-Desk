@@ -1,10 +1,10 @@
 {
-  "version": "1.4.0",
-  "tagName": "v1.4.0",
-  "name": "XiyunScriptDesk v1.4.0",
-  "publishedAt": "2026-12-23T08:10:54.623496Z",
-  "htmlUrl": "https://github.com/xiyunyun/Xiyun-Script-Desk/releases/tag/v1.4.0",
-  "notes": "### XiyunScriptDesk v1.4.0（熙云剧本台）\n\n本次版本带来了**免 MCP 订阅制 AI / 外接 Agent 桥接**、**构图台 v3 工作室级 4 标签页重排**、**场景多状态批量删除**，以及更自然的**镜头预设与正面编排引导**：\n\n#### 新增功能\n- **订阅制 AI / 外接 Agent 桥接（免 MCP，零额外配置）**\n  - **本地 Agent 实时文件热重载**：每个项目自动维护双向无损镜像剧本 `script.xiyun.md`（顶部注释含角色清单与 `assets/` 路径，支持多行续行、空续行、`@角色名` 与紧凑单行 `[构图台] {...}` JSON）。外部 Claude Code / Cursor / Codex / Antigravity 直接改写保存后约 **0.5 秒自动热重载**（含原子替换兼容、SHA-256 防循环、空文件/畸形内容保护、已打开构图台同步刷新与**单步 `Ctrl+Z` 撤销**）。\n  - **自动维护 `AGENTS.md` + `skills/` 目录透传**：启动自动生成/同步 `ScriptData/AGENTS.md` 协作规范；「复制本地 Agent 接入指令」**始终附带 `skills/` 目录绝对路径及可用 Skill 列表**（即使未预先勾选 Skill，后续对话直接点名即可读取对应 `.md`）。\n  - **网页 / App 订阅制 AI 剪贴板桥接**：AI 面板输入栏上方新增「`外接`」菜单，集成「复制给网页 AI（含剧本 + Skill + `#1 = <Picture 1>` 顺序）」、「从剪贴板同步回剧本…」（直接唤起 `ScriptConvertDialog` 预览与替换/插入）、「打开角色原图文件夹」、「打开镜像剧本目录」以及实时热重载开关。\n  - **提示词 `.txt` 纯净化与严格分区**：统一规范 `.txt` 文件与 ```` ```prompt ```` 块内只放可直接 `Ctrl+A` 复制的纯提示词正文，导演注释、参考图提醒与补充说明仅输出在对话框回复中；内置单条提示词导出 `.txt` 同步去掉 `### [01]` 标题。\n- **可视化构图台 v3 工作室级 4 标签页检查器**\n  - 重构右侧参数面板为固定 4 标签页（`构图 | A 背景 | B 主体 | C 前景`），带实时填充状态圆点与按页自适应高度。\n  - 引入统一凹陷分段轨道（`#CompSegTrack`）、`2×5` 模板磁贴、`2×4` 色点背景/前景预设磁贴，并在 `C 前景` 页内置与 `构图` 页双向同步的「前景占比」滑块。\n- **场景多状态删除确认**\n  - 空场景直接删除；包含子条目的场景弹出统一无边框三选一弹窗：**「删除整个场景及全部 N 条内容」** / **「仅删除场景行（保留内部内容）」** / **「取消」**，两种操作均支持单步 `Ctrl+Z` 撤销；整场删除后自动关闭已失效的构图台窗口并重新编号剩余场景。\n\n#### 优化与修复\n- **整理 `[镜头]` 预设并切换为正面编排节奏引导**：将 `音效` 移出下拉预设（保留 `LEGACY_CAMERA_TAG_KEYS` 完全兼容旧工程）并补入 **`摇镜` / `跟镜`**；斜杠指令中「音效/声音/sfx」归入 `描写`。`AGENTS.md`、网页指令包与内置 API 提示词统一改为正面结构引导 + 5 行无台词混合节奏示例；`zh` / `en` / `ja` 三语对齐至 **630 键**。\n- **根治构图台右侧溢出与缩放回退残留**：锁死检查器宿主宽度等于视口宽度，修复 `1.0x`/`1.25x` 右边缘裁切，并递归清理嵌套布局杜绝 `1.25x → 1.0x` 残留徽章。\n- **补齐 `[构图台]` 无损单行序列化**与 **CJK `@角色名` 无空格紧密匹配**，并补充 `_comp_desk` 启动期空安全保护。\n\n#### 下载说明\n- **`XiyunScriptDesk-v1.4.0-win64-setup.exe`** — 简易安装版（中文名「熙云剧本台」，免管理员权限，无缝覆盖升级且卸载保留 `ScriptData/`）\n- **`XiyunScriptDesk-v1.4.0-win64-portable.zip`** — 绿色便携版（解压即用，零注册表）",
+  "version": "1.4.1",
+  "tagName": "v1.4.1",
+  "name": "XiyunScriptDesk v1.4.1",
+  "publishedAt": "2026-12-24T08:42:24.613673Z",
+  "htmlUrl": "https://github.com/xiyunyun/Xiyun-Script-Desk/releases/tag/v1.4.1",
+  "notes": "### 更新亮点 / Highlights\n\n**简体中文**\n- **右下角场景目录与一键全部展开 / 收起**：长剧本可随时搜索并一键跳转到指定场景，全收起状态下按钮依然可用，并清晰显示各场次条目数。\n- **复制剧本（双模式）**：左上角项目列表新增「复制剧本」，可选**完整复制（角色素材库 + 全部剧本）**或**仅带走角色 / 素材库（新建空白剧本）**，素材文件独立保存互不影响。\n- **场景标题输入框自动伸展**：地点与时间输入框会随文字自动变宽，不再挤在固定小框里，悬停可查看全文。\n- **设置「关于」内置完整开发日志**：以简洁明了的多级卡片展示从 `v1.0.0` 到 `v1.4.1` 的历次更新，支持单独展开收起与一键全部展开。\n\n**English**\n- **Floating Scene Jump Directory & Collapse/Expand All**: Search and jump directly to any scene from the bottom-right control (stays visible even when all scenes are collapsed), with item counts and one-click fold/unfold all.\n- **Duplicate Script (Dual Mode)**: Duplicate any project from the switcher as either a **Full Copy (Cast + Script)** or **Cast & Assets Only (Blank Script)** with independent copied assets.\n- **Auto-Sizing Scene Inputs**: Location and time fields now expand dynamically with your text and display full-text tooltips on hover.\n- **Built-In Plain-Language Changelog**: Browse every release from `v1.0.0` to `v1.4.1` inside **Settings → About** with clean multi-level expandable cards.\n\n### 安装包说明 / Assets\n- **`XiyunScriptDesk-v1.4.1-win64-setup.exe`** — Windows 64 位安装版（免管理员权限，显示中文名「熙云剧本台」，卸载保留 `ScriptData/`）\n- **`XiyunScriptDesk-v1.4.1-win64-portable.zip`** — Windows 64 位绿色便携版（解压即用，零注册表）",
   "mirrors": [
     "https://ghfast.top/",
     "https://gh-proxy.com/",
@@ -13,16 +13,16 @@
   ],
   "assets": {
     "installer": {
-      "name": "XiyunScriptDesk-v1.4.0-win64-setup.exe",
-      "size": 35106485,
-      "sha256": "bb6701efa62fa80f4c23d6439a97a8324789ceb365dd30b30937620f9d2e97e3",
-      "downloadUrl": "https://github.com/xiyunyun/Xiyun-Script-Desk/releases/download/v1.4.0/XiyunScriptDesk-v1.4.0-win64-setup.exe"
+      "name": "XiyunScriptDesk-v1.4.1-win64-setup.exe",
+      "size": 35135362,
+      "sha256": "34ba1c5c13f7b3fc21f18a6588c308704e4bb96769626419cf8d5c15afed2aa4",
+      "downloadUrl": "https://github.com/xiyunyun/Xiyun-Script-Desk/releases/download/v1.4.1/XiyunScriptDesk-v1.4.1-win64-setup.exe"
     },
     "portable": {
-      "name": "XiyunScriptDesk-v1.4.0-win64-portable.zip",
-      "size": 51829728,
-      "sha256": "a713266af8b16cd150afae84c16796f622ca9348be6f0a6434a94d168c133b7c",
-      "downloadUrl": "https://github.com/xiyunyun/Xiyun-Script-Desk/releases/download/v1.4.0/XiyunScriptDesk-v1.4.0-win64-portable.zip"
+      "name": "XiyunScriptDesk-v1.4.1-win64-portable.zip",
+      "size": 51855853,
+      "sha256": "24c162921873134609690586ffc4a756791b64ee740e2d720abea29f16944184",
+      "downloadUrl": "https://github.com/xiyunyun/Xiyun-Script-Desk/releases/download/v1.4.1/XiyunScriptDesk-v1.4.1-win64-portable.zip"
     }
   }
 }

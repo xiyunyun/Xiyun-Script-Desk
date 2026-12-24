@@ -392,6 +392,92 @@ def build_stylesheet(theme_name: str, scale: float = 1.0) -> str:
     #FloatingScrollBtn:pressed {{
         background-color: {p.surface_active};
     }}
+    #FloatingNavDivider {{
+        background-color: {p.divider};
+        border: none;
+    }}
+    #SceneJumpPopup {{
+        background-color: {p.surface_bg};
+        border: 1px solid {p.shadow_border};
+        border-radius: {s(12, 8)}px;
+    }}
+    QLineEdit#SceneJumpSearch {{
+        background-color: {p.input_bg};
+        border: 1px solid {p.input_border};
+        border-radius: {s(7, 4)}px;
+        padding: {s(4, 3)}px {s(8, 5)}px;
+        font-size: {sf(11.5)};
+        color: {p.text_primary};
+    }}
+    QLineEdit#SceneJumpSearch:focus {{
+        border-color: {p.accent};
+    }}
+    QToolButton#SceneJumpToggleBtn {{
+        background-color: {p.window_bg};
+        border: 1px solid {p.divider};
+        border-radius: {s(6, 4)}px;
+        padding: {s(2, 2)}px {s(7, 5)}px;
+        font-size: {sf(11)};
+        font-weight: 600;
+        color: {p.text_secondary};
+    }}
+    QToolButton#SceneJumpToggleBtn:hover {{
+        background-color: {p.accent_soft};
+        border-color: {p.accent};
+        color: {p.accent};
+    }}
+    #SceneJumpRow {{
+        background-color: transparent;
+        border: 1px solid transparent;
+        border-radius: {s(7, 4)}px;
+    }}
+    #SceneJumpRow:hover {{
+        background-color: {p.surface_hover};
+        border-color: {p.divider};
+    }}
+    #SceneJumpRow[active="true"] {{
+        background-color: {p.accent_soft};
+        border-color: {p.accent};
+    }}
+    #SceneJumpCode {{
+        background-color: {p.scene_pill_bg};
+        color: {p.scene_pill_text};
+        border-radius: {s(5, 3)}px;
+        padding: {s(1, 1)}px {s(6, 4)}px;
+        font-size: {sf(10.5, 9)};
+        font-weight: 700;
+    }}
+    #SceneJumpTitle {{
+        font-size: {sf(12)};
+        font-weight: 600;
+        color: {p.text_primary};
+    }}
+    #SceneJumpMeta {{
+        font-size: {sf(10.5, 9)};
+        color: {p.text_muted};
+    }}
+    #SceneJumpCollapsedTag {{
+        background-color: {p.surface_hover};
+        color: {p.text_muted};
+        border: 1px solid {p.divider};
+        border-radius: {s(4, 3)}px;
+        padding: 0px {s(4, 3)}px;
+        font-size: {sf(9.5, 8.5)};
+        font-weight: 600;
+    }}
+    #DupOptionCard {{
+        background-color: {p.window_bg};
+        border: 1.5px solid {p.divider};
+        border-radius: {s(9, 5)}px;
+    }}
+    #DupOptionCard:hover {{
+        border-color: {p.accent};
+        background-color: {p.surface_hover};
+    }}
+    #DupOptionCard[selected="true"] {{
+        background-color: {p.accent_soft};
+        border-color: {p.accent};
+    }}
 
     /* Asset Reference Thumbnail Strip */
     #AssetStrip {{
@@ -2139,6 +2225,136 @@ def build_stylesheet(theme_name: str, scale: float = 1.0) -> str:
         background-color: {p.accent_soft};
         border-color: {p.accent};
         color: {p.accent};
+    }}
+
+    /* About Tab Multi-Level Changelog Cards */
+    #AboutChangelogSectionTitle {{
+        font-size: {sf(13.5)};
+        font-weight: 700;
+        color: {p.text_primary};
+    }}
+    #AboutChangelogCountPill {{
+        background-color: {p.surface_hover};
+        color: {p.text_secondary};
+        border: 1px solid {p.divider};
+        border-radius: {s(8, 5)}px;
+        padding: {s(1, 1)}px {s(7, 5)}px;
+        font-size: {sf(10.5)};
+        font-weight: 600;
+    }}
+    QToolButton#AboutChangelogToggleAllBtn {{
+        background-color: {p.surface_bg};
+        border: 1px solid {p.divider};
+        border-radius: {s(7, 4)}px;
+        padding: {s(3, 2)}px {s(9, 6)}px;
+        color: {p.text_secondary};
+        font-size: {sf(11)};
+        font-weight: 600;
+    }}
+    QToolButton#AboutChangelogToggleAllBtn:hover {{
+        border-color: {p.accent};
+        color: {p.accent};
+        background-color: {p.accent_soft};
+    }}
+    #AboutChangelogCard {{
+        background-color: {p.surface_bg};
+        border: 1px solid {p.divider};
+        border-radius: {s(12, 8)}px;
+    }}
+    #AboutChangelogCard[latest="true"] {{
+        border: 1px solid {p.accent};
+    }}
+    #AboutChangelogHeader {{
+        background-color: transparent;
+        border: none;
+        border-radius: {s(11, 7)}px;
+    }}
+    #AboutChangelogHeader:hover {{
+        background-color: {p.surface_hover};
+    }}
+    #AboutChangelogHeader[expanded="true"] {{
+        border-bottom: 1px solid {p.divider};
+        border-bottom-left-radius: 0px;
+        border-bottom-right-radius: 0px;
+    }}
+    #AboutChangelogVerBadge {{
+        background-color: {p.surface_hover};
+        color: {p.text_primary};
+        border: 1px solid {p.divider};
+        border-radius: {s(6, 4)}px;
+        padding: {s(2, 1)}px {s(8, 5)}px;
+        font-size: {sf(11.5)};
+        font-weight: 700;
+    }}
+    #AboutChangelogVerBadge[latest="true"] {{
+        background-color: {p.accent};
+        color: #FFFFFF;
+        border-color: {p.accent};
+    }}
+    #AboutChangelogDate {{
+        font-size: {sf(11)};
+        color: {p.text_muted};
+        font-weight: 600;
+    }}
+    #AboutChangelogHeadline {{
+        font-size: {sf(12)};
+        font-weight: 600;
+        color: {p.text_primary};
+    }}
+    #AboutChangelogLatestPill {{
+        background-color: {p.accent_soft};
+        color: {p.accent};
+        border: 1px solid {p.accent};
+        border-radius: {s(6, 4)}px;
+        padding: {s(1, 1)}px {s(6, 4)}px;
+        font-size: {sf(10)};
+        font-weight: 700;
+    }}
+    #AboutChangelogBody {{
+        background-color: transparent;
+    }}
+    #AboutChangelogGroup {{
+        background-color: {p.canvas_bg};
+        border: 1px solid {p.divider};
+        border-radius: {s(8, 6)}px;
+    }}
+    #AboutChangelogCatPill {{
+        border-radius: {s(5, 4)}px;
+        padding: {s(1, 1)}px {s(7, 5)}px;
+        font-size: {sf(10.5)};
+        font-weight: 700;
+    }}
+    #AboutChangelogCatPill[kind="added"] {{
+        background-color: {"#17312A" if is_dark else "#E7F6F0"};
+        color: {"#6EDCB5" if is_dark else "#1C7557"};
+        border: 1px solid {"#2A5F50" if is_dark else "#B6E2D2"};
+    }}
+    #AboutChangelogCatPill[kind="improved"] {{
+        background-color: {"#1D2E45" if is_dark else "#E9F1FC"};
+        color: {"#7BB4F8" if is_dark else "#2B62A8"};
+        border: 1px solid {"#314D72" if is_dark else "#C1D8F6"};
+    }}
+    #AboutChangelogCatPill[kind="fixed"] {{
+        background-color: {"#382B1B" if is_dark else "#FDF2E3"};
+        color: {"#F1B86C" if is_dark else "#9E6316"};
+        border: 1px solid {"#614726" if is_dark else "#EDD2AA"};
+    }}
+    #AboutChangelogDot {{
+        background-color: {p.text_muted};
+        border-radius: {s(2, 2)}px;
+    }}
+    #AboutChangelogDot[kind="added"] {{
+        background-color: {"#5AD0A6" if is_dark else "#248A67"};
+    }}
+    #AboutChangelogDot[kind="improved"] {{
+        background-color: {"#6BA9F5" if is_dark else "#3572BE"};
+    }}
+    #AboutChangelogDot[kind="fixed"] {{
+        background-color: {"#E6A856" if is_dark else "#BD781C"};
+    }}
+    #AboutChangelogBullet {{
+        font-size: {sf(11.5)};
+        color: {p.text_secondary};
     }}
 
     /* Phase 1 Central Placeholder (kept harmlessly for compat) */

@@ -1,0 +1,403 @@
+"""Plain-language, creator-friendly changelog entries displayed in Settings -> About.
+
+All descriptions intentionally avoid technical jargon, code identifiers, and
+internal file or protocol names so writers and creators can read every release
+note effortlessly in Simplified Chinese, English, or Japanese.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Dict, List, Tuple
+
+
+@dataclass(frozen=True)
+class ChangelogGroup:
+    """One category sub-card inside a version entry (added / improved / fixed)."""
+
+    kind: str  # "added" | "improved" | "fixed"
+    items: Tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class ChangelogEntry:
+    """Localized release entry ordered newest-first in the About tab."""
+
+    version: str
+    date: str
+    is_latest: bool
+    headline: str
+    groups: Tuple[ChangelogGroup, ...]
+
+
+_RAW_CHANGELOG: Tuple[Dict[str, object], ...] = (
+    {
+        "version": "1.4.1",
+        "date": "2026-12-24",
+        "is_latest": True,
+        "headline": {
+            "zh": "场景导航、标题自适应与剧本复制",
+            "en": "Scene Navigation, Auto-Sizing Headers & Script Duplication",
+            "ja": "シーン移動・見出し自動調整・台本複製",
+        },
+        "groups": (
+            (
+                "added",
+                {
+                    "zh": (
+                        "右下角新增悬浮场景目录，支持关键词筛选并一键跳转到指定场景",
+                        "新增一键全部展开 / 收起所有场景，长剧本浏览更省心",
+                        "左上角项目列表新增「复制剧本」，可选完整复制或只带走角色与素材开新剧本",
+                        "设置「关于」页面内置完整版本开发日志，随时查看历次更新",
+                    ),
+                    "en": (
+                        "Added a floating scene directory at the bottom-right with quick search and one-click jump",
+                        "Added one-click Expand All / Collapse All scenes for easier browsing of long scripts",
+                        "Added Duplicate Script in the project switcher: copy everything or carry over cast & assets only",
+                        "Added this built-in changelog inside Settings -> About to browse every past update",
+                    ),
+                    "ja": (
+                        "右下にフローティングのシーン一覧を追加し、キーワード検索とワンクリック移動に対応",
+                        "すべてのシーンを一括で展開・折りたたみするボタンを追加",
+                        "プロジェクト一覧に台本複製を追加し、丸ごと複製またはキャラ素材のみ引き継ぎを選択可能に",
+                        "設定の「このアプリについて」に開発履歴を内蔵し、過去の更新をいつでも確認可能に",
+                    ),
+                },
+            ),
+            (
+                "improved",
+                {
+                    "zh": (
+                        "场景的地点与时间输入框会随文字自动伸展，不再挤在固定小框里，悬停可看全文",
+                        "场景目录在全收起状态下依然随时可用，并清晰显示各场次条目数量",
+                    ),
+                    "en": (
+                        "Scene location and time fields now expand automatically with your text, with full-text tooltips on hover",
+                        "The scene directory stays accessible even when all scenes are collapsed and shows item counts clearly",
+                    ),
+                    "ja": (
+                        "シーンの場所・時間入力欄が文字数に応じて自動で伸びるようになり、ホバーで全文を表示",
+                        "全シーンを折りたたんだ状態でもシーン一覧ボタンが常に使え、各件数を見やすく表示",
+                    ),
+                },
+            ),
+        ),
+    },
+    {
+        "version": "1.4.0",
+        "date": "2026-12-23",
+        "is_latest": False,
+        "headline": {
+            "zh": "外接 AI 协作、构图台焕新与场景快捷删除",
+            "en": "External AI Collaboration, Redesigned Composition Desk & Scene Delete",
+            "ja": "外部 AI 連携・構図デスク刷新・シーン削除確認",
+        },
+        "groups": (
+            (
+                "added",
+                {
+                    "zh": (
+                        "支持外接本地与网页端订阅制 AI 助手：本地改稿自动同步回剧本，网页回复一键复制回写，均可一键撤销",
+                        "外接指令自动附带参考图与本地技能模板位置，切换写稿和写提示词更顺畅",
+                        "删除包含内容的场景时弹出确认选项，可选择连同内容整场删除或仅删除场景标题行",
+                        "镜头预设新增「摇镜」与「跟镜」，覆盖更常用的运镜表达",
+                    ),
+                    "en": (
+                        "Added external collaboration for local and web subscription AI tools with live sync or clipboard write-back and one-step undo",
+                        "External handoff instructions automatically include reference image and local template locations",
+                        "Deleting a scene with content now asks whether to remove the whole scene or keep its inner items",
+                        "Added Pan and Tracking to the camera preset list",
+                    ),
+                    "ja": (
+                        "ローカル・Web の外部 AI 連携に対応し、自動同期やクリップボード取り込みと一括元に戻すが可能に",
+                        "外部 AI 向け指示に参考画像やローカルテンプレートの案内先を自動添付",
+                        "中身のあるシーンを削除する際、丸ごと削除するか見出しのみ削除するか選択可能に",
+                        "カメラプリセットに「パン」と「トラッキング」を追加",
+                    ),
+                },
+            ),
+            (
+                "improved",
+                {
+                    "zh": (
+                        "构图台右侧全面改版为「构图 / 背景 / 主体 / 前景」四个分页，并带实时填写状态圆点",
+                        "导出提示词文本只保留纯净正文，说明文字不再混进文件里",
+                        "优化 AI 创作引导方式，鼓励自然混排镜头、描写、构图与台词，减少生硬限制",
+                    ),
+                    "en": (
+                        "Redesigned the Composition Desk inspector into 4 clean tabs (Framing / Background / Subject / Foreground) with fill indicators",
+                        "Exported prompt text files now contain only clean prompt content without extra notes mixed in",
+                        "Refined AI scriptwriting guidance to encourage a more natural mix of shots, direction, framing, and dialogue",
+                    ),
+                    "ja": (
+                        "構図デスク右側を「構図・背景・被写体・前景」の 4 タブに刷新し、入力状況ドットを表示",
+                        "書き出したプロンプトテキストには本文のみを残し、補足メモを分離",
+                        "AI の台本作成ガイドを見直し、カット・描写・構図・セリフをより自然に織り交ぜられるよう改善",
+                    ),
+                },
+            ),
+            (
+                "fixed",
+                {
+                    "zh": (
+                        "修复构图台在部分窗口宽度或界面缩放比例下右侧内容超出边界的问题",
+                    ),
+                    "en": (
+                        "Fixed right-edge clipping in the Composition Desk at certain window widths and display scales",
+                    ),
+                    "ja": (
+                        "一部のウィンドウ幅や表示倍率で構図デスク右側がはみ出す不具合を修正",
+                    ),
+                },
+            ),
+        ),
+    },
+    {
+        "version": "1.3.0",
+        "date": "2026-12-22",
+        "is_latest": False,
+        "headline": {
+            "zh": "可视化构图台、AI 改稿同步与全新对话体验",
+            "en": "Visual Composition Desk, AI Script Sync & Upgraded Chat",
+            "ja": "ビジュアル構図デスク・AI 編集同期・チャット刷新",
+        },
+        "groups": (
+            (
+                "added",
+                {
+                    "zh": (
+                        "推出独立可视化构图台：内置 10 套构图模板、5 档人物入镜比例、多人同框与丰富的背景前景预设，支持导出图片和卡片悬停查看大图",
+                        "AI 输入栏新增「编辑剧本」开关，开启后可将 AI 润色或创作的内容预览并一键回写到剧本，还能同步生成构图台内容",
+                        "参考图改为由你手动勾选并自由调整发送顺序，构图示意图默认不混入视频参考图",
+                        "AI 对话升级为左右气泡布局，新增划词引用提问、鼠标悬停删除单轮对话与长提示词悬浮复制按钮",
+                        "AI 接口设置新增上下文长度、最大输出、历史轮数、超时时间等更多常用参数",
+                    ),
+                    "en": (
+                        "Launched the standalone Visual Composition Desk with 10 templates, 5 character shot sizes, multi-character staging, rich presets, PNG export, and hover-zoom previews",
+                        "Added an Edit Script toggle in the AI bar to preview and apply AI revisions directly into your script and sync compositions",
+                        "Reference images are now manually selected and ordered by you; composition diagrams stay excluded by default",
+                        "Upgraded AI chat to left/right bubbles with text-selection quote reply, hover-only turn delete, and a floating copy button on long prompts",
+                        "Expanded AI settings with context length, max output, history depth, timeout, and extra instructions",
+                    ),
+                    "ja": (
+                        "独立したビジュアル構図デスクを追加（10 種のテンプレート・5 段階の人物サイズ・複数人配置・豊富なプリセット・画像書き出し・拡大プレビュー）",
+                        "AI 入力欄に「台本編集」スイッチを追加し、提案内容をプレビュー付きで台本と構図デスクへ反映可能に",
+                        "参考画像を手動選択・並べ替えできる方式へ変更し、構図図解は初期状態で混入しないよう保護",
+                        "AI チャットを左右吹き出し形式に刷新し、選択引用・ホバーでの 1 ターン削除・長文プロンプトの追従コピーボタンを追加",
+                        "AI 設定にコンテキスト長・最大出力・履歴件数・タイムアウトなどの詳細項目を追加",
+                    ),
+                },
+            ),
+            (
+                "improved",
+                {
+                    "zh": (
+                        "打开构图台时自动加入柔和背景虚化与悬浮阴影，窗口层次更分明",
+                        "右下角上下定位箭头会根据滚动位置自动显隐，减少多余遮挡",
+                        "Windows 安装程序与卸载列表统一显示中文名「熙云剧本台」",
+                    ),
+                    "en": (
+                        "Added frosted backdrop blur and soft elevation behind the Composition Desk for clearer depth",
+                        "Bottom-right scroll arrows now appear and hide automatically based on scroll position",
+                        "The Windows installer and uninstall entry now display the proper localized app name",
+                    ),
+                    "ja": (
+                        "構図デスク表示時に背景を柔らかくぼかす演出を追加し、見やすさを向上",
+                        "右下の移動ボタンがスクロール位置に応じて自動で表示・非表示になるよう改善",
+                        "Windows インストーラーの表示名を分かりやすいアプリ名に統一",
+                    ),
+                },
+            ),
+            (
+                "fixed",
+                {
+                    "zh": (
+                        "修复 AI 生成提示词时容易误带自定义角色名的问题",
+                        "修复部分下拉菜单偶发点击失灵、关闭图标残留以及点击虚化背景误关遮罩的问题",
+                    ),
+                    "en": (
+                        "Fixed AI prompts accidentally including custom character names",
+                        "Fixed occasional unresponsive dropdowns, lingering close-icon highlights, and clicking the blur backdrop dismissing the overlay",
+                    ),
+                    "ja": (
+                        "AI プロンプトに独自のキャラ名が混ざってしまう問題を修正",
+                        "ドロップダウンが反応しにくい現象や閉じるアイコンの表示残り、背景クリック時の不具合を修正",
+                    ),
+                },
+            ),
+        ),
+    },
+    {
+        "version": "1.2.0",
+        "date": "2026-12-21",
+        "is_latest": False,
+        "headline": {
+            "zh": "全软件流畅度提速与界面语言统一",
+            "en": "Major Speed Boost & Consistent Interface Language",
+            "ja": "動作の大幅高速化と言語表示の統一",
+        },
+        "groups": (
+            (
+                "improved",
+                {
+                    "zh": (
+                        "大幅提升切换角色、新增条目、连续打字、加载高清头像与自动保存时的响应速度，操作更跟手",
+                        "优化弹窗阴影与侧栏聚焦刷新方式，滚动与切换页面更加轻快",
+                    ),
+                    "en": (
+                        "Significantly improved responsiveness when switching characters, adding items, typing, loading avatars, and auto-saving",
+                        "Lighter popup shadows and smarter sidebar updates make scrolling and switching views noticeably smoother",
+                    ),
+                    "ja": (
+                        "キャラ切替・項目追加・文字入力・アイコン読み込み・自動保存の応答速度を大幅に改善",
+                        "ポップアップやサイドバーの描画を見直し、画面操作全体がより軽快に",
+                    ),
+                },
+            ),
+            (
+                "fixed",
+                {
+                    "zh": (
+                        "修复输入框右键菜单与系统提示偶发中英文混杂的问题",
+                        "打通输入框右键菜单里的撤销与重做，与全局历史步骤保持一致",
+                    ),
+                    "en": (
+                        "Fixed mixed-language items appearing in right-click menus and standard dialog prompts",
+                        "Connected right-click Undo and Redo in text fields to the full editing history",
+                    ),
+                    "ja": (
+                        "右クリックメニューや確認画面で言語が混在する問題を修正",
+                        "入力欄の右クリックメニューから全体の元に戻す・やり直しが使えるよう修正",
+                    ),
+                },
+            ),
+        ),
+    },
+    {
+        "version": "1.1.0",
+        "date": "2026-12-21",
+        "is_latest": False,
+        "headline": {
+            "zh": "内置 AI 助手、构图条目与多语言托盘支持",
+            "en": "Built-In AI Assistant, Composition Blocks & System Tray",
+            "ja": "内蔵 AI アシスタント・構図項目・多言語＆トレイ対応",
+        },
+        "groups": (
+            (
+                "added",
+                {
+                    "zh": (
+                        "新增可折叠 AI 助手侧栏，支持接入云端与本地模型、看图参考、多段对话历史记录与一键导出提示词",
+                        "新增技能模板管理与直接导入，对话中途随时输入「@」即可叠加调用多个模板",
+                        "新增第 6 类「构图」剧本块与 10 套常用构图预设，镜头和构图标签升级为一体化下拉胶囊",
+                        "新增日语界面与跟随系统语言 / 深浅色主题设置，并加入「关于」页面",
+                        "关闭主窗口默认最小化到系统托盘，随时点击恢复（可在设置中调整）",
+                    ),
+                    "en": (
+                        "Added a collapsible AI assistant supporting cloud and local models, image references, chat history, and one-click prompt export",
+                        "Added skill template management and direct file import; type @ anytime to layer multiple templates",
+                        "Added Composition as the 6th block type with 10 presets and unified dropdown pills for camera and composition tags",
+                        "Added Japanese UI, automatic system language/theme detection, and the About page",
+                        "Closing the window now minimizes to the system tray by default (configurable in Settings)",
+                    ),
+                    "ja": (
+                        "折りたたみ式 AI アシスタントを追加（クラウド・ローカルモデル対応、画像参照、履歴保存、プロンプト書き出し）",
+                        "スキルテンプレートの管理と直接インポートに対応し、会話の途中で @ を打って複数併用可能に",
+                        "6 種類目の「構図」ブロックと 10 種のプリセット、一体型ドロップダウンピルを追加",
+                        "日本語表示・システム言語およびテーマ自動追従・「このアプリについて」ページを追加",
+                        "ウィンドウを閉じると初期設定でシステムトレイへ格納されるように（設定で変更可能）",
+                    ),
+                },
+            ),
+            (
+                "improved",
+                {
+                    "zh": (
+                        "添加条目的操作栏移至顶部常驻，长剧本添加新内容后自动平滑滚到对应位置",
+                        "AI 侧栏宽度可自由拖拽并固定保持，不再随窗口缩放乱变",
+                        "AI 回复在生成过程中实时排版显示，下拉菜单支持再次点击收起且截图时不会自动关闭",
+                    ),
+                    "en": (
+                        "Pinned the block creation bar at the top with smooth scrolling when adding items to long scripts",
+                        "AI drawer width can now be resized freely and stays locked when resizing the main window",
+                        "AI replies format live while streaming, and dropdown menus toggle cleanly while staying visible during screenshots",
+                    ),
+                    "ja": (
+                        "項目追加バーを上部に常駐化し、長い台本へ追加した際は自動で滑らかにスクロール",
+                        "AI サイドバーの幅を自由に調整して固定保持できるよう改善",
+                        "AI の返答をリアルタイムで整形表示し、メニューは再クリック開閉とスクショ撮影時の保持に対応",
+                    ),
+                },
+            ),
+        ),
+    },
+    {
+        "version": "1.0.0",
+        "date": "2026-12-21",
+        "is_latest": False,
+        "headline": {
+            "zh": "熙云剧本台首个正式版",
+            "en": "First Official Release of XiyunScriptDesk",
+            "ja": "XiyunScriptDesk 初の正式リリース",
+        },
+        "groups": (
+            (
+                "added",
+                {
+                    "zh": (
+                        "打造无边框原生桌面写作工作台，支持暖纸浅色与柔灰暗色双主题以及自由调节界面大小",
+                        "推出悬浮场景卡片与五类剧本块（正文、台词、描写 / 旁白、镜头、场景），支持跨场景拖拽整理",
+                        "支持拖入图片快速创建角色、社媒风格 1:1 头像框选裁切，以及句子中随时插入角色引用",
+                        "内置角色聚焦高亮、纯台词预览、实时字数与场次统计、多步撤销重做与多种格式导出",
+                        "所有剧本直接按项目名称保存在本地目录，并内置云端自动检查更新与便捷安装方式",
+                    ),
+                    "en": (
+                        "Built a native frameless desktop workspace with Warm Paper Light / Soft Gray Dark themes and live UI scaling",
+                        "Introduced floating scene cards and five core block types (Text, Dialogue, Direction, Camera, Scene) with cross-scene dragging",
+                        "Added drag-to-create characters, 1:1 avatar framing cropper, and inline character mentions anywhere in a line",
+                        "Included character focus highlighting, dialogue-only preview, live counts, multi-step undo/redo, and document export",
+                        "Projects save locally under readable folder names with built-in cloud update checks and easy installation",
+                    ),
+                    "ja": (
+                        "フレームレスのネイティブデスクトップ作業画面に、ライト / ダークの 2 テーマと表示倍率調整を搭載",
+                        "浮かぶシーンカードと 5 種の基本ブロック（本文・セリフ・描写・カメラ・シーン）およびシーン間ドラッグに対応",
+                        "画像ドロップでのキャラ作成、1:1 アイコントリミング、文章中へのキャラ参照挿入を実装",
+                        "キャラ強調表示・セリフのみ表示・文字数とシーン数集計・複数回の元に戻す / やり直し・書き出し機能を搭載",
+                        "プロジェクト名そのままのローカル保存とクラウド自動更新チェックに対応",
+                    ),
+                },
+            ),
+        ),
+    },
+)
+
+
+def _pick_lang(lang: str) -> str:
+    if lang in ("zh", "en", "ja"):
+        return lang
+    return "en"
+
+
+def get_changelog_entries(lang: str = "zh") -> List[ChangelogEntry]:
+    """Return all changelog entries localized for *lang*, ordered newest-first."""
+    code = _pick_lang(lang)
+    result: List[ChangelogEntry] = []
+    for raw in _RAW_CHANGELOG:
+        headline_map = raw["headline"]
+        assert isinstance(headline_map, dict)
+        raw_groups = raw["groups"]
+        assert isinstance(raw_groups, tuple)
+        groups: List[ChangelogGroup] = []
+        for kind, items_map in raw_groups:
+            localized_items = items_map.get(code) or items_map["zh"]
+            groups.append(ChangelogGroup(kind=str(kind), items=tuple(localized_items)))
+        result.append(
+            ChangelogEntry(
+                version=str(raw["version"]),
+                date=str(raw["date"]),
+                is_latest=bool(raw["is_latest"]),
+                headline=str(headline_map.get(code) or headline_map["zh"]),
+                groups=tuple(groups),
+            )
+        )
+    return result

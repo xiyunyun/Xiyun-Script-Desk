@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import uuid
 from pathlib import Path
-from typing import List, Optional
+from typing import Dict, List, Optional
 
-from PySide6.QtCore import QSize, Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QDesktopServices
+from PySide6.QtCore import QEvent, QSize, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QDesktopServices, QIcon, QMouseEvent
 from PySide6.QtWidgets import (
     QAbstractSpinBox,
     QCheckBox,
@@ -22,14 +22,18 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QPushButton,
+    QScrollArea,
+    QSizePolicy,
     QSlider,
     QSpinBox,
     QTabWidget,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
 
 from core.ai_client import AIClientService, AIProfile, default_ai_profiles
+from core.changelog_data import ChangelogEntry, get_changelog_entries
 from core.config import ConfigManager
 from core.i18n import i18n, tr
 from core.paths import get_resource_path
@@ -52,6 +56,176 @@ from ui.widgets.custom_dialogs import (
     StyledMessageDialog,
 )
 from ui.widgets.persistent_popup import PersistentMenu
+
+
+class _ChangelogVersionCard(QFrame):
+    """Collapsible multi-level changelog card for a single release."""
+
+    toggled = Signal(str, bool)
+
+    def __init__(
+        self,
+        entry: ChangelogEntry,
+        expanded: bool = False,
+        parent: Optional[QWidget] = None,
+    ) -> None:
+        super().__init__(parent)
+        self.version = entry.version
+        self._entry = entry
+        self._expanded = bool(expanded)
+        self.setObjectName("AboutChangelogCard")
+        self.setProperty("latest", "true" if entry.is_latest else "false")
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
+
+        # Level 1: clickable header bar (chevron + version badge + date + headline)
+        self.header = QFrame(self)
+        self.header.setObjectName("AboutChangelogHeader")
+        self.header.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.header.setProperty("expanded", "true" if self._expanded else "false")
+        self.header.installEventFilter(self)
+
+        hdr_lay = QVBoxLayout(self.header)
+        hdr_lay.setContentsMargins(14, 11, 14, 11)
+        hdr_lay.setSpacing(5)
+
+        top_row = QHBoxLayout()
+        top_row.setSpacing(8)
+
+        self.chevron_lbl = QLabel(self.header)
+        self.chevron_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        top_row.addWidget(self.chevron_lbl, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        self.ver_badge = QLabel(f"v{entry.version}", self.header)
+        self.ver_badge.setObjectName("AboutChangelogVerBadge")
+        self.ver_badge.setProperty("latest", "true" if entry.is_latest else "false")
+        top_row.addWidget(self.ver_badge, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        self.date_lbl = QLabel(entry.date, self.header)
+        self.date_lbl.setObjectName("AboutChangelogDate")
+        top_row.addWidget(self.date_lbl, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        if entry.is_latest:
+            self.latest_pill = QLabel(tr("about.changelog_latest"), self.header)
+            self.latest_pill.setObjectName("AboutChangelogLatestPill")
+            top_row.addWidget(self.latest_pill, 0, Qt.AlignmentFlag.AlignVCenter)
+        else:
+            self.latest_pill = None
+
+        top_row.addStretch(1)
+        hdr_lay.addLayout(top_row)
+
+        self.headline_lbl = QLabel(entry.headline, self.header)
+        self.headline_lbl.setObjectName("AboutChangelogHeadline")
+        self.headline_lbl.setWordWrap(True)
+        self.headline_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.headline_lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        hdr_lay.addWidget(self.headline_lbl)
+
+        for child in (self.chevron_lbl, self.ver_badge, self.date_lbl):
+            child.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        if self.latest_pill is not None:
+            self.latest_pill.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+
+        root.addWidget(self.header)
+
+        # Level 2 & 3: collapsible body holding tinted category sub-cards & bullet rows
+        self.body = QWidget(self)
+        self.body.setObjectName("AboutChangelogBody")
+        body_lay = QVBoxLayout(self.body)
+        body_lay.setContentsMargins(12, 10, 12, 12)
+        body_lay.setSpacing(8)
+
+        self._dot_labels: List[QLabel] = []
+        for group in entry.groups:
+            group_card = QFrame(self.body)
+            group_card.setObjectName("AboutChangelogGroup")
+            g_lay = QVBoxLayout(group_card)
+            g_lay.setContentsMargins(11, 9, 11, 10)
+            g_lay.setSpacing(6)
+
+            cat_row = QHBoxLayout()
+            cat_row.setSpacing(6)
+            cat_pill = QLabel(tr(f"about.changelog_cat_{group.kind}"), group_card)
+            cat_pill.setObjectName("AboutChangelogCatPill")
+            cat_pill.setProperty("kind", group.kind)
+            cat_row.addWidget(cat_pill, 0, Qt.AlignmentFlag.AlignLeft)
+            cat_row.addStretch(1)
+            g_lay.addLayout(cat_row)
+
+            for text in group.items:
+                row = QHBoxLayout()
+                row.setContentsMargins(2, 0, 0, 0)
+                row.setSpacing(8)
+
+                dot_wrap = QVBoxLayout()
+                dot_wrap.setContentsMargins(0, 6, 0, 0)
+                dot_wrap.setSpacing(0)
+                dot = QLabel(group_card)
+                dot.setObjectName("AboutChangelogDot")
+                dot.setProperty("kind", group.kind)
+                dot_wrap.addWidget(dot, 0, Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignHCenter)
+                dot_wrap.addStretch(1)
+                self._dot_labels.append(dot)
+                row.addLayout(dot_wrap, 0)
+
+                bullet_lbl = QLabel(text, group_card)
+                bullet_lbl.setObjectName("AboutChangelogBullet")
+                bullet_lbl.setWordWrap(True)
+                bullet_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+                row.addWidget(bullet_lbl, 1)
+                g_lay.addLayout(row)
+
+            body_lay.addWidget(group_card)
+
+        self.body.setVisible(self._expanded)
+        root.addWidget(self.body)
+        self.apply_theme()
+
+    @property
+    def is_expanded(self) -> bool:
+        return self._expanded
+
+    def set_expanded(self, expanded: bool, emit_signal: bool = False) -> None:
+        target = bool(expanded)
+        if target == self._expanded:
+            return
+        self._expanded = target
+        self.body.setVisible(target)
+        self.header.setProperty("expanded", "true" if target else "false")
+        self.header.style().unpolish(self.header)
+        self.header.style().polish(self.header)
+        self._refresh_chevron()
+        if emit_signal:
+            self.toggled.emit(self.version, target)
+
+    def _refresh_chevron(self) -> None:
+        p = theme_manager.palette
+        ic_sz = theme_manager.scaled(14, 12)
+        self.chevron_lbl.setFixedSize(ic_sz, ic_sz)
+        icon_name = "chevron_down" if self._expanded else "chevron_right"
+        color = p.accent if self._entry.is_latest else p.text_secondary
+        self.chevron_lbl.setPixmap(get_icon(icon_name, color, ic_sz, self).pixmap(QSize(ic_sz, ic_sz)))
+
+    def apply_theme(self) -> None:
+        self._refresh_chevron()
+        dot_sz = theme_manager.scaled(5, 4)
+        for dot in self._dot_labels:
+            dot.setFixedSize(dot_sz, dot_sz)
+
+    def eventFilter(self, watched, event) -> bool:  # type: ignore[override]
+        if (
+            watched is self.header
+            and event.type() == QEvent.Type.MouseButtonRelease
+            and isinstance(event, QMouseEvent)
+            and event.button() == Qt.MouseButton.LeftButton
+            and self.header.rect().contains(event.position().toPoint())
+        ):
+            self.set_expanded(not self._expanded, emit_signal=True)
+            return True
+        return super().eventFilter(watched, event)
 
 
 class SettingsDialog(BaseStyledDialog):
@@ -93,8 +267,11 @@ class SettingsDialog(BaseStyledDialog):
         if not self._ai_profiles:
             self._ai_profiles = default_ai_profiles()
         self._key_visible = False
+        self._changelog_cards: List[_ChangelogVersionCard] = []
+        self._changelog_expanded: Dict[str, bool] = {}
 
-        self.setMinimumWidth(620)
+        self.setMinimumWidth(640)
+        self.resize(660, 680)
 
         self._build_ui()
         self._load_ai_profiles_into_combo()
@@ -401,11 +578,24 @@ class SettingsDialog(BaseStyledDialog):
 
         # ---- Tab 2: About ----
         about_page = QWidget(self.tabs)
-        about_layout = QVBoxLayout(about_page)
-        about_layout.setContentsMargins(0, 6, 0, 0)
+        about_outer = QVBoxLayout(about_page)
+        about_outer.setContentsMargins(0, 4, 0, 0)
+        about_outer.setSpacing(0)
+
+        self.about_scroll = QScrollArea(about_page)
+        self.about_scroll.setObjectName("TransparentScroll")
+        self.about_scroll.setWidgetResizable(True)
+        self.about_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.about_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.about_scroll.viewport().installEventFilter(self)
+
+        self._about_host = QWidget(self.about_scroll)
+        self._about_host.setObjectName("TransparentHost")
+        about_layout = QVBoxLayout(self._about_host)
+        about_layout.setContentsMargins(2, 4, 8, 8)
         about_layout.setSpacing(12)
 
-        app_card = QFrame(about_page)
+        app_card = QFrame(self._about_host)
         app_card.setObjectName("AboutAppCard")
         app_card_lay = QVBoxLayout(app_card)
         app_card_lay.setContentsMargins(18, 16, 18, 16)
@@ -444,10 +634,11 @@ class SettingsDialog(BaseStyledDialog):
         self.about_intro_lbl = QLabel(app_card)
         self.about_intro_lbl.setObjectName("AboutIntro")
         self.about_intro_lbl.setWordWrap(True)
+        self.about_intro_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         app_card_lay.addWidget(self.about_intro_lbl)
         about_layout.addWidget(app_card)
 
-        author_card = QFrame(about_page)
+        author_card = QFrame(self._about_host)
         author_card.setObjectName("AboutAuthorCard")
         author_lay = QHBoxLayout(author_card)
         author_lay.setContentsMargins(18, 16, 18, 16)
@@ -499,7 +690,44 @@ class SettingsDialog(BaseStyledDialog):
 
         author_lay.addLayout(author_info, 1)
         about_layout.addWidget(author_card)
+
+        # Development Changelog section (directly below Developer card)
+        changelog_hdr = QHBoxLayout()
+        changelog_hdr.setContentsMargins(2, 6, 2, 0)
+        changelog_hdr.setSpacing(8)
+
+        self.about_changelog_icon = QLabel(self._about_host)
+        self.about_changelog_icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        changelog_hdr.addWidget(self.about_changelog_icon, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        self.about_changelog_title = QLabel(self._about_host)
+        self.about_changelog_title.setObjectName("AboutChangelogSectionTitle")
+        changelog_hdr.addWidget(self.about_changelog_title, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        self.about_changelog_count = QLabel(self._about_host)
+        self.about_changelog_count.setObjectName("AboutChangelogCountPill")
+        changelog_hdr.addWidget(self.about_changelog_count, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        changelog_hdr.addStretch(1)
+
+        self.about_changelog_toggle_all_btn = QToolButton(self._about_host)
+        self.about_changelog_toggle_all_btn.setObjectName("AboutChangelogToggleAllBtn")
+        self.about_changelog_toggle_all_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.about_changelog_toggle_all_btn.clicked.connect(self._on_toggle_all_changelog)
+        changelog_hdr.addWidget(self.about_changelog_toggle_all_btn, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        about_layout.addLayout(changelog_hdr)
+
+        self._changelog_container = QWidget(self._about_host)
+        self._changelog_container.setObjectName("TransparentHost")
+        self._changelog_layout = QVBoxLayout(self._changelog_container)
+        self._changelog_layout.setContentsMargins(0, 0, 0, 0)
+        self._changelog_layout.setSpacing(10)
+        about_layout.addWidget(self._changelog_container)
+
         about_layout.addStretch(1)
+        self.about_scroll.setWidget(self._about_host)
+        about_outer.addWidget(self.about_scroll, 1)
 
         self.tabs.addTab(general_page, "")
         self.tabs.addTab(ai_page, "")
@@ -630,6 +858,7 @@ class SettingsDialog(BaseStyledDialog):
             self.scale_slider.setValue(pct)
         finally:
             self._syncing_scale = False
+        self.apply_theme()
 
     def _on_open_folder(self) -> None:
         target = self._storage.storage_root
@@ -856,6 +1085,75 @@ class SettingsDialog(BaseStyledDialog):
         color = "#258A5D" if ok else p.danger
         self.ai_test_status_lbl.setStyleSheet(f"font-size: 11.5px; color: {color};")
 
+    def _sync_about_host_width(self) -> None:
+        if not hasattr(self, "about_scroll"):
+            return
+        vw = self.about_scroll.viewport().width()
+        if vw > 40:
+            self._about_host.setMaximumWidth(vw)
+
+    def _rebuild_changelog_cards(self) -> None:
+        while self._changelog_layout.count():
+            item = self._changelog_layout.takeAt(0)
+            w = item.widget()
+            if w is not None:
+                w.hide()
+                w.setParent(None)
+                w.deleteLater()
+        self._changelog_cards.clear()
+
+        entries = get_changelog_entries(i18n.language)
+        for idx, entry in enumerate(entries):
+            if entry.version not in self._changelog_expanded:
+                self._changelog_expanded[entry.version] = idx < 2
+            card = _ChangelogVersionCard(
+                entry,
+                expanded=self._changelog_expanded[entry.version],
+                parent=self._changelog_container,
+            )
+            card.toggled.connect(self._on_changelog_card_toggled)
+            self._changelog_layout.addWidget(card)
+            self._changelog_cards.append(card)
+
+        self.about_changelog_count.setText(tr("about.changelog_count", count=len(entries)))
+        self._sync_changelog_toggle_all_label()
+        self._sync_about_host_width()
+
+    def _on_changelog_card_toggled(self, version: str, expanded: bool) -> None:
+        self._changelog_expanded[version] = bool(expanded)
+        self._sync_changelog_toggle_all_label()
+
+    def _on_toggle_all_changelog(self) -> None:
+        all_expanded = bool(self._changelog_cards) and all(
+            c.is_expanded for c in self._changelog_cards
+        )
+        target = not all_expanded
+        for card in self._changelog_cards:
+            self._changelog_expanded[card.version] = target
+            card.set_expanded(target, emit_signal=False)
+        self._sync_changelog_toggle_all_label()
+
+    def _sync_changelog_toggle_all_label(self) -> None:
+        all_expanded = bool(self._changelog_cards) and all(
+            c.is_expanded for c in self._changelog_cards
+        )
+        self.about_changelog_toggle_all_btn.setText(
+            tr("about.changelog_collapse_all" if all_expanded else "about.changelog_expand_all")
+        )
+
+    def eventFilter(self, watched, event) -> bool:  # type: ignore[override]
+        if (
+            hasattr(self, "about_scroll")
+            and watched is self.about_scroll.viewport()
+            and event.type() == QEvent.Type.Resize
+        ):
+            self._sync_about_host_width()
+        return super().eventFilter(watched, event)
+
+    def showEvent(self, event) -> None:  # type: ignore[override]
+        super().showEvent(event)
+        self._sync_about_host_width()
+
     def retranslate_ui(self, *_: object) -> None:
         self.setWindowTitle(tr("settings.title"))
         self.tabs.setTabText(0, tr("settings.tab_general"))
@@ -925,6 +1223,8 @@ class SettingsDialog(BaseStyledDialog):
         gh_short = GITHUB_REPO_URL.removeprefix("https://")
         self.about_bilibili_btn.setText(f"  {tr('about.link_bilibili')}   ·   {bili_short}")
         self.about_github_btn.setText(f"  {tr('about.link_github')}   ·   {gh_short}")
+        self.about_changelog_title.setText(tr("about.changelog_title"))
+        self._rebuild_changelog_cards()
 
         self.close_btn.setText(tr("settings.close"))
         self._populate_combos()
@@ -943,8 +1243,6 @@ class SettingsDialog(BaseStyledDialog):
         self.about_app_icon.setFixedSize(app_icon_sz, app_icon_sz)
         icon_path = get_resource_path("assets/app_icon.png")
         if icon_path.is_file():
-            from PySide6.QtGui import QIcon
-
             self.about_app_icon.setPixmap(QIcon(str(icon_path)).pixmap(QSize(app_icon_sz, app_icon_sz)))
         av_sz = s(64, 52)
         self.about_author_avatar.set_avatar_size(av_sz, av_sz // 2)
@@ -953,6 +1251,14 @@ class SettingsDialog(BaseStyledDialog):
         self.about_bilibili_btn.setIcon(get_icon("bilibili", p.accent, ic_link, self))
         self.about_github_btn.setIconSize(QSize(ic_link, ic_link))
         self.about_github_btn.setIcon(get_icon("github", p.text_primary, ic_link, self))
+        ic_hist = s(15, 13)
+        self.about_changelog_icon.setFixedSize(ic_hist, ic_hist)
+        self.about_changelog_icon.setPixmap(
+            get_icon("history", p.accent, ic_hist, self).pixmap(QSize(ic_hist, ic_hist))
+        )
+        for card in self._changelog_cards:
+            card.apply_theme()
+        self._sync_about_host_width()
 
     def done(self, result: int) -> None:  # type: ignore[override]
         self._scale_timer.stop()

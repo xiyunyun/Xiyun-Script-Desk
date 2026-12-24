@@ -413,7 +413,45 @@ class StorageManager:
         if not proj_dir.is_dir():
             return False
         shutil.rmtree(proj_dir, ignore_errors=False)
+        self._last_mirror_hashes.pop(project_id, None)
         return True
+
+    def duplicate_project(
+        self,
+        source_project_id: str,
+        new_title: str,
+        include_script_blocks: bool = True,
+    ) -> Optional[ScriptProject]:
+        """Duplicate a project into a new readable folder, copying all referenced character assets."""
+        source = self.load_project(source_project_id)
+        if source is None:
+            return None
+        clean_title = (new_title or "").strip() or source.title
+        new_folder = self.allocate_project_folder_name(clean_title)
+        new_assets = self.assets_dir(new_folder)
+        new_assets.mkdir(parents=True, exist_ok=True)
+
+        copied_rel: set[str] = set()
+        for ch in source.characters:
+            for rel in (ch.image_rel_path, ch.source_image_rel_path):
+                norm_rel = (rel or "").replace("\\", "/").strip()
+                if not norm_rel or norm_rel in copied_rel:
+                    continue
+                src_file = self.resolve_asset_path(source_project_id, norm_rel)
+                if src_file is not None and src_file.is_file():
+                    dest_file = new_assets / src_file.name
+                    shutil.copy2(src_file, dest_file)
+                    copied_rel.add(norm_rel)
+
+        new_proj = ScriptProject(
+            id=new_folder,
+            title=clean_title,
+            characters=[c.clone() for c in source.characters],
+            blocks=[b.clone() for b in source.blocks] if include_script_blocks else [],
+            updated_at=time.time(),
+        )
+        self.save_project(new_proj)
+        return new_proj
 
     def import_character_image(
         self,
