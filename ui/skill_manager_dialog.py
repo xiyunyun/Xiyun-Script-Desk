@@ -10,7 +10,6 @@ from PySide6.QtCore import Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QDragEnterEvent, QDropEvent
 from PySide6.QtWidgets import (
     QCheckBox,
-    QComboBox,
     QFileDialog,
     QFormLayout,
     QHBoxLayout,
@@ -28,6 +27,7 @@ from core.ai_skills import SUPPORTED_SKILL_EXTS, AISkill, SkillManager
 from core.i18n import i18n, tr
 from ui.theme import theme_manager
 from ui.widgets.custom_dialogs import BaseStyledDialog, StyledMessageDialog
+from ui.widgets.persistent_popup import StyledDropdownButton
 
 
 class SkillManagerDialog(BaseStyledDialog):
@@ -117,7 +117,7 @@ class SkillManagerDialog(BaseStyledDialog):
         form.addRow(self.desc_lbl, self.desc_edit)
 
         self.scope_lbl = QLabel(self._body_widget)
-        self.scope_combo = QComboBox(self._body_widget)
+        self.scope_combo = StyledDropdownButton(self._body_widget, min_menu_width=220)
         form.addRow(self.scope_lbl, self.scope_combo)
         right_col.addLayout(form)
 

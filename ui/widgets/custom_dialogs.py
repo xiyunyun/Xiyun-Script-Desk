@@ -4,12 +4,11 @@ from __future__ import annotations
 
 from typing import List, Optional, Tuple
 
-from PySide6.QtCore import QEvent, QPoint, QSize, Qt
-from PySide6.QtGui import QColor, QMouseEvent
+from PySide6.QtCore import QEvent, QPoint, QRectF, QSize, Qt
+from PySide6.QtGui import QColor, QMouseEvent, QPainter
 from PySide6.QtWidgets import (
     QDialog,
     QFrame,
-    QGraphicsDropShadowEffect,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -40,13 +39,6 @@ class BaseStyledDialog(QDialog):
 
         self.surface = QFrame(self)
         self.surface.setObjectName("DialogSurface")
-
-        shadow = QGraphicsDropShadowEffect(self.surface)
-        shadow.setBlurRadius(24)
-        shadow.setOffset(0, 6)
-        shadow.setColor(QColor(0, 0, 0, 56 if theme_manager.theme == "light" else 130))
-        self.surface.setGraphicsEffect(shadow)
-        self._shadow = shadow
 
         surface_layout = QVBoxLayout(self.surface)
         surface_layout.setContentsMargins(0, 0, 0, 0)
@@ -104,11 +96,35 @@ class BaseStyledDialog(QDialog):
         except RuntimeError:
             pass
 
+    def paintEvent(self, event) -> None:  # type: ignore[override]
+        # Lightweight multi-layer rounded drop shadow (avoids CPU QGraphicsDropShadowEffect blur lag)
+        geo = self.surface.geometry()
+        if geo.isValid():
+            painter = QPainter(self)
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            painter.setPen(Qt.PenStyle.NoPen)
+            is_dark = theme_manager.theme == "dark"
+            base_rect = QRectF(geo)
+            layers = (
+                (10.0, 4.0, 12 if is_dark else 7),
+                (7.5, 3.0, 18 if is_dark else 10),
+                (5.0, 2.0, 24 if is_dark else 13),
+                (3.0, 1.5, 32 if is_dark else 16),
+                (1.5, 1.0, 42 if is_dark else 20),
+            )
+            radius = float(theme_manager.scaled(12, 8))
+            for pad, dy, alpha in layers:
+                r = base_rect.adjusted(-pad, -pad + dy, pad, pad + dy)
+                painter.setBrush(QColor(0, 0, 0, alpha))
+                painter.drawRoundedRect(r, radius + pad * 0.5, radius + pad * 0.5)
+            painter.end()
+        super().paintEvent(event)
+
     def _refresh_chrome_theme(self, *_: object) -> None:
         try:
             hovered = self.isVisible() and self._close_btn.underMouse()
             self._sync_close_icon(hovered)
-            self._shadow.setColor(QColor(0, 0, 0, 56 if theme_manager.theme == "light" else 130))
+            self.update()
         except RuntimeError:
             pass
 
@@ -142,6 +158,9 @@ class BaseStyledDialog(QDialog):
         return super().eventFilter(watched, event)
 
     def done(self, result: int) -> None:  # type: ignore[override]
+        from ui.widgets.persistent_popup import PersistentOverlay
+
+        PersistentOverlay.close_all()
         try:
             theme_manager.theme_changed.disconnect(self._refresh_chrome_theme)
         except (RuntimeError, TypeError):

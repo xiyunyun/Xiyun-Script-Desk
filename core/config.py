@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from core.ai_client import AIProfile, default_ai_profiles
+from core.director_prompts import VALID_DIRECTOR_PRESET_IDS
 from core.paths import (
     get_app_dir,
     get_config_path,
@@ -16,6 +17,7 @@ from core.paths import (
     get_fallback_storage_dir,
     is_dir_writable,
 )
+from core.secrets import is_encrypted_secret, protect_secret, unprotect_secret
 
 
 def _default_profile_dicts() -> List[Dict[str, Any]]:
@@ -50,6 +52,8 @@ class AppConfig:
     ai_script_edit_mode: bool = False
     ai_active_skill_ids: List[str] = field(default_factory=list)
     agent_mirror_hot_reload: bool = True
+    director_preset_id: str = "default"
+    director_custom_prompt: str = ""
 
     @classmethod
     def from_dict(cls, data: dict) -> "AppConfig":
@@ -85,7 +89,9 @@ class AppConfig:
         if isinstance(raw_profiles, list):
             for item in raw_profiles:
                 if isinstance(item, dict):
-                    profiles.append(AIProfile.from_dict(item).to_dict())
+                    prof_dict = AIProfile.from_dict(item).to_dict()
+                    prof_dict["api_key"] = unprotect_secret(str(prof_dict.get("api_key", "") or ""))
+                    profiles.append(prof_dict)
         if not profiles:
             profiles = _default_profile_dicts()
 
@@ -108,6 +114,11 @@ class AppConfig:
             legacy_sid = str(data.get("ai_active_skill_id", "") or "").strip()
             if legacy_sid:
                 skill_ids.append(legacy_sid)
+
+        director_preset = str(data.get("director_preset_id", "default") or "default").strip()
+        if director_preset not in VALID_DIRECTOR_PRESET_IDS:
+            director_preset = "default"
+        director_custom = str(data.get("director_custom_prompt", "") or "")
 
         return cls(
             storage_dir=str(data.get("storage_dir", "") or ""),
@@ -137,6 +148,8 @@ class AppConfig:
             ai_script_edit_mode=bool(data.get("ai_script_edit_mode", False)),
             ai_active_skill_ids=skill_ids,
             agent_mirror_hot_reload=bool(data.get("agent_mirror_hot_reload", True)),
+            director_preset_id=director_preset,
+            director_custom_prompt=director_custom,
         )
 
 
@@ -174,19 +187,44 @@ class ConfigManager:
         return self._using_fallback_config
 
     def load(self) -> AppConfig:
+        needs_encrypt_migration = False
         if self.config_path.is_file():
             try:
                 with open(self.config_path, "r", encoding="utf-8") as handle:
                     data = json.load(handle)
                 if isinstance(data, dict):
+                    raw_profiles = data.get("ai_profiles")
+                    if isinstance(raw_profiles, list):
+                        for item in raw_profiles:
+                            if isinstance(item, dict):
+                                raw_key = str(item.get("api_key", "") or "").strip()
+                                if raw_key and not is_encrypted_secret(raw_key):
+                                    needs_encrypt_migration = True
+                                    break
                     self.config = AppConfig.from_dict(data)
             except (OSError, json.JSONDecodeError):
                 self.config = AppConfig()
+        if needs_encrypt_migration:
+            self.save()
         return self.config
 
     def save(self) -> bool:
         try:
-            atomic_write_json(self.config_path, asdict(self.config))
+            payload = asdict(self.config)
+            raw_profiles = payload.get("ai_profiles")
+            if isinstance(raw_profiles, list):
+                protected_profiles: List[Dict[str, Any]] = []
+                for item in raw_profiles:
+                    if isinstance(item, dict):
+                        copied = dict(item)
+                        raw_key = str(copied.get("api_key", "") or "")
+                        if raw_key:
+                            copied["api_key"] = protect_secret(raw_key)
+                        protected_profiles.append(copied)
+                    else:
+                        protected_profiles.append(item)
+                payload["ai_profiles"] = protected_profiles
+            atomic_write_json(self.config_path, payload)
             return True
         except OSError:
             return False

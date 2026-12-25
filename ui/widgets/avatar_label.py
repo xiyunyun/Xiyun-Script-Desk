@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+from collections import OrderedDict
 import os
 from pathlib import Path
-from typing import Dict, Optional, Tuple
+from typing import OrderedDict as OrderedDictType, Optional, Tuple
 
 from PySide6.QtCore import QRectF, QSize, Qt
 from PySide6.QtGui import (
@@ -19,9 +20,10 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import QSizePolicy, QWidget
 
 CacheKey = Tuple[str, int, int, float, str, str]
-_AVATAR_CACHE: Dict[CacheKey, QPixmap] = {}
-_BASE_IMAGE_CACHE: Dict[str, Optional[QImage]] = {}
+_MAX_AVATAR_CACHE_ENTRIES = 512
 _MAX_BASE_CACHE_ENTRIES = 128
+_AVATAR_CACHE: OrderedDictType[CacheKey, QPixmap] = OrderedDict()
+_BASE_IMAGE_CACHE: OrderedDictType[str, Optional[QImage]] = OrderedDict()
 
 
 def _norm_path_key(image_path: Optional[Path]) -> str:
@@ -47,10 +49,11 @@ def _load_base_thumbnail(
     image_path: Path, norm_key: str, max_dim: int = 192
 ) -> Optional[QImage]:
     if norm_key in _BASE_IMAGE_CACHE:
+        _BASE_IMAGE_CACHE.move_to_end(norm_key)
         return _BASE_IMAGE_CACHE[norm_key]
     if not image_path.is_file():
         if len(_BASE_IMAGE_CACHE) >= _MAX_BASE_CACHE_ENTRIES:
-            _BASE_IMAGE_CACHE.pop(next(iter(_BASE_IMAGE_CACHE)), None)
+            _BASE_IMAGE_CACHE.popitem(last=False)
         _BASE_IMAGE_CACHE[norm_key] = None
         return None
     reader = QImageReader(str(image_path))
@@ -72,7 +75,7 @@ def _load_base_thumbnail(
     image = reader.read()
     cached_img: Optional[QImage] = None if image.isNull() else image
     if len(_BASE_IMAGE_CACHE) >= _MAX_BASE_CACHE_ENTRIES:
-        _BASE_IMAGE_CACHE.pop(next(iter(_BASE_IMAGE_CACHE)), None)
+        _BASE_IMAGE_CACHE.popitem(last=False)
     _BASE_IMAGE_CACHE[norm_key] = cached_img
     return cached_img
 
@@ -97,6 +100,7 @@ def render_avatar_pixmap(
     key: CacheKey = (resolved_str, size, radius, safe_dpr, fallback_color, initial)
     cached = _AVATAR_CACHE.get(key)
     if cached is not None:
+        _AVATAR_CACHE.move_to_end(key)
         return cached
 
     px_size = max(1, int(round(size * safe_dpr)))
@@ -146,10 +150,9 @@ def render_avatar_pixmap(
     painter.end()
     pixmap.setDevicePixelRatio(safe_dpr)
 
-    # Evict oldest entry if cache grows unexpectedly large
-    if len(_AVATAR_CACHE) > 256:
-        first_key = next(iter(_AVATAR_CACHE))
-        _AVATAR_CACHE.pop(first_key, None)
+    # Evict least-recently-used entry when cache reaches cap
+    if len(_AVATAR_CACHE) >= _MAX_AVATAR_CACHE_ENTRIES:
+        _AVATAR_CACHE.popitem(last=False)
 
     _AVATAR_CACHE[key] = pixmap
     return pixmap

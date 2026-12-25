@@ -46,7 +46,7 @@ from core.i18n import (
     LEGACY_CAMERA_TAG_KEYS,
     TRANSLATIONS,
 )
-from core.models import ScriptBlock, ScriptProject
+from core.models import CharacterAsset, ScriptBlock, ScriptProject
 
 if TYPE_CHECKING:
     from core.ai_skills import AISkill
@@ -105,25 +105,42 @@ def _append_multiline(lines: List[str], prefix: str, raw_content: str) -> None:
 def serialize_project_to_mirror_md(
     project: ScriptProject,
     storage: Optional["StorageManager"] = None,
+    for_sharing: bool = False,
 ) -> str:
-    """Serialize a ScriptProject into clean, human- & AI-editable `script.xiyun.md`."""
+    """Serialize a ScriptProject into clean, human- & AI-editable `.xiyun.md`.
+
+    When *for_sharing* is True, omits local `assets/` paths and records Morandi
+    color keys instead so the file can be shared safely across machines.
+    """
     safe_title = (project.title or "Untitled").replace("-->", "—>").replace("\n", " ").strip()
-    header_lines: List[str] = [
-        f'<!-- xiyun-script-desk:v1 project="{safe_title}" -->',
-        "<!-- 说明：直接编辑并保存本文件，熙云剧本台会自动热重载（可按 Ctrl+Z 单步撤销）。请勿手动修改 script.json。 -->",
-    ]
+    if for_sharing:
+        header_lines: List[str] = [
+            f'<!-- xiyun-script-desk:v1 share="true" project="{safe_title}" -->',
+            "<!-- 可分享的《熙云剧本台》剧本文件：在软件左上角项目列表点击「导入」即可还原完整结构、台词、引用与构图台，并可通过 Ctrl+H「角色」模式一键替换角色。 -->",
+        ]
+    else:
+        header_lines = [
+            f'<!-- xiyun-script-desk:v1 project="{safe_title}" -->',
+            "<!-- 说明：直接编辑并保存本文件，熙云剧本台会自动热重载（可按 Ctrl+Z 单步撤销）。请勿手动修改 script.json。 -->",
+        ]
     if project.characters:
-        roster_lines = ["<!-- 角色清单（正文引用写 @角色名；图片路径相对于本项目目录）："]
+        if for_sharing:
+            roster_lines = ["<!-- 角色清单（导入后可在角色库上传头像，或用 Ctrl+H 替换为已有角色）："]
+        else:
+            roster_lines = ["<!-- 角色清单（正文引用写 @角色名；图片路径相对于本项目目录）："]
         for idx, ch in enumerate(project.characters, start=1):
             nm = (ch.name or ch.alias or ch.id).replace("-->", "—>").strip()
             alias_part = f"（简称：{ch.alias.strip()}）" if (ch.alias or "").strip() else ""
-            rel = (ch.source_image_rel_path or ch.image_rel_path or "").replace("\\", "/").strip()
-            img_part = f" | {rel}" if rel else ""
-            if storage is not None and rel:
-                resolved = storage.resolve_asset_path(project.id, rel)
-                if resolved is not None and not resolved.is_file():
-                    img_part += " (缺失)"
-            roster_lines.append(f"  - #{idx} {nm}{alias_part}{img_part}")
+            if for_sharing:
+                meta_part = f" | color={ch.color_key}" if ch.color_key else ""
+            else:
+                rel = (ch.source_image_rel_path or ch.image_rel_path or "").replace("\\", "/").strip()
+                meta_part = f" | {rel}" if rel else ""
+                if storage is not None and rel:
+                    resolved = storage.resolve_asset_path(project.id, rel)
+                    if resolved is not None and not resolved.is_file():
+                        meta_part += " (缺失)"
+            roster_lines.append(f"  - #{idx} {nm}{alias_part}{meta_part}")
         roster_lines.append("-->")
         header_lines.extend(roster_lines)
 
@@ -529,10 +546,147 @@ def compute_file_sha256(path: Path) -> Optional[str]:
         return None
 
 
-def _build_agent_guide_markdown() -> str:
+_SHARE_TITLE_RE = re.compile(r'project="([^"]*)"')
+_SHARE_ROSTER_LINE_RE = re.compile(
+    r"^\s*-\s*#\d+\s+([^（(|]+?)(?:[（(](?:简称[:：]|alias[:：])\s*([^）)]+?)[）)])?(?:\s*\|\s*(.*))?\s*$"
+)
+_SHARE_COLOR_RE = re.compile(r"color=([a-z_]+)")
+_DEFAULT_SHARE_COLORS = (
+    "coral",
+    "haze_blue",
+    "sage",
+    "amber",
+    "lavender",
+    "teal",
+    "peach",
+    "dusty_rose",
+    "indigo",
+    "olive_gold",
+    "warm_brown",
+    "mauve_gray",
+)
+
+
+def parse_xiyun_share_md(text: str, fallback_title: str = "Untitled") -> ScriptProject:
+    """Parse a shareable `.xiyun.md` file into a standalone ScriptProject with cast placeholders."""
+    normalized = (text or "").replace("\r\n", "\n").replace("\r", "\n")
+    title = (fallback_title or "Untitled").strip() or "Untitled"
+    characters: List[CharacterAsset] = []
+    seen_names: set[str] = set()
+
+    for comment_match in _HTML_COMMENT_RE.finditer(normalized):
+        comment_body = comment_match.group(0)
+        m_title = _SHARE_TITLE_RE.search(comment_body)
+        if m_title and m_title.group(1).strip():
+            title = m_title.group(1).strip()
+        for raw_line in comment_body.splitlines():
+            m_row = _SHARE_ROSTER_LINE_RE.match(raw_line)
+            if not m_row:
+                continue
+            name = m_row.group(1).strip()
+            if not name or name.lower() in seen_names:
+                continue
+            alias = (m_row.group(2) or "").strip()
+            meta = (m_row.group(3) or "").strip()
+            m_color = _SHARE_COLOR_RE.search(meta)
+            color_key = (
+                m_color.group(1)
+                if m_color and m_color.group(1) in _DEFAULT_SHARE_COLORS
+                else _DEFAULT_SHARE_COLORS[len(characters) % len(_DEFAULT_SHARE_COLORS)]
+            )
+            seen_names.add(name.lower())
+            if alias:
+                seen_names.add(alias.lower())
+            characters.append(
+                CharacterAsset(
+                    id=f"char_{uuid.uuid4().hex[:8]}",
+                    name=name,
+                    alias=alias,
+                    color_key=color_key,
+                    image_rel_path="",
+                    source_image_rel_path="",
+                )
+            )
+
+    # Also auto-discover explicit [台词] speakers not listed in the roster comment
+    stripped_body = _HTML_COMMENT_RE.sub("", normalized)
+    unassigned_names = {"未指定角色", "unassigned", "未指定", ""}
+    for raw_line in stripped_body.splitlines():
+        line = raw_line.strip()
+        m_dtag = _DIALOGUE_TAG_RE.match(line)
+        if not m_dtag:
+            continue
+        payload = m_dtag.group(1).strip()
+        m_sp = _MIRROR_DIALOGUE_EMPTY_RE.match(payload)
+        if not m_sp:
+            continue
+        sp = m_sp.group(1).strip()
+        if sp.lower() in unassigned_names or sp.lower() in seen_names:
+            continue
+        seen_names.add(sp.lower())
+        characters.append(
+            CharacterAsset(
+                id=f"char_{uuid.uuid4().hex[:8]}",
+                name=sp,
+                alias="",
+                color_key=_DEFAULT_SHARE_COLORS[len(characters) % len(_DEFAULT_SHARE_COLORS)],
+                image_rel_path="",
+                source_image_rel_path="",
+            )
+        )
+
+    project = ScriptProject(
+        id="",
+        title=title,
+        characters=characters,
+        blocks=[],
+    )
+    project.blocks = parse_mirror_md_to_blocks(normalized, project)
+    return project
+
+
+def detect_offline_mirror_changes(
+    project: ScriptProject,
+    storage: "StorageManager",
+) -> Optional[Tuple[List[ScriptBlock], str, float]]:
+    """Detect newer, semantically different edits in `script.xiyun.md` vs `script.json`."""
+    script_path = storage.script_path(project.id)
+    mirror_path = storage.mirror_script_path(project.id)
+    if not script_path.is_file() or not mirror_path.is_file():
+        return None
+    try:
+        script_mtime = script_path.stat().st_mtime
+        mirror_mtime = mirror_path.stat().st_mtime
+    except OSError:
+        return None
+    if mirror_mtime <= script_mtime + 1.0:
+        return None
+    try:
+        raw_bytes = mirror_path.read_bytes()
+    except OSError:
+        return None
+    text = raw_bytes.decode("utf-8", errors="replace")
+    if not text.strip():
+        return None
+    new_blocks = parse_mirror_md_to_blocks(text, project)
+    if not new_blocks:
+        return None
+    if blocks_semantically_equal(project.blocks, new_blocks):
+        return None
+    digest = hashlib.sha256(raw_bytes).hexdigest()
+    return (new_blocks, digest, float(mirror_mtime))
+
+
+def _build_agent_guide_markdown(director_prompt: str = "") -> str:
     zh_t = TRANSLATIONS.get("zh", {})
     cam_tags = " / ".join(zh_t.get(f"camera.{k}", k) for k in CAMERA_TAG_KEYS)
     comp_tags = " / ".join(zh_t.get(f"composition.{k}", k) for k in COMPOSITION_TAG_KEYS)
+    style_text = (director_prompt or "").strip()
+    style_section = (
+        f"\n## 6. 当前导演与分镜风格指引\n\n{style_text}\n"
+        if style_text
+        else ""
+    )
     return f"""# 熙云剧本台（XiyunScriptDesk）— 本地 Agent 协作指南
 
 > 本文件由熙云剧本台自动维护，供 Claude Code / Cursor / Codex / Antigravity 等订阅制本地 Agent 直接读取与操作剧本，**无需安装任何 MCP 服务**。
@@ -637,15 +791,15 @@ ScriptData/
    - **严禁**在 `.txt` 文件中混入项目标题、`<Picture N>` 上传提醒、警告说明、`导演注释` / `戏核` / `设计`、`==== ... ====` 装饰分隔线、或「可直接整段复制」等任何横幅与注释。
    - **所有**导演注释、镜头设计说明、参考图上传顺序提醒、改动说明，**一律只输出在 Agent 对话框回复中**，绝不写进 `.txt` 文件。
    - 若同一场景需要输出多条独立提示词，除非用户明确要求合并，否则请按镜头拆分为多个纯净 `.txt` 文件（如 `S02_Shot01.txt`、`S02_Shot02.txt`），每个文件都只保留提示词本身。
-"""
+{style_section}"""
 
 
-def write_agent_guide_files(storage_root: Path) -> Path:
+def write_agent_guide_files(storage_root: Path, director_prompt: str = "") -> Path:
     """Create or update `<storage_root>/AGENTS.md` only when missing or content changed."""
     root = Path(storage_root).resolve()
     root.mkdir(parents=True, exist_ok=True)
     guide_path = root / AGENT_GUIDE_FILENAME
-    content = _build_agent_guide_markdown()
+    content = _build_agent_guide_markdown(director_prompt=director_prompt)
     target_hash = hashlib.sha256(content.encode("utf-8")).hexdigest()
     existing_hash = compute_file_sha256(guide_path)
     if existing_hash != target_hash:
@@ -871,7 +1025,11 @@ def build_local_agent_handoff_prompt(
     return "\n".join(lines).rstrip() + "\n"
 
 
-def _build_web_system_rules(script_edit: bool, extra_prompt: str = "") -> str:
+def _build_web_system_rules(
+    script_edit: bool,
+    extra_prompt: str = "",
+    director_prompt: str = "",
+) -> str:
     rules = (
         "你是《熙云剧本台》的创作与分镜 AI 助手。请严格遵循以下理解与表达原则：\n"
         "1. 剧本行格式：`[场景 Sxx]` 为场景头；`[台词] 说话人：某角色 | 台词：...` 中冒号后的角色就是该句台词的明确说话人；`[镜头 · 景别] 画面说明：...` 为镜头与机位；`[构图 · 构图方式] 画面构图：...` 为构图与视角排布；`[描写]` 为动作/环境；`[正文]` 为叙述。\n"
@@ -903,6 +1061,9 @@ def _build_web_system_rules(script_edit: bool, extra_prompt: str = "") -> str:
             "   `[构图 · 前景框式] 透过虚化的玻璃窗框望向黄昏街道上的 @雾宁，半身侧朝左`\n"
             "   `[构图台] {\"template\":\"foreground_frame\",\"aspect\":\"16:9\",\"params\":{\"frame_shape\":\"window\",\"fg_ratio\":32,\"fg_blur\":\"soft\",\"anchor\":\"center\"},\"A\":{\"visual\":\"city_street\",\"text\":\"黄昏街道\"},\"B\":{\"character\":\"雾宁\",\"framing\":\"half_body\",\"facing\":\"left\"},\"C\":{\"visual\":\"window_frame\",\"text\":\"玻璃窗框\"}}`"
         )
+    director_text = (director_prompt or "").strip()
+    if director_text:
+        rules += f"\n\n【导演与分镜风格指引】\n{director_text}"
     extra = (extra_prompt or "").strip()
     if extra:
         rules += f"\n\n【用户附加系统指令】\n{extra}"
@@ -921,6 +1082,7 @@ def build_web_ai_clipboard_pack(
     quoted_text: str = "",
     script_edit: bool = False,
     extra_system_prompt: str = "",
+    director_prompt: str = "",
     lang: str = "zh",
 ) -> Tuple[str, Dict[str, Any]]:
     """Build a self-contained clipboard prompt bundle for web/app subscription AI chats."""
@@ -942,7 +1104,13 @@ def build_web_ai_clipboard_pack(
     ref_entries = _resolve_ordered_ref_entries(project, storage, selected_image_refs, scope_char_ids, lang)
     skills = list(selected_skills or [])
 
-    sections: List[str] = [_build_web_system_rules(script_edit=script_edit, extra_prompt=extra_system_prompt)]
+    sections: List[str] = [
+        _build_web_system_rules(
+            script_edit=script_edit,
+            extra_prompt=extra_system_prompt,
+            director_prompt=director_prompt,
+        )
+    ]
 
     for idx, sk in enumerate(skills, start=1):
         if sk.prompt.strip():

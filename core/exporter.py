@@ -336,6 +336,49 @@ def export_to_text(
     return "\n".join(lines).rstrip() + "\n"
 
 
+def export_to_xiyun_format(
+    project: ScriptProject,
+    dialogue_only: bool = False,
+    focused_char_id: Optional[str] = None,
+) -> str:
+    """Export the script in shareable XiyunScriptDesk `.xiyun.md` format (zero local paths)."""
+    from core.agent_bridge import serialize_project_to_mirror_md
+
+    if not dialogue_only and not focused_char_id:
+        return serialize_project_to_mirror_md(project, storage=None, for_sharing=True)
+
+    filtered_blocks = []
+    used_char_ids: set[str] = set()
+    for block in project.blocks:
+        if dialogue_only and block.type != "dialogue":
+            continue
+        if focused_char_id:
+            if block.type == "scene":
+                continue
+            if block.type == "dialogue":
+                if block.character_id != focused_char_id and not block_references_character(
+                    block.content, focused_char_id
+                ):
+                    continue
+            elif not block_references_character(block.content, focused_char_id):
+                continue
+        filtered_blocks.append(block.clone())
+        if block.type == "dialogue" and block.character_id:
+            used_char_ids.add(block.character_id)
+        for m in INLINE_REF_RE.finditer(block.content or ""):
+            used_char_ids.add(m.group(1))
+
+    filtered_chars = [c.clone() for c in project.characters if c.id in used_char_ids]
+    subset = ScriptProject(
+        id=project.id,
+        title=project.title,
+        characters=filtered_chars,
+        blocks=filtered_blocks,
+        updated_at=project.updated_at,
+    )
+    return serialize_project_to_mirror_md(subset, storage=None, for_sharing=True)
+
+
 def write_export_file(target_path: Path, content: str) -> None:
     """Atomically write exported UTF-8 text/Markdown file."""
     target_path = Path(target_path)

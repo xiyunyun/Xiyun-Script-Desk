@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -9,6 +10,7 @@ import shutil
 import time
 import uuid
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
@@ -17,6 +19,7 @@ from PIL import Image, UnidentifiedImageError
 from core.agent_bridge import (
     MIRROR_FILENAME,
     atomic_write_text_with_hash,
+    parse_xiyun_share_md,
     serialize_project_to_mirror_md,
 )
 from core.config import atomic_write_json
@@ -62,6 +65,24 @@ def sanitize_project_folder_name(title: str) -> str:
     if stem in _WINDOWS_RESERVED_NAMES:
         cleaned = f"_{cleaned}"
     return cleaned
+
+
+MAX_PROJECT_BACKUPS = 8
+BACKUP_MIN_INTERVAL_SEC = 180.0
+_BACKUP_NAME_RE = re.compile(
+    r"^script_\d{8}_\d{6}_\d{3}(?:_([a-z_]+))?\.json$"
+)
+
+
+@dataclass
+class ProjectBackupInfo:
+    filename: str
+    path: Path
+    created_at: float
+    size_bytes: int
+    block_count: int
+    character_count: int
+    reason: str = "auto"
 
 
 @dataclass
@@ -149,6 +170,146 @@ class StorageManager:
 
     def assets_dir(self, project_id: str) -> Path:
         return self.project_dir(project_id) / "assets"
+
+    def backups_dir(self, project_id: str) -> Path:
+        return self.project_dir(project_id) / "backups"
+
+    def _backup_files_sorted(self, project_id: str) -> List[Path]:
+        bdir = self.backups_dir(project_id)
+        if not bdir.is_dir():
+            return []
+        files = [p for p in bdir.iterdir() if p.is_file() and _BACKUP_NAME_RE.match(p.name)]
+        files.sort(key=lambda p: (p.stat().st_mtime, p.name), reverse=True)
+        return files
+
+    def create_project_backup(
+        self,
+        project_id: str,
+        reason: str = "auto",
+        force: bool = False,
+    ) -> Optional[Path]:
+        """Snapshot current script.json into backups/ with rolling retention (max 8)."""
+        src = self.script_path(project_id)
+        if not src.is_file():
+            return None
+        try:
+            raw = src.read_bytes()
+            parsed = json.loads(raw.decode("utf-8"))
+            if not isinstance(parsed, dict):
+                return None
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            return None
+
+        safe_reason = re.sub(r"[^a-z_]+", "", str(reason or "auto").lower()) or "auto"
+        existing = self._backup_files_sorted(project_id)
+        cur_hash = hashlib.sha256(raw).hexdigest()
+        now = time.time()
+
+        if existing and not force:
+            latest = existing[0]
+            try:
+                latest_mtime = latest.stat().st_mtime
+                if (now - latest_mtime) < BACKUP_MIN_INTERVAL_SEC:
+                    return None
+                latest_hash = hashlib.sha256(latest.read_bytes()).hexdigest()
+                if latest_hash == cur_hash:
+                    return None
+            except OSError:
+                pass
+        elif existing and force and safe_reason != "manual":
+            try:
+                latest_hash = hashlib.sha256(existing[0].read_bytes()).hexdigest()
+                if latest_hash == cur_hash:
+                    return existing[0]
+            except OSError:
+                pass
+
+        bdir = self.backups_dir(project_id)
+        bdir.mkdir(parents=True, exist_ok=True)
+        dt = datetime.fromtimestamp(now)
+        ms = int(dt.microsecond / 1000)
+        name = f"script_{dt.strftime('%Y%m%d_%H%M%S')}_{ms:03d}_{safe_reason}.json"
+        dest = bdir / name
+        suffix = 1
+        while dest.exists():
+            name = f"script_{dt.strftime('%Y%m%d_%H%M%S')}_{min(999, ms + suffix):03d}_{safe_reason}.json"
+            dest = bdir / name
+            suffix += 1
+            if suffix > 20:
+                break
+
+        tmp_path = dest.with_name(f"{dest.name}.tmp")
+        try:
+            with open(tmp_path, "wb") as handle:
+                handle.write(raw)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(tmp_path, dest)
+        except OSError:
+            try:
+                if tmp_path.exists():
+                    tmp_path.unlink()
+            except OSError:
+                pass
+            return None
+
+        # Prune oldest snapshots beyond cap
+        after = self._backup_files_sorted(project_id)
+        for stale in after[MAX_PROJECT_BACKUPS:]:
+            try:
+                stale.unlink()
+            except OSError:
+                pass
+        return dest
+
+    def list_project_backups(self, project_id: str) -> List[ProjectBackupInfo]:
+        """List rolling JSON snapshots for *project_id*, newest-first."""
+        items: List[ProjectBackupInfo] = []
+        for path in self._backup_files_sorted(project_id):
+            m = _BACKUP_NAME_RE.match(path.name)
+            reason = (m.group(1) if m and m.group(1) else "auto")
+            try:
+                st = path.stat()
+                data = json.loads(path.read_text(encoding="utf-8"))
+                blocks_n = len(data.get("blocks", []) or []) if isinstance(data, dict) else 0
+                chars_n = len(data.get("characters", []) or []) if isinstance(data, dict) else 0
+                items.append(
+                    ProjectBackupInfo(
+                        filename=path.name,
+                        path=path,
+                        created_at=float(st.st_mtime),
+                        size_bytes=int(st.st_size),
+                        block_count=blocks_n,
+                        character_count=chars_n,
+                        reason=reason,
+                    )
+                )
+            except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError):
+                continue
+        return items
+
+    def restore_project_backup(
+        self,
+        project_id: str,
+        backup_path: Path,
+    ) -> Optional[ScriptProject]:
+        """Safely restore a snapshot after saving a before_restore backup of current script.json."""
+        bdir_nc = os.path.normcase(os.path.normpath(str(self.backups_dir(project_id))))
+        cand_nc = os.path.normcase(os.path.normpath(str(backup_path)))
+        if not cand_nc.startswith(bdir_nc + os.sep) or not backup_path.is_file():
+            return None
+        try:
+            data = json.loads(backup_path.read_text(encoding="utf-8"))
+            if not isinstance(data, dict):
+                return None
+            restored = ScriptProject.from_dict(data)
+            restored.id = project_id
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError):
+            return None
+
+        self.create_project_backup(project_id, reason="before_restore", force=True)
+        self.save_project(restored, sync_mirror=True, create_backup=False)
+        return restored
 
     def resolve_asset_path(self, project_id: str, rel_path: str) -> Optional[Path]:
         if not rel_path or os.path.isabs(rel_path):
@@ -400,10 +561,17 @@ class StorageManager:
         except (OSError, json.JSONDecodeError, ValueError):
             return None
 
-    def save_project(self, project: ScriptProject, sync_mirror: bool = True) -> None:
+    def save_project(
+        self,
+        project: ScriptProject,
+        sync_mirror: bool = True,
+        create_backup: bool = True,
+    ) -> None:
         project.updated_at = time.time()
         proj_dir = self.project_dir(project.id)
         (proj_dir / "assets").mkdir(parents=True, exist_ok=True)
+        if create_backup and (proj_dir / "script.json").is_file():
+            self.create_project_backup(project.id, reason="auto", force=False)
         atomic_write_json(proj_dir / "script.json", project.to_dict())
         if sync_mirror:
             self.sync_project_mirror(project)
@@ -452,6 +620,25 @@ class StorageManager:
         )
         self.save_project(new_proj)
         return new_proj
+
+    def import_xiyun_script(self, source_path: Path) -> ScriptProject:
+        """Import a shareable `.xiyun.md` file as a new readable project folder."""
+        src = Path(source_path)
+        raw_text = src.read_text(encoding="utf-8")
+        stem = src.name
+        if stem.lower().endswith(".xiyun.md"):
+            stem = stem[: -len(".xiyun.md")]
+        else:
+            stem = src.stem
+        parsed = parse_xiyun_share_md(raw_text, fallback_title=stem or "Untitled")
+        if not parsed.blocks and not parsed.characters:
+            raise ValueError("empty_script")
+        new_folder = self.allocate_project_folder_name(parsed.title or stem or "Untitled")
+        parsed.id = new_folder
+        parsed.updated_at = time.time()
+        self.assets_dir(new_folder).mkdir(parents=True, exist_ok=True)
+        self.save_project(parsed, sync_mirror=True, create_backup=False)
+        return parsed
 
     def import_character_image(
         self,

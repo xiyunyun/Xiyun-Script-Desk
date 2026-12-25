@@ -11,7 +11,6 @@ from PySide6.QtGui import QDesktopServices, QIcon, QMouseEvent
 from PySide6.QtWidgets import (
     QAbstractSpinBox,
     QCheckBox,
-    QComboBox,
     QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
@@ -21,6 +20,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QPlainTextEdit,
     QPushButton,
     QScrollArea,
     QSizePolicy,
@@ -35,6 +35,12 @@ from PySide6.QtWidgets import (
 from core.ai_client import AIClientService, AIProfile, default_ai_profiles
 from core.changelog_data import ChangelogEntry, get_changelog_entries
 from core.config import ConfigManager
+from core.director_prompts import (
+    DIRECTOR_PRESET_IDS,
+    VALID_DIRECTOR_PRESET_IDS,
+    director_preset_title_key,
+    get_preset_prompt_text,
+)
 from core.i18n import i18n, tr
 from core.paths import get_resource_path
 from core.storage import StorageManager
@@ -55,7 +61,7 @@ from ui.widgets.custom_dialogs import (
     StyledChoiceDialog,
     StyledMessageDialog,
 )
-from ui.widgets.persistent_popup import PersistentMenu
+from ui.widgets.persistent_popup import PersistentMenu, StyledDropdownButton
 
 
 class _ChangelogVersionCard(QFrame):
@@ -84,7 +90,6 @@ class _ChangelogVersionCard(QFrame):
         self.header = QFrame(self)
         self.header.setObjectName("AboutChangelogHeader")
         self.header.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.header.setProperty("expanded", "true" if self._expanded else "false")
         self.header.installEventFilter(self)
 
         hdr_lay = QVBoxLayout(self.header)
@@ -131,12 +136,24 @@ class _ChangelogVersionCard(QFrame):
 
         root.addWidget(self.header)
 
-        # Level 2 & 3: collapsible body holding tinted category sub-cards & bullet rows
+        # Level 2 & 3: collapsible body holding a 1px divider, tinted category sub-cards & bullets
         self.body = QWidget(self)
         self.body.setObjectName("AboutChangelogBody")
-        body_lay = QVBoxLayout(self.body)
+        body_outer = QVBoxLayout(self.body)
+        body_outer.setContentsMargins(0, 0, 0, 0)
+        body_outer.setSpacing(0)
+
+        self._body_divider = QFrame(self.body)
+        self._body_divider.setObjectName("AboutChangelogDivider")
+        self._body_divider.setFixedHeight(1)
+        body_outer.addWidget(self._body_divider)
+
+        groups_wrap = QWidget(self.body)
+        groups_wrap.setObjectName("TransparentHost")
+        body_lay = QVBoxLayout(groups_wrap)
         body_lay.setContentsMargins(12, 10, 12, 12)
         body_lay.setSpacing(8)
+        body_outer.addWidget(groups_wrap)
 
         self._dot_labels: List[QLabel] = []
         for group in entry.groups:
@@ -193,11 +210,16 @@ class _ChangelogVersionCard(QFrame):
         if target == self._expanded:
             return
         self._expanded = target
-        self.body.setVisible(target)
-        self.header.setProperty("expanded", "true" if target else "false")
-        self.header.style().unpolish(self.header)
-        self.header.style().polish(self.header)
-        self._refresh_chevron()
+        host = self.parentWidget()
+        prev_updates = host.updatesEnabled() if host is not None else True
+        if host is not None and prev_updates:
+            host.setUpdatesEnabled(False)
+        try:
+            self.body.setVisible(target)
+            self._refresh_chevron()
+        finally:
+            if host is not None and prev_updates:
+                host.setUpdatesEnabled(True)
         if emit_signal:
             self.toggled.emit(self.version, target)
 
@@ -233,7 +255,9 @@ class SettingsDialog(BaseStyledDialog):
 
     storage_dir_changed = Signal(str, bool)
     open_update_modal_requested = Signal()
+    open_backups_requested = Signal()
     ai_config_changed = Signal()
+    director_prompt_changed = Signal()
 
     def __init__(
         self,
@@ -251,6 +275,7 @@ class SettingsDialog(BaseStyledDialog):
         self._syncing_combos = False
         self._syncing_scale = False
         self._syncing_ai = False
+        self._syncing_director = False
         self._pending_scale = theme_manager.scale
         self._scale_timer = QTimer(self)
         self._scale_timer.setSingleShot(True)
@@ -320,8 +345,13 @@ class SettingsDialog(BaseStyledDialog):
         self.change_folder_btn = QPushButton(self.storage_group)
         self.change_folder_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.change_folder_btn.clicked.connect(self._on_change_folder)
+        self.open_backups_btn = QPushButton(self.storage_group)
+        self.open_backups_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.open_backups_btn.setIconSize(QSize(14, 14))
+        self.open_backups_btn.clicked.connect(self.open_backups_requested.emit)
         btn_row.addWidget(self.open_folder_btn)
         btn_row.addWidget(self.change_folder_btn)
+        btn_row.addWidget(self.open_backups_btn)
         btn_row.addStretch(1)
         storage_layout.addLayout(btn_row)
 
@@ -335,12 +365,12 @@ class SettingsDialog(BaseStyledDialog):
         form.setSpacing(10)
 
         self.lang_label = QLabel(self.appearance_group)
-        self.lang_combo = QComboBox(self.appearance_group)
+        self.lang_combo = StyledDropdownButton(self.appearance_group, min_menu_width=220)
         self.lang_combo.currentIndexChanged.connect(self._on_lang_changed)
         form.addRow(self.lang_label, self.lang_combo)
 
         self.theme_label = QLabel(self.appearance_group)
-        self.theme_combo = QComboBox(self.appearance_group)
+        self.theme_combo = StyledDropdownButton(self.appearance_group, min_menu_width=220)
         self.theme_combo.currentIndexChanged.connect(self._on_theme_changed)
         form.addRow(self.theme_label, self.theme_combo)
 
@@ -421,19 +451,32 @@ class SettingsDialog(BaseStyledDialog):
         gen_layout.addWidget(self.update_group)
         gen_layout.addStretch(1)
 
-        # ---- Tab 1: AI API ----
+        # ---- Tab 1: AI API & Director Prompt ----
         ai_page = QWidget(self.tabs)
-        ai_layout = QVBoxLayout(ai_page)
-        ai_layout.setContentsMargins(0, 4, 0, 0)
+        ai_outer = QVBoxLayout(ai_page)
+        ai_outer.setContentsMargins(0, 4, 0, 0)
+        ai_outer.setSpacing(0)
+
+        self.ai_scroll = QScrollArea(ai_page)
+        self.ai_scroll.setObjectName("TransparentScroll")
+        self.ai_scroll.setWidgetResizable(True)
+        self.ai_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.ai_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.ai_scroll.viewport().installEventFilter(self)
+
+        self._ai_host = QWidget(self.ai_scroll)
+        self._ai_host.setObjectName("TransparentHost")
+        ai_layout = QVBoxLayout(self._ai_host)
+        ai_layout.setContentsMargins(2, 2, 8, 8)
         ai_layout.setSpacing(10)
 
-        self.ai_group = QGroupBox(ai_page)
+        self.ai_group = QGroupBox(self._ai_host)
         ai_inner = self._group_vbox(self.ai_group)
 
         sel_row = QHBoxLayout()
         sel_row.setSpacing(8)
         self.ai_profile_lbl = QLabel(self.ai_group)
-        self.ai_profile_combo = QComboBox(self.ai_group)
+        self.ai_profile_combo = StyledDropdownButton(self.ai_group, min_menu_width=240)
         self.ai_profile_combo.currentIndexChanged.connect(self._on_ai_profile_selected)
         self.ai_add_btn = QPushButton(self.ai_group)
         self.ai_add_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -574,7 +617,39 @@ class SettingsDialog(BaseStyledDialog):
         ai_inner.addWidget(self.ai_note_lbl)
 
         ai_layout.addWidget(self.ai_group)
+
+        self.director_group = QGroupBox(self._ai_host)
+        dir_inner = self._group_vbox(self.director_group)
+        dir_row = QHBoxLayout()
+        dir_row.setSpacing(8)
+        self.director_preset_lbl = QLabel(self.director_group)
+        self.director_preset_combo = StyledDropdownButton(
+            self.director_group, prefer_above=True, min_menu_width=240
+        )
+        self.director_preset_combo.currentIndexChanged.connect(self._on_director_preset_changed)
+        self.director_reset_btn = QPushButton(self.director_group)
+        self.director_reset_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.director_reset_btn.clicked.connect(self._on_reset_director_prompt)
+        dir_row.addWidget(self.director_preset_lbl)
+        dir_row.addWidget(self.director_preset_combo, 1)
+        dir_row.addWidget(self.director_reset_btn)
+        dir_inner.addLayout(dir_row)
+
+        self.director_prompt_edit = QPlainTextEdit(self.director_group)
+        self.director_prompt_edit.setObjectName("SkillPromptEdit")
+        self.director_prompt_edit.setMinimumHeight(110)
+        self.director_prompt_edit.setMaximumHeight(165)
+        self.director_prompt_edit.textChanged.connect(self._on_director_prompt_edited)
+        dir_inner.addWidget(self.director_prompt_edit)
+
+        self.director_note_lbl = QLabel(self.director_group)
+        self.director_note_lbl.setWordWrap(True)
+        dir_inner.addWidget(self.director_note_lbl)
+
+        ai_layout.addWidget(self.director_group)
         ai_layout.addStretch(1)
+        self.ai_scroll.setWidget(self._ai_host)
+        ai_outer.addWidget(self.ai_scroll, 1)
 
         # ---- Tab 2: About ----
         about_page = QWidget(self.tabs)
@@ -1086,11 +1161,104 @@ class SettingsDialog(BaseStyledDialog):
         self.ai_test_status_lbl.setStyleSheet(f"font-size: 11.5px; color: {color};")
 
     def _sync_about_host_width(self) -> None:
-        if not hasattr(self, "about_scroll"):
+        if hasattr(self, "about_scroll"):
+            vw = self.about_scroll.viewport().width()
+            if vw > 40:
+                self._about_host.setMaximumWidth(vw)
+        if hasattr(self, "ai_scroll"):
+            avw = self.ai_scroll.viewport().width()
+            if avw > 40:
+                self._ai_host.setMaximumWidth(avw)
+
+    def _populate_director_controls(self) -> None:
+        if not hasattr(self, "director_preset_combo"):
             return
-        vw = self.about_scroll.viewport().width()
-        if vw > 40:
-            self._about_host.setMaximumWidth(vw)
+        preset_id = (
+            self._config_manager.config.director_preset_id
+            if self._config_manager is not None
+            else "default"
+        )
+        custom_text = (
+            self._config_manager.config.director_custom_prompt
+            if self._config_manager is not None
+            else ""
+        )
+        if preset_id not in VALID_DIRECTOR_PRESET_IDS:
+            preset_id = "default"
+        self._syncing_director = True
+        try:
+            self.director_preset_combo.clear()
+            for pid in (*DIRECTOR_PRESET_IDS, "custom"):
+                self.director_preset_combo.addItem(tr(director_preset_title_key(pid)), pid)
+            idx = self.director_preset_combo.findData(preset_id)
+            self.director_preset_combo.setCurrentIndex(idx if idx >= 0 else 0)
+            target_text = (
+                custom_text
+                if preset_id == "custom"
+                else get_preset_prompt_text(preset_id)
+            )
+            if self.director_prompt_edit.toPlainText() != target_text:
+                self.director_prompt_edit.setPlainText(target_text)
+        finally:
+            self._syncing_director = False
+
+    def _on_director_preset_changed(self, index: int) -> None:
+        if self._syncing_director or index < 0:
+            return
+        pid = self.director_preset_combo.itemData(index)
+        if not isinstance(pid, str):
+            return
+        self._syncing_director = True
+        try:
+            if pid == "custom":
+                text = self.director_prompt_edit.toPlainText()
+                if self._config_manager is not None:
+                    self._config_manager.config.director_preset_id = "custom"
+                    self._config_manager.config.director_custom_prompt = text
+                    self._config_manager.save()
+            else:
+                text = get_preset_prompt_text(pid)
+                self.director_prompt_edit.setPlainText(text)
+                if self._config_manager is not None:
+                    self._config_manager.config.director_preset_id = pid
+                    self._config_manager.config.director_custom_prompt = ""
+                    self._config_manager.save()
+        finally:
+            self._syncing_director = False
+        self.director_prompt_changed.emit()
+
+    def _on_director_prompt_edited(self) -> None:
+        if self._syncing_director:
+            return
+        text = self.director_prompt_edit.toPlainText()
+        if self._config_manager is not None:
+            self._config_manager.config.director_preset_id = "custom"
+            self._config_manager.config.director_custom_prompt = text
+            self._config_manager.save()
+        custom_idx = self.director_preset_combo.findData("custom")
+        if custom_idx >= 0 and self.director_preset_combo.currentIndex() != custom_idx:
+            self._syncing_director = True
+            try:
+                self.director_preset_combo.setCurrentIndex(custom_idx)
+            finally:
+                self._syncing_director = False
+        self.director_prompt_changed.emit()
+
+    def _on_reset_director_prompt(self) -> None:
+        self._syncing_director = True
+        try:
+            default_txt = get_preset_prompt_text("default")
+            self.director_prompt_edit.setPlainText(default_txt)
+            idx = self.director_preset_combo.findData("default")
+            if idx >= 0:
+                self.director_preset_combo.setCurrentIndex(idx)
+            if self._config_manager is not None:
+                self._config_manager.config.director_preset_id = "default"
+                self._config_manager.config.director_custom_prompt = ""
+                self._config_manager.save()
+        finally:
+            self._syncing_director = False
+        self.director_prompt_changed.emit()
 
     def _rebuild_changelog_cards(self) -> None:
         while self._changelog_layout.count():
@@ -1103,9 +1271,9 @@ class SettingsDialog(BaseStyledDialog):
         self._changelog_cards.clear()
 
         entries = get_changelog_entries(i18n.language)
-        for idx, entry in enumerate(entries):
+        for entry in entries:
             if entry.version not in self._changelog_expanded:
-                self._changelog_expanded[entry.version] = idx < 2
+                self._changelog_expanded[entry.version] = False
             card = _ChangelogVersionCard(
                 entry,
                 expanded=self._changelog_expanded[entry.version],
@@ -1124,28 +1292,27 @@ class SettingsDialog(BaseStyledDialog):
         self._sync_changelog_toggle_all_label()
 
     def _on_toggle_all_changelog(self) -> None:
-        all_expanded = bool(self._changelog_cards) and all(
-            c.is_expanded for c in self._changelog_cards
-        )
-        target = not all_expanded
-        for card in self._changelog_cards:
-            self._changelog_expanded[card.version] = target
-            card.set_expanded(target, emit_signal=False)
+        any_expanded = any(c.is_expanded for c in self._changelog_cards)
+        target = not any_expanded
+        self._about_host.setUpdatesEnabled(False)
+        try:
+            for card in self._changelog_cards:
+                self._changelog_expanded[card.version] = target
+                card.set_expanded(target, emit_signal=False)
+        finally:
+            self._about_host.setUpdatesEnabled(True)
         self._sync_changelog_toggle_all_label()
 
     def _sync_changelog_toggle_all_label(self) -> None:
-        all_expanded = bool(self._changelog_cards) and all(
-            c.is_expanded for c in self._changelog_cards
-        )
+        any_expanded = any(c.is_expanded for c in self._changelog_cards)
         self.about_changelog_toggle_all_btn.setText(
-            tr("about.changelog_collapse_all" if all_expanded else "about.changelog_expand_all")
+            tr("about.changelog_collapse_all" if any_expanded else "about.changelog_expand_all")
         )
 
     def eventFilter(self, watched, event) -> bool:  # type: ignore[override]
-        if (
-            hasattr(self, "about_scroll")
-            and watched is self.about_scroll.viewport()
-            and event.type() == QEvent.Type.Resize
+        if event.type() == QEvent.Type.Resize and (
+            (hasattr(self, "about_scroll") and watched is self.about_scroll.viewport())
+            or (hasattr(self, "ai_scroll") and watched is self.ai_scroll.viewport())
         ):
             self._sync_about_host_width()
         return super().eventFilter(watched, event)
@@ -1164,6 +1331,7 @@ class SettingsDialog(BaseStyledDialog):
         self.storage_label.setText(tr("settings.storage_label"))
         self.open_folder_btn.setText(tr("settings.open_folder"))
         self.change_folder_btn.setText(tr("settings.change_folder"))
+        self.open_backups_btn.setText(tr("settings.open_backups"))
         self.storage_note.setText(tr("settings.storage_note"))
         self.appearance_group.setTitle(tr("settings.group_appearance"))
         self.lang_label.setText(tr("settings.language_label"))
@@ -1213,6 +1381,11 @@ class SettingsDialog(BaseStyledDialog):
         self.ai_extra_sys_edit.setPlaceholderText(tr("ai.cfg_extra_sys_placeholder"))
         self.ai_test_btn.setText(tr("ai.cfg_test_btn"))
         self.ai_note_lbl.setText(tr("ai.cfg_note"))
+        self.director_group.setTitle(tr("director.group_title"))
+        self.director_preset_lbl.setText(tr("director.preset_label"))
+        self.director_reset_btn.setText(tr("director.reset_btn"))
+        self.director_note_lbl.setText(tr("director.note"))
+        self._populate_director_controls()
 
         self.about_app_title.setText(tr("app.brand"))
         self.about_badge.setText(f"v{APP_VERSION} · {tr('about.license_badge')}")
@@ -1233,11 +1406,13 @@ class SettingsDialog(BaseStyledDialog):
         p = theme_manager.palette
         s = theme_manager.scaled
         self.open_folder_btn.setIcon(get_icon("folder", p.text_primary, 15, self))
+        self.open_backups_btn.setIcon(get_icon("history", p.text_primary, 14, self))
         self.check_update_btn.setIcon(get_icon("refresh", p.text_primary, 14, self))
         self.releases_btn.setIcon(get_icon("external_link", p.text_secondary, 14, self))
         self.ai_test_btn.setIcon(get_icon("sparkles", p.accent, 14, self))
         self.storage_note.setStyleSheet(f"font-size: 11px; color: {p.text_secondary};")
         self.ai_note_lbl.setStyleSheet(f"font-size: 11px; color: {p.text_secondary};")
+        self.director_note_lbl.setStyleSheet(f"font-size: 11px; color: {p.text_secondary};")
 
         app_icon_sz = s(56, 44)
         self.about_app_icon.setFixedSize(app_icon_sz, app_icon_sz)

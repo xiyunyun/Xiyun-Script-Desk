@@ -1,14 +1,14 @@
-"""Unified frameless export dialog for Markdown (.md) and plain text (.txt)."""
+"""Unified frameless export dialog for Markdown (.md), plain text (.txt), and shareable (.xiyun.md)."""
 
 from __future__ import annotations
 
 from pathlib import Path
 from typing import Optional
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import Qt, QTimer, QUrl
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QApplication,
-    QComboBox,
     QFileDialog,
     QFormLayout,
     QHBoxLayout,
@@ -18,11 +18,17 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from core.exporter import export_to_markdown, export_to_text, write_export_file
+from core.exporter import (
+    export_to_markdown,
+    export_to_text,
+    export_to_xiyun_format,
+    write_export_file,
+)
 from core.i18n import i18n, tr
 from core.models import ScriptProject
 from core.storage import sanitize_filename_stem
-from ui.widgets.custom_dialogs import BaseStyledDialog, StyledMessageDialog
+from ui.widgets.custom_dialogs import BaseStyledDialog, StyledChoiceDialog, StyledMessageDialog
+from ui.widgets.persistent_popup import StyledDropdownButton
 
 
 class ExportDialog(BaseStyledDialog):
@@ -55,12 +61,12 @@ class ExportDialog(BaseStyledDialog):
         form.setSpacing(8)
 
         self.format_label = QLabel(self._body_widget)
-        self.format_combo = QComboBox(self._body_widget)
+        self.format_combo = StyledDropdownButton(self._body_widget, min_menu_width=240)
         self.format_combo.currentIndexChanged.connect(self._on_option_changed)
         form.addRow(self.format_label, self.format_combo)
 
         self.scope_label = QLabel(self._body_widget)
-        self.scope_combo = QComboBox(self._body_widget)
+        self.scope_combo = StyledDropdownButton(self._body_widget, min_menu_width=240)
         self.scope_combo.currentIndexChanged.connect(self._on_option_changed)
         form.addRow(self.scope_label, self.scope_combo)
 
@@ -108,6 +114,7 @@ class ExportDialog(BaseStyledDialog):
             self.format_combo.clear()
             self.format_combo.addItem(tr("export.format_md"), "md")
             self.format_combo.addItem(tr("export.format_txt"), "txt")
+            self.format_combo.addItem(tr("export.format_xiyun"), "xiyun")
             fmt_idx = self.format_combo.findData(keep_format)
             self.format_combo.setCurrentIndex(max(0, fmt_idx))
 
@@ -134,7 +141,7 @@ class ExportDialog(BaseStyledDialog):
 
     def _current_format(self) -> str:
         data = self.format_combo.currentData()
-        return data if data in ("md", "txt") else "md"
+        return data if data in ("md", "txt", "xiyun") else "md"
 
     def _current_scope(self) -> str:
         data = self.scope_combo.currentData()
@@ -145,6 +152,12 @@ class ExportDialog(BaseStyledDialog):
         scope = self._current_scope()
         dialogue_only = scope == "dialogue_only"
         focused_id = self._focused_char_id if scope == "focused" else None
+        if fmt == "xiyun":
+            return export_to_xiyun_format(
+                self._project,
+                dialogue_only=dialogue_only,
+                focused_char_id=focused_id,
+            )
         if fmt == "txt":
             return export_to_text(
                 self._project,
@@ -177,11 +190,16 @@ class ExportDialog(BaseStyledDialog):
 
     def _on_save(self) -> None:
         fmt = self._current_format()
-        ext = ".md" if fmt == "md" else ".txt"
+        if fmt == "xiyun":
+            ext = ".xiyun.md"
+            file_filter = "XiyunScriptDesk (*.xiyun.md);;Markdown (*.md);;All Files (*)"
+        elif fmt == "txt":
+            ext = ".txt"
+            file_filter = "Text (*.txt);;All Files (*)"
+        else:
+            ext = ".md"
+            file_filter = "Markdown (*.md);;All Files (*)"
         default_name = f"{sanitize_filename_stem(self._project.title)}{ext}"
-        file_filter = (
-            "Markdown (*.md);;All Files (*)" if fmt == "md" else "Text (*.txt);;All Files (*)"
-        )
         chosen, _ = QFileDialog.getSaveFileName(
             self,
             tr("export.save_dialog_title"),
@@ -192,11 +210,19 @@ class ExportDialog(BaseStyledDialog):
             return
         try:
             write_export_file(Path(chosen), self.preview_edit.toPlainText())
-            StyledMessageDialog.info(
+            choice = StyledChoiceDialog.choose(
                 self,
                 tr("export.save_success_title"),
                 tr("export.save_success_body", path=chosen),
+                [
+                    ("open_folder", tr("export.open_folder_btn"), "normal"),
+                    ("ok", tr("common.ok"), "primary"),
+                ],
             )
+            if choice == "open_folder":
+                QDesktopServices.openUrl(
+                    QUrl.fromLocalFile(str(Path(chosen).resolve().parent))
+                )
             self.accept()
         except OSError as exc:
             StyledMessageDialog.warning(

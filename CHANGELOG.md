@@ -2,6 +2,26 @@
 
 All notable changes to **XiyunScriptDesk（熙云剧本台）** will be documented in this file.
 
+## [1.5.0] - 2026-12-25
+
+### Added
+- **Script-Wide Find & Replace (`Ctrl+F` / `Ctrl+H`) with Character Swap**:
+  - **Text Mode**: Searches both plain prose and inline mention capsules (e.g., `雾宁` or `@雾宁`) while never matching internal UUIDs; entering `@CharacterName` in Replace inserts a real avatar capsule.
+  - **Character Mode**: Avatar-equipped dropdown pickers find and replace inline mention capsules, dialogue speakers, and Composition Desk slots (toggle `All uses` to limit to inline pills only). Auto-expands collapsed scenes and supports single-step `Ctrl+Z` undo for Replace All.
+- **Shareable `.xiyun.md` Export & Import**: Export scripts in native XiyunScriptDesk format without leaking local `assets/` paths (preserving Morandi color keys, cast aliases, all 6 block types, `@Name` mentions, and `[构图台]` specs), and import them via the Project Switcher's new **Import** button.
+- **Export Success "Open Folder" Button**: Added an **Open Folder** action directly beside **OK** after saving an export.
+- **Project Rolling JSON Snapshots**: Automatically maintains up to 8 lightweight `backups/script_*.json` snapshots per project (min 180s interval + hash dedupe, forced `before_sync` / `before_restore` safety snapshots) with a frameless `ProjectBackupsDialog` accessible from the Project Switcher and Settings.
+- **Viewable & Customizable Director Style Presets**: Added `default` / `anime` / `film` / `short_drama` / `custom` presets in **Settings → AI**, synced live to the built-in AI assistant, Web AI clipboard packs, and local `AGENTS.md`.
+- **Offline External Mirror Diff Check**: Prompts on startup and project switch when `script.xiyun.md` was updated externally with semantic differences (`Import External Edits` / `Keep Local` / `Later`).
+
+### Improved
+- **Windows DPAPI API Key Encryption**: Encrypts saved API keys locally via `CryptProtectData` / `CryptUnprotectData` (`dpapi:...`, zero new dependencies) while keeping plaintext in memory and auto-migrating legacy plaintext configs on load.
+- **Bounded LRU Caches & Modular Refactor**: Upgraded icon (`512`), avatar (`512` / base `128`), and module-level composition thumbnail (`256`) caches to `OrderedDict` LRU; split `ui/theme.py`, `ui/editor_canvas.py`, and `ui/ai_panel.py` into clean focused modules with backward-compatible re-exports; removed unused `core/demo.py` and duplicate SVG keys (`check`, `image`, `chevron_right`).
+
+### Fixed
+- **Transparent Dropdown Bug in Frameless Dialogs**: Replaced all native `QComboBox` widgets inside `ExportDialog`, `SettingsDialog`, and `SkillManagerDialog` with in-window `StyledDropdownButton` backed by screenshot-safe `PersistentMenu`.
+- **About Changelog Default State, Logic & Lag**: Defaulted all version cards to collapsed, fixed the Expand/Collapse All button to check `any_expanded`, removed `unpolish()`/`polish()` churn via a 1px divider inside the collapsible body, and replaced CPU `QGraphicsDropShadowEffect` on `BaseStyledDialog` with a fast 5-layer rounded shadow (`~2.1 ms` collapse).
+
 ## [1.4.1] - 2026-12-24
 
 ### Added

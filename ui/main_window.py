@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 import hashlib
 import os
 from pathlib import Path
@@ -38,11 +39,13 @@ from core.agent_bridge import (
     align_block_ids,
     blocks_semantically_equal,
     compute_file_sha256,
+    detect_offline_mirror_changes,
     parse_mirror_md_to_blocks,
     write_agent_guide_files,
 )
 from core.ai_parser import parse_ai_text_to_blocks, preserve_composition_specs
 from core.config import ConfigManager
+from core.director_prompts import resolve_director_prompt
 from core.exporter import compute_script_stats
 from core.history import HistoryEntry, HistoryStack
 from core.i18n import i18n, tr
@@ -61,6 +64,8 @@ from ui.top_bar import TopBar
 from ui.update_dialog import UpdateDialog
 from ui.widgets.avatar_label import clear_avatar_cache
 from ui.widgets.backdrop_overlay import WindowBackdropOverlay
+from ui.widgets.backup_dialog import ProjectBackupsDialog
+from ui.widgets.composition_thumb import clear_composition_thumb_cache
 from ui.widgets.custom_dialogs import (
     DuplicateProjectDialog,
     StyledChoiceDialog,
@@ -106,7 +111,10 @@ class MainWindow(QMainWindow):
         self.storage = StorageManager(storage_root)
         self.storage.ensure_ready()
         try:
-            write_agent_guide_files(self.storage.storage_root)
+            write_agent_guide_files(
+                self.storage.storage_root,
+                director_prompt=self._current_director_prompt(),
+            )
         except OSError:
             pass
 
@@ -219,6 +227,23 @@ class MainWindow(QMainWindow):
         # Silent startup update check (deferred 3s so launch stays instant)
         if self.cfg.auto_check_update and os.environ.get("XIYUN_AUTOCLOSE_MS", "").strip() == "":
             QTimer.singleShot(3000, lambda: self.updater.check_for_updates_async(silent=True))
+        if os.environ.get("XIYUN_AUTOCLOSE_MS", "").strip() == "":
+            QTimer.singleShot(250, self._check_offline_mirror_diff)
+
+    def _current_director_prompt(self) -> str:
+        return resolve_director_prompt(
+            self.cfg.director_preset_id,
+            self.cfg.director_custom_prompt,
+        )
+
+    def _sync_agent_guide_file(self) -> None:
+        try:
+            write_agent_guide_files(
+                self.storage.storage_root,
+                director_prompt=self._current_director_prompt(),
+            )
+        except OSError:
+            pass
 
     def _ensure_writable_storage_root(self, candidate: Path) -> Path:
         if is_dir_writable(candidate):
@@ -278,6 +303,8 @@ class MainWindow(QMainWindow):
         self.top_bar.project_selected.connect(self._on_project_selected)
         self.top_bar.project_switcher_about_to_open.connect(self._ensure_project_list_fresh)
         self.top_bar.new_project_clicked.connect(self._on_new_project)
+        self.top_bar.import_project_clicked.connect(self._on_import_project)
+        self.top_bar.backups_project_clicked.connect(self._on_open_project_backups)
         self.top_bar.duplicate_project_clicked.connect(self._on_duplicate_project)
         self.top_bar.rename_project_clicked.connect(self._on_rename_project)
         self.top_bar.delete_project_clicked.connect(self._on_delete_project)
@@ -435,6 +462,18 @@ class MainWindow(QMainWindow):
         self._ai_toggle_shortcut.setContext(Qt.ShortcutContext.WindowShortcut)
         self._ai_toggle_shortcut.activated.connect(self._on_toggle_ai_panel)
 
+        self._find_shortcut = QShortcut(QKeySequence("Ctrl+F"), self)
+        self._find_shortcut.setContext(Qt.ShortcutContext.WindowShortcut)
+        self._find_shortcut.activated.connect(
+            lambda: self.editor_canvas.open_find_bar(with_replace=False)
+        )
+
+        self._replace_shortcut = QShortcut(QKeySequence("Ctrl+H"), self)
+        self._replace_shortcut.setContext(Qt.ShortcutContext.WindowShortcut)
+        self._replace_shortcut.activated.connect(
+            lambda: self.editor_canvas.open_find_bar(with_replace=True)
+        )
+
     def _toggle_maximize_restore(self) -> None:
         if self.isMaximized():
             self.showNormal()
@@ -566,6 +605,7 @@ class MainWindow(QMainWindow):
 
         clear_avatar_cache()
         clear_pill_cache()
+        clear_composition_thumb_cache()
         self.sidebar.set_characters(self.project.characters, self._focused_char_id)
         self.editor_canvas.load_project(self.project)
         self._committed_entry = entry.clone()
@@ -952,6 +992,12 @@ class MainWindow(QMainWindow):
             return False
 
         self._save_timer.stop()
+        try:
+            self.storage.create_project_backup(
+                self.project.id, reason="before_sync", force=True
+            )
+        except OSError:
+            pass
         self._record_structural_before()
         align_block_ids(self.project.blocks, new_blocks)
         prev_active_id = self.editor_canvas.get_active_block_id()
@@ -959,7 +1005,7 @@ class MainWindow(QMainWindow):
 
         self.project.blocks = new_blocks
         try:
-            self.storage.save_project(self.project, sync_mirror=False)
+            self.storage.save_project(self.project, sync_mirror=False, create_backup=False)
             self.storage.set_last_mirror_hash(self.project.id, digest)
             self._dirty = False
         except OSError:
@@ -1153,7 +1199,114 @@ class MainWindow(QMainWindow):
         self._focused_char_id = None
         self.cfg.last_project_id = project_id
         self.config_manager.save()
+        clear_composition_thumb_cache()
         self._reload_project_ui(reset_history=True)
+        if os.environ.get("XIYUN_AUTOCLOSE_MS", "").strip() == "":
+            self._check_offline_mirror_diff()
+
+    def _check_offline_mirror_diff(self) -> bool:
+        if not self.cfg.agent_mirror_hot_reload:
+            return False
+        diff = detect_offline_mirror_changes(self.project, self.storage)
+        if diff is None:
+            return False
+        new_blocks, digest, mirror_mtime = diff
+        try:
+            time_str = datetime.fromtimestamp(mirror_mtime).strftime("%Y-%m-%d %H:%M:%S")
+        except (OSError, ValueError, OverflowError):
+            time_str = "-"
+        choice = StyledChoiceDialog.choose(
+            self,
+            tr("mirror.offline_title"),
+            tr("mirror.offline_body", time=time_str),
+            [
+                ("import", tr("mirror.offline_import"), "primary"),
+                ("keep_local", tr("mirror.offline_keep_local"), "normal"),
+                ("later", tr("mirror.offline_later"), "normal"),
+            ],
+        )
+        if choice == "import":
+            self._save_timer.stop()
+            self.storage.create_project_backup(
+                self.project.id, reason="before_sync", force=True
+            )
+            self._record_structural_before()
+            align_block_ids(self.project.blocks, new_blocks)
+            self.project.blocks = new_blocks
+            try:
+                self.storage.save_project(self.project, sync_mirror=False, create_backup=False)
+                self.storage.set_last_mirror_hash(self.project.id, digest)
+                self._dirty = False
+            except OSError:
+                self.top_bar.set_save_status("topbar.save_failed")
+                return False
+            self.editor_canvas.load_project(self.project)
+            self._sync_comp_desk_btn()
+            self._update_status_bar()
+            self._sync_committed_after_structural()
+            self.top_bar.update_active_project_summary(
+                self.storage.build_project_summary(self.project)
+            )
+            self._project_list_dirty = True
+            self._refresh_ai_context_if_visible()
+            self.top_bar.set_save_status("topbar.synced_external")
+            self._external_status_timer.start()
+            return True
+        if choice == "keep_local":
+            try:
+                self.storage.sync_project_mirror(self.project)
+            except OSError:
+                pass
+            return False
+        self.storage.set_last_mirror_hash(self.project.id, digest)
+        return False
+
+    def _on_open_project_backups(self, project_id: str = "") -> None:
+        target_id = project_id or self.project.id
+        is_active = target_id == self.project.id
+        if is_active:
+            self._commit_pending_typing()
+            self.flush_save()
+            title = self.project.title
+            save_cb = self.flush_save
+        else:
+            loaded = self.storage.load_project(target_id)
+            if loaded is None:
+                return
+            title = loaded.title
+            save_cb = None
+
+        dlg = ProjectBackupsDialog(
+            storage=self.storage,
+            project_id=target_id,
+            project_title=title,
+            save_before_snapshot=save_cb,
+            parent=self,
+        )
+        if dlg.exec() and dlg.restored_project is not None and is_active:
+            self._save_timer.stop()
+            self._record_structural_before()
+            self.project = dlg.restored_project
+            if (
+                self._focused_char_id
+                and self.project.get_character(self._focused_char_id) is None
+            ):
+                self._focused_char_id = None
+                self.editor_canvas.set_focused_character(None)
+            clear_avatar_cache()
+            clear_pill_cache()
+            clear_composition_thumb_cache()
+            self.sidebar.set_characters(self.project.characters, self._focused_char_id)
+            self.editor_canvas.load_project(self.project)
+            self._sync_comp_desk_btn()
+            self._update_status_bar()
+            self._sync_committed_after_structural()
+            self.top_bar.update_active_project_summary(
+                self.storage.build_project_summary(self.project)
+            )
+            self._project_list_dirty = True
+            self._refresh_ai_context_if_visible()
+            self.top_bar.set_save_status("topbar.saved")
 
     def _on_new_project(self) -> None:
         title, ok = StyledInputDialog.get_text(
@@ -1173,6 +1326,37 @@ class MainWindow(QMainWindow):
         )
         self._focused_char_id = None
         self.cfg.last_project_id = self.project.id
+        self.config_manager.save()
+        self._reload_project_ui(reset_history=True)
+
+    def _on_import_project(self) -> None:
+        chosen, _ = QFileDialog.getOpenFileName(
+            self,
+            tr("project.import_title"),
+            str(self.storage.storage_root),
+            "XiyunScriptDesk (*.xiyun.md *.md);;All Files (*)",
+        )
+        if not chosen:
+            return
+        self._commit_pending_typing()
+        PersistentOverlay.close_all()
+        self.flush_save()
+        self.storage.cleanup_orphan_assets(self.project)
+        try:
+            imported = self.storage.import_xiyun_script(Path(chosen))
+        except ValueError as exc:
+            msg_key = "project.import_empty" if str(exc) == "empty_script" else "project.import_failed"
+            StyledMessageDialog.warning(self, tr("common.warning"), tr(msg_key))
+            return
+        except (OSError, UnicodeDecodeError):
+            StyledMessageDialog.warning(self, tr("common.warning"), tr("project.import_failed"))
+            return
+        clear_avatar_cache()
+        clear_pill_cache()
+        clear_composition_thumb_cache()
+        self.project = imported
+        self._focused_char_id = None
+        self.cfg.last_project_id = imported.id
         self.config_manager.save()
         self._reload_project_ui(reset_history=True)
 
@@ -1226,6 +1410,7 @@ class MainWindow(QMainWindow):
         self.storage.cleanup_orphan_assets(self.project)
         clear_avatar_cache()
         clear_pill_cache()
+        clear_composition_thumb_cache()
         self.project = created
         self._focused_char_id = None
         self.cfg.last_project_id = created.id
@@ -1438,7 +1623,9 @@ class MainWindow(QMainWindow):
         )
         dialog.storage_dir_changed.connect(self._on_storage_dir_changed)
         dialog.open_update_modal_requested.connect(lambda: (dialog.accept(), self.show_update_dialog()))
+        dialog.open_backups_requested.connect(lambda: self._on_open_project_backups(self.project.id))
         dialog.ai_config_changed.connect(self.ai_panel.reload_profiles)
+        dialog.director_prompt_changed.connect(self._sync_agent_guide_file)
         dialog.exec()
 
     def show_update_dialog(self) -> None:
@@ -1483,13 +1670,17 @@ class MainWindow(QMainWindow):
         self.storage.storage_root = new_root
         self.storage.ensure_ready()
         try:
-            write_agent_guide_files(new_root)
+            write_agent_guide_files(
+                new_root,
+                director_prompt=self._current_director_prompt(),
+            )
         except OSError:
             pass
         migrated_map = self.storage.migrate_legacy_project_dirs()
         self.cfg.storage_dir = str(new_root)
         clear_avatar_cache()
         clear_pill_cache()
+        clear_composition_thumb_cache()
 
         target_proj = None
         if migrated:
@@ -1616,6 +1807,7 @@ class MainWindow(QMainWindow):
             )
             clear_avatar_cache()
             clear_pill_cache()
+            clear_composition_thumb_cache()
             self.mark_dirty()
             self._refresh_sidebar_and_bindings()
             self._refresh_project_list()

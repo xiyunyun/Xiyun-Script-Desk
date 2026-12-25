@@ -31,6 +31,7 @@ class _ProjectPreviewCard(QFrame):
     """Clickable project item showing full title, snippet preview, used images, rename & delete."""
 
     selected = Signal(str)
+    backups_clicked = Signal(str)
     duplicate_clicked = Signal(str)
     rename_clicked = Signal(str)
     delete_clicked = Signal(str)
@@ -70,6 +71,13 @@ class _ProjectPreviewCard(QFrame):
         )
         title_lbl.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         header.addWidget(title_lbl, 1)
+
+        self.backups_btn = HoverIconButton(
+            "history", size=13, normal_color_attr="text_muted", hover_color_attr="accent", parent=self
+        )
+        self.backups_btn.setToolTip(tr("backup.tooltip"))
+        self.backups_btn.clicked.connect(lambda: self.backups_clicked.emit(self.summary.id))
+        header.addWidget(self.backups_btn, 0, Qt.AlignmentFlag.AlignTop)
 
         self.duplicate_btn = HoverIconButton(
             "copy", size=13, normal_color_attr="text_muted", hover_color_attr="accent", parent=self
@@ -147,13 +155,14 @@ class _ProjectPreviewCard(QFrame):
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:  # type: ignore[override]
         if event.button() == Qt.MouseButton.LeftButton:
             child = self.childAt(event.position().toPoint())
-            if child not in (self.duplicate_btn, self.rename_btn, self.delete_btn):
+            if child not in (self.backups_btn, self.duplicate_btn, self.rename_btn, self.delete_btn):
                 self.selected.emit(self.summary.id)
                 event.accept()
                 return
         super().mouseReleaseEvent(event)
 
     def dispose(self) -> None:
+        self.backups_btn.dispose()
         self.duplicate_btn.dispose()
         self.rename_btn.dispose()
         self.delete_btn.dispose()
@@ -164,6 +173,8 @@ class ProjectSwitcherPopup(PersistentOverlay):
 
     project_selected = Signal(str)
     new_project_requested = Signal()
+    import_project_requested = Signal()
+    backups_project_requested = Signal(str)
     duplicate_project_requested = Signal(str)
     rename_project_requested = Signal(str)
     delete_project_requested = Signal(str)
@@ -195,6 +206,11 @@ class ProjectSwitcherPopup(PersistentOverlay):
         self._title_lbl = QLabel(tr("project.switcher_title"), self._surface)
         self._title_lbl.setStyleSheet("font-size: 12px; font-weight: 700;")
         header.addWidget(self._title_lbl, 1)
+
+        self._import_btn = QPushButton(tr("topbar.import_project"), self._surface)
+        self._import_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._import_btn.clicked.connect(self._on_import)
+        header.addWidget(self._import_btn)
 
         self._new_btn = QPushButton(f"+ {tr('topbar.new_project')}", self._surface)
         self._new_btn.setObjectName("PrimaryButton")
@@ -230,9 +246,17 @@ class ProjectSwitcherPopup(PersistentOverlay):
         self.dismiss_tree()
         self.new_project_requested.emit()
 
+    def _on_import(self) -> None:
+        self.dismiss_tree()
+        self.import_project_requested.emit()
+
     def _on_select(self, project_id: str) -> None:
         self.dismiss_tree()
         self.project_selected.emit(project_id)
+
+    def _on_backups(self, project_id: str) -> None:
+        self.dismiss_tree()
+        self.backups_project_requested.emit(project_id)
 
     def _on_duplicate(self, project_id: str) -> None:
         self.dismiss_tree()
@@ -278,12 +302,14 @@ class ProjectSwitcherPopup(PersistentOverlay):
         self._cards.clear()
 
         self._title_lbl.setText(tr("project.switcher_title"))
+        self._import_btn.setText(tr("topbar.import_project"))
         self._new_btn.setText(f"+ {tr('topbar.new_project')}")
         self.update()
 
         for summary in projects:
             card = _ProjectPreviewCard(summary, is_active=(summary.id == active_id), parent=self._list_host)
             card.selected.connect(self._on_select)
+            card.backups_clicked.connect(self._on_backups)
             card.duplicate_clicked.connect(self._on_duplicate)
             card.rename_clicked.connect(self._on_rename)
             card.delete_clicked.connect(self._on_delete)

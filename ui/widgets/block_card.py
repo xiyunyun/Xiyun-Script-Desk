@@ -15,6 +15,7 @@ from PySide6.QtGui import (
     QMouseEvent,
     QPainter,
     QPixmap,
+    QTextCharFormat,
     QTextCursor,
 )
 from PySide6.QtWidgets import (
@@ -24,6 +25,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QSizePolicy,
+    QTextEdit,
     QToolButton,
     QWidget,
 )
@@ -44,6 +46,7 @@ from ui.theme import get_character_color, theme_manager
 from ui.widgets.auto_text_edit import AutoTextEdit
 from ui.widgets.avatar_label import AvatarLabel, render_avatar_pixmap
 from ui.widgets.composition_thumb import CompositionPreviewDialog, CompositionThumbWidget
+from ui.widgets.find_replace_bar import raw_span_to_doc_span
 from ui.widgets.hover_button import HoverIconButton
 from ui.widgets.persistent_popup import PersistentMenu
 
@@ -1318,6 +1321,76 @@ class BlockCard(QFrame):
             self.text_edit.setTextCursor(cursor)
         elif self.scene_location_edit is not None:
             self.scene_location_edit.setFocus(Qt.FocusReason.OtherFocusReason)
+
+    def clear_search_highlight(self) -> None:
+        if self.text_edit is not None:
+            self.text_edit.setExtraSelections([])
+        for le in (self.emotion_edit, self.scene_location_edit, self.scene_time_edit):
+            if le is not None:
+                le.deselect()
+
+    def highlight_search_match(
+        self,
+        field_name: str,
+        raw_start: int,
+        raw_end: int,
+    ) -> None:
+        self.clear_search_highlight()
+        if field_name in ("speaker", "composition"):
+            return
+        if field_name == "scene_location" and self.scene_location_edit is not None:
+            self.scene_location_edit.setSelection(raw_start, max(0, raw_end - raw_start))
+            return
+        if field_name == "scene_time" and self.scene_time_edit is not None:
+            self.scene_time_edit.setSelection(raw_start, max(0, raw_end - raw_start))
+            return
+        if field_name == "emotion" and self.emotion_edit is not None:
+            self.emotion_edit.setVisible(True)
+            if self.emotion_add_btn is not None:
+                self.emotion_add_btn.setVisible(False)
+            self._fit_emotion_edit_width()
+            self.emotion_edit.setSelection(raw_start, max(0, raw_end - raw_start))
+            return
+        if self.text_edit is not None:
+            doc_start, doc_end = raw_span_to_doc_span(
+                self.block.content, raw_start, raw_end
+            )
+            max_pos = max(0, self.text_edit.document().characterCount() - 1)
+            ds = max(0, min(doc_start, max_pos))
+            de = max(ds, min(doc_end, max_pos))
+            sel = QTextEdit.ExtraSelection()
+            fmt = QTextCharFormat()
+            is_dark = theme_manager.theme == "dark"
+            fmt.setBackground(QColor("#8C621F" if is_dark else "#FFE28A"))
+            fmt.setForeground(QColor("#FFFFFF" if is_dark else "#1F2329"))
+            sel.format = fmt
+            cursor = self.text_edit.textCursor()
+            cursor.setPosition(ds)
+            cursor.setPosition(de, QTextCursor.MoveMode.KeepAnchor)
+            sel.cursor = cursor
+            self.text_edit.setExtraSelections([sel])
+
+    def reload_field_from_block(self, field_name: str) -> None:
+        self._syncing = True
+        try:
+            if field_name == "scene_location" and self.scene_location_edit is not None:
+                self.scene_location_edit.setText(self.block.scene_location)
+                self._fit_scene_meta_widths()
+            elif field_name == "scene_time" and self.scene_time_edit is not None:
+                self.scene_time_edit.setText(self.block.scene_time)
+                self._fit_scene_meta_widths()
+            elif field_name == "emotion" and self.emotion_edit is not None:
+                self.emotion_edit.setText(self.block.emotion)
+                self._fit_emotion_edit_width()
+                self._update_emotion_visibility()
+            elif field_name == "content" and self.text_edit is not None:
+                self.text_edit.set_tokenized_text_silent(
+                    self.block.content,
+                    self._chars_map(),
+                    self._resolve_image_path,
+                )
+        finally:
+            self._syncing = False
 
     def focus_primary_input(self, cursor_at_end: bool = True) -> None:
         if self.text_edit is not None:

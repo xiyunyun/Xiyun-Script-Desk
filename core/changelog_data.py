@@ -32,9 +32,84 @@ class ChangelogEntry:
 
 _RAW_CHANGELOG: Tuple[Dict[str, object], ...] = (
     {
+        "version": "1.5.0",
+        "date": "2026-12-25",
+        "is_latest": True,
+        "headline": {
+            "zh": "查找与角色一键替换、可分享剧本、历史快照与全面提速",
+            "en": "Find & Character Swap, Shareable Scripts, Snapshots & Polish",
+            "ja": "検索・キャラ一括置換、共有台本、履歴スナップショットと高速化",
+        },
+        "groups": (
+            (
+                "added",
+                {
+                    "zh": (
+                        "新增全剧本查找与替换：文字模式可同时查找正文与角色引用胶囊，角色模式支持一键替换引用胶囊、台词说话人与构图台站位，均可一键撤销",
+                        "导出新增「熙云剧本台可分享格式」，去除本机图片路径便于分享；左上角项目列表新增「导入」一键还原完整剧本结构与构图",
+                        "新增项目历史快照：自动滚动保留最近 8 份轻量备份，支持手动创建快照与一键安全恢复",
+                        "设置页新增可查看、可自定义的导演与分镜风格预设（通用 / 日漫 / 电影 / 短剧 / 自定义），同步作用于内置与外接 AI",
+                        "启动或切换剧本时，若检测到外接工具修改过镜像剧本，会温和提示并让你选择导入、保留或稍后处理",
+                    ),
+                    "en": (
+                        "Added script-wide Find & Replace: Text mode searches prose and inline character mentions together, while Character mode swaps mentions, speakers, and Composition Desk roles in one undoable step",
+                        "Added Shareable XiyunScriptDesk export (without local image paths) and an Import button in the project switcher to restore complete structure and compositions",
+                        "Added rolling Project Snapshots keeping up to 8 lightweight backups with manual snapshot creation and safe one-click restore",
+                        "Added viewable and customizable Director Style presets (Balanced / Anime / Film / Short Drama / Custom) synced across built-in and external AI workflows",
+                        "Added gentle prompts on startup or project switch when external edits are detected in the mirror script",
+                    ),
+                    "ja": (
+                        "台本全体の検索・置換を追加：文字モードは本文とキャラ参照を同時検索し、キャラモードは参照・話者・構図デスク配置を一括置換（一括で元に戻す対応）",
+                        "ローカル画像パスを除いた共有形式の書き出しと、プロジェクト一覧からの「インポート」復元に対応",
+                        "直近 8 件の軽量バックアップを自動保持する履歴スナップショットを追加し、手動保存とワンクリック復元に対応",
+                        "内蔵・外部 AI の両方に同期する演出スタイルプリセット（標準 / アニメ / 映画 / ショートドラマ / カスタム）を追加",
+                        "起動・切替時に外部ツールで更新されたミラー台本があれば、取り込み・保持・後で確認を選べる案内を表示",
+                    ),
+                },
+            ),
+            (
+                "improved",
+                {
+                    "zh": (
+                        "导出成功弹窗新增「打开导出目录」按钮，保存后可直接打开文件夹查看",
+                        "本地保存的接口密钥升级为系统当前用户加密保护，旧版配置打开时自动无感升级",
+                        "全面优化弹窗阴影与图片缓存管理，界面切换、长时使用与卡片展开收起更加轻快流畅",
+                    ),
+                    "en": (
+                        "Added an Open Folder button right inside the export success dialog",
+                        "Upgraded locally saved API keys with current-user Windows encryption, automatically migrating older configs",
+                        "Replaced heavy dialog shadows and added bounded caches for noticeably smoother card toggling and long sessions",
+                    ),
+                    "ja": (
+                        "書き出し完了画面に「フォルダを開く」ボタンを追加",
+                        "ローカル保存の API キーを Windows ユーザー暗号化で保護し、旧設定も自動で安全に移行",
+                        "ダイアログの影描画とキャッシュ管理を見直し、カード開閉や長時間利用がさらに軽快に",
+                    ),
+                },
+            ),
+            (
+                "fixed",
+                {
+                    "zh": (
+                        "彻底修复导出、设置等弹窗下拉框偶发变透明不显示的问题，现已支持再次点击收起且截图不消失",
+                        "修复关于页开发日志默认未全部收起、按钮文字判断错误以及单卡收起卡顿的问题",
+                    ),
+                    "en": (
+                        "Fixed dropdown menus in frameless dialogs occasionally turning transparent; they now toggle cleanly and remain visible during screenshots",
+                        "Fixed the About changelog default collapsed state, Expand/Collapse All button logic, and card collapse lag",
+                    ),
+                    "ja": (
+                        "枠なし画面のドロップダウンが透明になる不具合を修正し、再クリック開閉とスクショ保持に対応",
+                        "「このアプリについて」の開発履歴が初期状態で折りたたまれない問題、一括開閉ボタン判定、折りたたみ時の重さを修正",
+                    ),
+                },
+            ),
+        ),
+    },
+    {
         "version": "1.4.1",
         "date": "2026-12-24",
-        "is_latest": True,
+        "is_latest": False,
         "headline": {
             "zh": "场景导航、标题自适应与剧本复制",
             "en": "Scene Navigation, Auto-Sizing Headers & Script Duplication",

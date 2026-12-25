@@ -44,7 +44,7 @@ Designed for short-drama, animation storyboard, game dialogue, and AI video scri
 - **Progressive Disclosure & Clean Reading Flow**: Row drag handles and right-hand action icons stay hidden until hovered or selected (retaining layout space with zero horizontal shift). Clicking blank canvas space or pressing `Esc` exits editing cleanly; adding from the bottom bar or scene quick-add bar inserts directly below the selected row.
 - **True Win32 Frameless Title Bar**: Keeps native Windows Aero Snap, double-click maximize, 8-way edge resizing, taskbar-safe maximize, and Qt 6 `PassThrough` High-DPI sharpness.
 - **Portable Offline Storage with Readable Folders**: Scripts and Copy-on-Import images live beside the executable inside `ScriptData/projects/<Project Title>/` (Windows-safe sanitization, `(2)` collision suffix, automatic migration from legacy `proj_xxx` IDs, **dual-mode Duplicate Script** for full copy or cast-only new blank scripts, and atomic `.tmp -> os.replace` writes).
-- **Filtering, Undo/Redo, Live Multilingual UI & Tray**: Dialogue-only preview, character focus highlighting (including inline pills), live counts, 80-step global `Ctrl+Z/Y` with 800ms typing coalescing and deferred asset cleanup, **instant `zh`/`en`/`ja` switching with OS auto-detection**, **Light/Dark/System theme**, **close-to-system-tray by default** (toggleable in Settings), a **built-in plain-language Changelog inside Settings → About**, and Markdown (`.md`) / Plain Text (`.txt`) export.
+- **Filtering, Undo/Redo, Live Multilingual UI & Tray**: Dialogue-only preview, character focus highlighting (including inline pills), **script-wide Find & Replace with Character Swap (`Ctrl+F` / `Ctrl+H`)**, live counts, 80-step global `Ctrl+Z/Y`, **rolling JSON snapshots (last 8)**, **DPAPI-encrypted local API keys**, **instant `zh`/`en`/`ja` switching with OS auto-detection**, **Light/Dark/System theme**, **close-to-system-tray by default**, a **built-in plain-language Changelog inside Settings → About**, and Markdown (`.md`) / Plain Text (`.txt`) / **shareable `.xiyun.md` export & import** (with Open Folder on save).
 - **Cloud Auto-Updater**: Checks static `latest.json` across jsDelivr CDNs, built-in mirrors, and GitHub Raw (zero API rate limits, falls back to GitHub Releases API), probes fastest download routes concurrently, resumes downloads via HTTP Range (`.part`), verifies SHA-256 checksums, and supports custom mirrors plus one-click installer/portable switching.
 - **Built-in AI Assistant & ComfyUI Prompt Workflow (Zero New Dependencies)**: Connects to DeepSeek (with collapsible R1 reasoning), OpenAI-compatible APIs, or local Ollama / LM Studio (configurable context length, max output, Top-P, history turns, timeout, and extra system note). Features **left/right conversational chat bubbles**, live styled Markdown streaming, **sticky floating Copy button** on long prompt cards, **hover-only paired turn delete**, **drag-to-select quote & reply**, and a **user-specified ordered reference image picker (`#1 = <Picture 1>`)** (composition blueprints stay off by default). Toggle **Edit Script** to emit structured script blocks & native `[构图台]` directives for in-place replacement with live thumbnail previews and 1-step `Ctrl+Z` undo.
 - **Subscription AI / External Agent Bridge (Zero-MCP)**: Open the `Bridge` menu in the AI composer for **Local Agent Live File Hot-Reload** (auto-synced `script.xiyun.md` mirror + `AGENTS.md` + handoff prompt including `skills/` directory & available Skills, 0.5s live reload with 1-step `Ctrl+Z` undo) and **Web / App AI Clipboard Bridge** (1-click copy pack with script/Skill/reference order, clipboard sync back via `ScriptConvertDialog`, quick assets folder access, and strict pure `.txt` prompt-only separation).
@@ -63,6 +63,7 @@ Designed for short-drama, animation storyboard, game dialogue, and AI video scri
 | `Ctrl+Shift+↑` / `↓` | Move the active block up or down (across scenes) |
 | `Ctrl+Z` / `Ctrl+Y` / `Ctrl+Shift+Z` | Global Undo / Redo (up to 80 steps) |
 | `Ctrl+S` | Save immediately to disk |
+| `Ctrl+F` / `Ctrl+H` | Open script-wide Find / Replace bar (Text+Capsule & Character Swap modes) |
 | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` | Zoom UI in / out / reset to `100%` |
 | `Ctrl+Shift+A` | Toggle right-side AI Assistant & ComfyUI prompt drawer |
 
@@ -72,8 +73,8 @@ Designed for short-drama, animation storyboard, game dialogue, and AI video scri
 
 Grab the latest build from [GitHub Releases](https://github.com/xiyunyun/Xiyun-Script-Desk/releases/latest):
 
-- **`XiyunScriptDesk-v1.4.1-win64-setup.exe`** (Installer): Per-user install without admin rights, adds Start Menu & Desktop shortcuts under `熙云剧本台`, clean uninstall that **preserves your `ScriptData/` scripts**.
-- **`XiyunScriptDesk-v1.4.1-win64-portable.zip`** (Portable): Extract and run, zero registry writes, keeps all projects and config inside the folder.
+- **`XiyunScriptDesk-v1.5.0-win64-setup.exe`** (Installer): Per-user install without admin rights, adds Start Menu & Desktop shortcuts under `熙云剧本台`, clean uninstall that **preserves your `ScriptData/` scripts**.
+- **`XiyunScriptDesk-v1.5.0-win64-portable.zip`** (Portable): Extract and run, zero registry writes, keeps all projects and config inside the folder.
 
 ### Requirements (From Source)
 - Windows 10 / 11 (64-bit)

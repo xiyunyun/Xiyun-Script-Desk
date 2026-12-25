@@ -10,16 +10,17 @@ Tool) never dismiss them prematurely.
 from __future__ import annotations
 
 import time
-from typing import Callable, List, Optional, Tuple
+from typing import Any, Callable, List, Optional, Tuple
 
 import shiboken6
-from PySide6.QtCore import QEvent, QPoint, QRect, QRectF, QSize, Qt
+from PySide6.QtCore import QEvent, QPoint, QRect, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QGuiApplication, QIcon, QKeyEvent, QMouseEvent, QPainter
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
     QHBoxLayout,
     QLabel,
+    QPushButton,
     QScrollArea,
     QSizePolicy,
     QVBoxLayout,
@@ -76,6 +77,7 @@ class PersistentOverlay(QFrame):
         self._auto_destroy_on_close = False
         self._last_prefer_above = False
         self._last_offset_y = 4
+        self._on_dismiss_cb: Optional[Callable[[], None]] = None
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
 
     @classmethod
@@ -161,6 +163,13 @@ class PersistentOverlay(QFrame):
             self._close_children()
             self._unregister_overlay()
             self.hide()
+            cb = self._on_dismiss_cb
+            self._on_dismiss_cb = None
+            if cb is not None:
+                try:
+                    cb()
+                except RuntimeError:
+                    pass
             if self._auto_destroy_on_close:
                 self.setParent(None)
                 self.deleteLater()
@@ -732,3 +741,237 @@ class PersistentMenu(PersistentOverlay):
         menu._prepare_geometry()
         menu.position_at_global(global_pos)
         return menu
+
+
+class StyledDropdownButton(QPushButton):
+    """In-window screenshot-safe dropdown replacing QComboBox inside frameless dialogs.
+
+    Avoids the Win32 Qt.Popup / WA_TranslucentBackground transparent-dropdown glitch
+    by rendering options inside a child PersistentMenu frame.
+    """
+
+    currentIndexChanged = Signal(int)
+
+    def __init__(
+        self,
+        parent: Optional[QWidget] = None,
+        placeholder: str = "",
+        prefer_above: bool = False,
+        min_menu_width: int = 180,
+        icon_size: int = 16,
+    ) -> None:
+        super().__init__(parent)
+        self.setObjectName("StyledDropdownBtn")
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.setProperty("menuOpen", "false")
+        self._items: List[Tuple[str, Any, Optional[QIcon]]] = []
+        self._current_index: int = -1
+        self._placeholder = placeholder
+        self._prefer_above = prefer_above
+        self._min_menu_width = min_menu_width
+        self._icon_size = icon_size
+
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(10, 4, 8, 4)
+        lay.setSpacing(6)
+
+        self._lead_icon_lbl = QLabel(self)
+        self._lead_icon_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._lead_icon_lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self._lead_icon_lbl.hide()
+        lay.addWidget(self._lead_icon_lbl, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        self._text_lbl = QLabel(self)
+        self._text_lbl.setObjectName("StyledDropdownText")
+        self._text_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self._text_lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        lay.addWidget(self._text_lbl, 1, Qt.AlignmentFlag.AlignVCenter)
+
+        self._chevron_lbl = QLabel(self)
+        self._chevron_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._chevron_lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        lay.addWidget(self._chevron_lbl, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        self.clicked.connect(self._on_clicked)
+        theme_manager.theme_changed.connect(self._refresh_visuals)
+        theme_manager.scale_changed.connect(self._refresh_visuals)
+        self._refresh_visuals()
+
+    def sizeHint(self) -> QSize:  # type: ignore[override]
+        s = theme_manager.scaled
+        fm = self.fontMetrics()
+        max_w = fm.horizontalAdvance(self._placeholder) if self._placeholder else 80
+        for txt, _data, ic in self._items:
+            w = fm.horizontalAdvance(txt) + (self._icon_size + 6 if ic and not ic.isNull() else 0)
+            if w > max_w:
+                max_w = w
+        return QSize(max(s(110, 88), min(s(360, 260), max_w + s(46, 36))), s(31, 26))
+
+    def minimumSizeHint(self) -> QSize:  # type: ignore[override]
+        s = theme_manager.scaled
+        return QSize(s(88, 72), s(29, 25))
+
+    def set_placeholder(self, text: str) -> None:
+        self._placeholder = text
+        self._refresh_visuals()
+
+    def clear(self) -> None:
+        self._items.clear()
+        self._current_index = -1
+        self._refresh_visuals()
+
+    def addItem(self, text: str, userData: Any = None, icon: Optional[QIcon] = None) -> None:
+        self._items.append((str(text), userData, icon))
+        if self._current_index == -1:
+            self._current_index = 0
+        self._refresh_visuals()
+
+    def count(self) -> int:
+        return len(self._items)
+
+    def currentIndex(self) -> int:
+        return self._current_index
+
+    def currentData(self) -> Any:
+        if 0 <= self._current_index < len(self._items):
+            return self._items[self._current_index][1]
+        return None
+
+    def currentText(self) -> str:
+        if 0 <= self._current_index < len(self._items):
+            return self._items[self._current_index][0]
+        return ""
+
+    def itemData(self, index: int) -> Any:
+        if 0 <= index < len(self._items):
+            return self._items[index][1]
+        return None
+
+    def itemText(self, index: int) -> str:
+        if 0 <= index < len(self._items):
+            return self._items[index][0]
+        return ""
+
+    def setItemText(self, index: int, text: str) -> None:
+        if 0 <= index < len(self._items):
+            _old, data, icon = self._items[index]
+            self._items[index] = (str(text), data, icon)
+            if index == self._current_index:
+                self._refresh_visuals()
+
+    def findData(self, value: Any) -> int:
+        for idx, (_t, data, _ic) in enumerate(self._items):
+            if data == value:
+                return idx
+        return -1
+
+    def setCurrentIndex(self, index: int) -> None:
+        if not self._items:
+            changed = self._current_index != -1
+            self._current_index = -1
+            self._refresh_visuals()
+            if changed and not self.signalsBlocked():
+                self.currentIndexChanged.emit(-1)
+            return
+        if index < 0 or index >= len(self._items):
+            return
+        changed = self._current_index != index
+        self._current_index = index
+        self._refresh_visuals()
+        if changed and not self.signalsBlocked():
+            self.currentIndexChanged.emit(index)
+
+    def _set_menu_open(self, is_open: bool) -> None:
+        val = "true" if is_open else "false"
+        if self.property("menuOpen") != val:
+            self.setProperty("menuOpen", val)
+            self.style().unpolish(self)
+            self.style().polish(self)
+
+    def _refresh_visuals(self, *_: object) -> None:
+        try:
+            p = theme_manager.palette
+            s = theme_manager.scaled
+            ic_sz = s(13, 11)
+            self._chevron_lbl.setFixedSize(ic_sz, ic_sz)
+            self._chevron_lbl.setPixmap(
+                get_icon("chevron_down", p.text_secondary, ic_sz, self).pixmap(QSize(ic_sz, ic_sz))
+            )
+
+            lead_sz = s(self._icon_size, 14)
+            if 0 <= self._current_index < len(self._items):
+                raw_txt, _data, icon = self._items[self._current_index]
+                self._text_lbl.setStyleSheet(f"color: {p.text_primary}; background: transparent;")
+                if icon is not None and not icon.isNull():
+                    self._lead_icon_lbl.setFixedSize(lead_sz, lead_sz)
+                    self._lead_icon_lbl.setPixmap(icon.pixmap(QSize(lead_sz, lead_sz)))
+                    self._lead_icon_lbl.show()
+                else:
+                    self._lead_icon_lbl.clear()
+                    self._lead_icon_lbl.hide()
+            else:
+                raw_txt = self._placeholder
+                self._text_lbl.setStyleSheet(f"color: {p.text_muted}; background: transparent;")
+                self._lead_icon_lbl.clear()
+                self._lead_icon_lbl.hide()
+
+            avail = max(40, self._text_lbl.width() or (self.width() - s(46, 36)))
+            elided = self._text_lbl.fontMetrics().elidedText(
+                raw_txt, Qt.TextElideMode.ElideRight, avail
+            )
+            self._text_lbl.setText(elided)
+            self.setToolTip(raw_txt)
+        except RuntimeError:
+            pass
+
+    def resizeEvent(self, event) -> None:  # type: ignore[override]
+        super().resizeEvent(event)
+        self._refresh_visuals()
+
+    def _on_clicked(self) -> None:
+        if not self._items:
+            return
+        self.open_menu()
+
+    def open_menu(self) -> Optional[PersistentMenu]:
+        if not self._items:
+            return None
+
+        def _populate(menu: PersistentMenu) -> None:
+            for idx, (txt, _data, icon) in enumerate(self._items):
+                menu.add_item(
+                    txt,
+                    callback=lambda i=idx: self.setCurrentIndex(i),
+                    icon=icon,
+                    checkable=True,
+                    checked=(idx == self._current_index),
+                )
+
+        min_w = max(self._min_menu_width, self.width())
+        max_w = max(min_w + 60, 380)
+        menu = PersistentMenu.toggle_for(
+            self,
+            _populate,
+            prefer_above=self._prefer_above,
+            min_width=min_w,
+            max_width=max_w,
+            offset_y=4,
+        )
+        if menu is not None:
+            self._set_menu_open(True)
+            menu._on_dismiss_cb = lambda: self._set_menu_open(False)
+        else:
+            self._set_menu_open(False)
+        return menu
+
+    def deleteLater(self) -> None:  # type: ignore[override]
+        try:
+            theme_manager.theme_changed.disconnect(self._refresh_visuals)
+        except (RuntimeError, TypeError):
+            pass
+        try:
+            theme_manager.scale_changed.disconnect(self._refresh_visuals)
+        except (RuntimeError, TypeError):
+            pass
+        super().deleteLater()

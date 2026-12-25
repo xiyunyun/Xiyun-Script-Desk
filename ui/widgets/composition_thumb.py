@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+from collections import OrderedDict
+import json
+import os
 from pathlib import Path
-from typing import Callable, Dict, Optional
+from typing import Callable, Dict, List, OrderedDict as OrderedDictType, Optional
 
 from PySide6.QtCore import QEasingCurve, QRectF, Qt, QVariantAnimation, Signal
 from PySide6.QtGui import QColor, QMouseEvent, QPainter, QPen, QPixmap
@@ -26,6 +29,54 @@ from ui.widgets.composition_renderer import (
     render_composition_qimage,
 )
 from ui.widgets.custom_dialogs import BaseStyledDialog, StyledMessageDialog
+
+
+_MAX_THUMB_CACHE_ENTRIES = 256
+_THUMB_PIXMAP_CACHE: OrderedDictType[tuple, QPixmap] = OrderedDict()
+
+
+def clear_composition_thumb_cache() -> None:
+    """Clear the shared module-level LRU cache for composition thumbnails."""
+    _THUMB_PIXMAP_CACHE.clear()
+
+
+def _spec_character_signature(
+    spec: dict,
+    characters_map: Dict[str, CharacterAsset],
+    resolve_image_path: Callable[[CharacterAsset], Optional[Path]],
+) -> tuple:
+    norm = normalize_spec(spec)
+    cids: List[str] = []
+    slots = norm.get("slots", {})
+    if isinstance(slots, dict):
+        for slot_key in ("background", "subject", "foreground"):
+            slot = slots.get(slot_key)
+            if isinstance(slot, dict):
+                cid = str(slot.get("character_id", "") or "")
+                if cid and cid not in cids:
+                    cids.append(cid)
+                for ex in slot.get("extras", []) or []:
+                    if isinstance(ex, dict):
+                        ecid = str(ex.get("character_id", "") or "")
+                        if ecid and ecid not in cids:
+                            cids.append(ecid)
+    sig_parts = []
+    for cid in cids:
+        ch = characters_map.get(cid)
+        if ch is None:
+            sig_parts.append((cid, "", "", "", 0))
+            continue
+        img_p = resolve_image_path(ch)
+        img_str = ""
+        mtime_ns = 0
+        if img_p is not None:
+            img_str = os.path.normcase(os.path.normpath(str(img_p)))
+            try:
+                mtime_ns = img_p.stat().st_mtime_ns
+            except OSError:
+                mtime_ns = 0
+        sig_parts.append((cid, ch.name, ch.color_key, img_str, mtime_ns))
+    return tuple(sig_parts)
 
 
 class CompositionThumbWidget(QWidget):
@@ -84,9 +135,30 @@ class CompositionThumbWidget(QWidget):
     def _ensure_pixmap(self, dpr: float) -> Optional[QPixmap]:
         if self._spec is None:
             return None
-        key = (self.width(), self.height(), round(dpr, 2), theme_manager.theme, i18n.language)
+        spec_json = json.dumps(normalize_spec(self._spec), sort_keys=True, ensure_ascii=False)
+        char_sig = _spec_character_signature(
+            self._spec, self._characters_map, self._resolve_image_path
+        )
+        key = (
+            spec_json,
+            self.width(),
+            self.height(),
+            round(dpr, 2),
+            theme_manager.theme,
+            i18n.language,
+            char_sig,
+        )
         if self._cached_pm is not None and self._cached_key == key:
+            if key in _THUMB_PIXMAP_CACHE:
+                _THUMB_PIXMAP_CACHE.move_to_end(key)
             return self._cached_pm
+        shared = _THUMB_PIXMAP_CACHE.get(key)
+        if shared is not None:
+            _THUMB_PIXMAP_CACHE.move_to_end(key)
+            self._cached_pm = shared
+            self._cached_key = key
+            return shared
+
         pw = max(1, int(round(self.width() * dpr)))
         ph = max(1, int(round(self.height() * dpr)))
         pm = QPixmap(pw, ph)
@@ -104,6 +176,9 @@ class CompositionThumbWidget(QWidget):
         )
         painter.end()
         pm.setDevicePixelRatio(dpr)
+        if len(_THUMB_PIXMAP_CACHE) >= _MAX_THUMB_CACHE_ENTRIES:
+            _THUMB_PIXMAP_CACHE.popitem(last=False)
+        _THUMB_PIXMAP_CACHE[key] = pm
         self._cached_pm = pm
         self._cached_key = key
         return pm

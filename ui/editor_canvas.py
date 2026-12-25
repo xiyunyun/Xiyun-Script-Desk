@@ -1,4 +1,4 @@
-"""Compact AI-workbench / document-flow canvas with asset strip, inline pills, and @ / popups."""
+"""Compact AI-workbench / document-flow canvas with asset strip, inline pills, Find bar & @ / popups."""
 
 from __future__ import annotations
 
@@ -14,7 +14,6 @@ from PySide6.QtGui import (
     QDropEvent,
     QKeyEvent,
     QMouseEvent,
-    QPainter,
     QTextCursor,
 )
 from PySide6.QtWidgets import (
@@ -22,12 +21,9 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
-    QLayout,
-    QLineEdit,
     QPushButton,
     QScrollArea,
     QSizePolicy,
-    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -35,861 +31,45 @@ from PySide6.QtWidgets import (
 from core.exporter import block_references_character
 from core.i18n import i18n, tr
 from core.models import VALID_BLOCK_TYPES, BlockType, CharacterAsset, ScriptBlock, ScriptProject
-from ui.icons import get_icon
-from ui.theme import get_character_color, theme_manager
-from ui.widgets.avatar_label import AvatarLabel
+from ui.theme import theme_manager
 from ui.widgets.block_card import BLOCK_DRAG_MIME, BlockCard
 from ui.widgets.custom_dialogs import StyledChoiceDialog
-from ui.widgets.hover_button import HoverIconButton
+from ui.widgets.editor_chrome import (
+    _AddBlockBar,
+    _AssetStrip,
+    _AssetThumbButton,
+    _FloatingScrollNav,
+    _SceneJumpOverlay,
+    _SceneJumpRow,
+)
+from ui.widgets.find_replace_bar import (
+    FindReplaceBar,
+    composition_spec_uses_char,
+    find_pill_matches_by_char_id,
+    find_text_and_pill_matches,
+    find_text_matches_safe,
+    replace_char_in_composition_spec,
+    replace_spans_in_raw,
+    resolve_replacement_for_text_mode,
+)
 from ui.widgets.persistent_popup import PersistentOverlay
 from ui.widgets.popup_menu import BlockTypePopup, CharacterMentionPopup
+from ui.widgets.scene_group_card import _SceneGroupCard
 
 _CMD_TRIGGERS = ("/", "、")
 _MENTION_TRIGGERS = ("@", "＠")
 
-
-class _AssetThumbButton(QFrame):
-    """Clickable 44x44 rounded thumbnail card in the top asset strip."""
-
-    clicked = Signal(str)  # character_id
-
-    def __init__(
-        self,
-        char: CharacterAsset,
-        image_path: Optional[Path],
-        parent: Optional[QWidget] = None,
-    ) -> None:
-        super().__init__(parent)
-        self.char_id = char.id
-        self.setObjectName("AssetThumbCard")
-        self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setToolTip(tr("editor.asset_strip_click_tip", name=char.name))
-        self.setFixedSize(46, 46)
-
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(2, 2, 2, 2)
-        lay.setSpacing(0)
-
-        self._avatar = AvatarLabel(size=40, radius=7, parent=self)
-        self._avatar.set_avatar(
-            image_path=image_path,
-            fallback_color=get_character_color(char.color_key),
-            fallback_char=char.name or char.alias or "?",
-        )
-        lay.addWidget(self._avatar, 0, Qt.AlignmentFlag.AlignCenter)
-
-        # Tiny link badge overlay at bottom-right (echoing AI workbench reference bar)
-        self._badge = QLabel(self)
-        self._badge.setFixedSize(16, 16)
-        self._badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self._badge.setStyleSheet(
-            "background-color: rgba(24, 24, 28, 0.78); border-radius: 8px; border: none;"
-        )
-        self._badge.setPixmap(get_icon("link", "#FFFFFF", 9, self).pixmap(QSize(9, 9)))
-        self._badge.move(28, 28)
-        self._badge.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-
-    def apply_scale(self) -> None:
-        s = theme_manager.scaled
-        outer_sz = s(46, 34)
-        inner_sz = s(40, 28)
-        badge_sz = s(16, 12)
-        icon_sz = s(9, 7)
-        self.setFixedSize(outer_sz, outer_sz)
-        self._avatar.set_avatar_size(inner_sz, s(7, 4))
-        self._badge.setFixedSize(badge_sz, badge_sz)
-        self._badge.setStyleSheet(
-            f"background-color: rgba(24, 24, 28, 0.78); border-radius: {badge_sz // 2}px; border: none;"
-        )
-        self._badge.setPixmap(get_icon("link", "#FFFFFF", icon_sz, self).pixmap(QSize(icon_sz, icon_sz)))
-        self._badge.move(outer_sz - badge_sz - 2, outer_sz - badge_sz - 2)
-
-    def mouseReleaseEvent(self, event) -> None:  # type: ignore[override]
-        if event.button() == Qt.MouseButton.LeftButton:
-            self.clicked.emit(self.char_id)
-            event.accept()
-            return
-        super().mouseReleaseEvent(event)
-
-
-class _AssetStrip(QFrame):
-    """Compact horizontal reference strip echoing the AI-workbench screenshot."""
-
-    asset_clicked = Signal(str)    # character_id
-    add_clicked = Signal()
-
-    def __init__(
-        self,
-        resolve_image_path: Callable[[CharacterAsset], Optional[Path]],
-        parent: Optional[QWidget] = None,
-    ) -> None:
-        super().__init__(parent)
-        self.setObjectName("AssetStrip")
-        self._resolve_image_path = resolve_image_path
-        self._thumbs: List[_AssetThumbButton] = []
-        self._characters: List[CharacterAsset] = []
-
-        outer = QHBoxLayout(self)
-        outer.setContentsMargins(0, 0, 0, 4)
-        outer.setSpacing(6)
-
-        self._thumbs_layout = QHBoxLayout()
-        self._thumbs_layout.setContentsMargins(0, 0, 0, 0)
-        self._thumbs_layout.setSpacing(6)
-        outer.addLayout(self._thumbs_layout)
-
-        self._add_btn = QToolButton(self)
-        self._add_btn.setObjectName("AssetAddBtn")
-        self._add_btn.setFixedSize(46, 46)
-        self._add_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._add_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self._add_btn.setIconSize(QSize(18, 18))
-        self._add_btn.clicked.connect(self.add_clicked.emit)
-        outer.addWidget(self._add_btn, 0, Qt.AlignmentFlag.AlignVCenter)
-
-        self._empty_lbl = QLabel(self)
-        self._empty_lbl.setObjectName("AssetStripEmpty")
-        outer.addWidget(self._empty_lbl, 0, Qt.AlignmentFlag.AlignVCenter)
-
-        outer.addStretch(1)
-        self.retranslate_ui()
-        self.apply_theme()
-
-    def set_characters(self, characters: List[CharacterAsset]) -> None:
-        self._characters = list(characters)
-        for t in self._thumbs:
-            t.hide()
-            self._thumbs_layout.removeWidget(t)
-            t.setParent(None)
-            t.deleteLater()
-        self._thumbs.clear()
-
-        for char in self._characters:
-            thumb = _AssetThumbButton(char, self._resolve_image_path(char), self)
-            thumb.apply_scale()
-            thumb.clicked.connect(self.asset_clicked.emit)
-            self._thumbs_layout.addWidget(thumb)
-            self._thumbs.append(thumb)
-
-        self._empty_lbl.setVisible(len(self._characters) == 0)
-
-    def retranslate_ui(self) -> None:
-        self._add_btn.setToolTip(tr("editor.asset_strip_add_tip"))
-        self._empty_lbl.setText(tr("editor.asset_strip_empty"))
-        for thumb, char in zip(self._thumbs, self._characters):
-            thumb.setToolTip(tr("editor.asset_strip_click_tip", name=char.name))
-
-    def apply_theme(self) -> None:
-        p = theme_manager.palette
-        s = theme_manager.scaled
-        add_sz = s(46, 34)
-        ic_sz = s(18, 12)
-        self._add_btn.setFixedSize(add_sz, add_sz)
-        self._add_btn.setIconSize(QSize(ic_sz, ic_sz))
-        self._add_btn.setIcon(get_icon("plus", p.text_secondary, ic_sz, self))
-        for thumb in self._thumbs:
-            thumb.apply_scale()
-
-
-class _AddBlockBar(QFrame):
-    """Compact smart bar inserting below active line (or appending at end when deselected)."""
-
-    add_requested = Signal(str)
-
-    def __init__(self, parent: Optional[QWidget] = None) -> None:
-        super().__init__(parent)
-        self.setObjectName("AddBlockBar")
-        self._active_index_1based: Optional[int] = None
-
-        layout = QHBoxLayout(self)
-        layout.setContentsMargins(0, 2, 0, 2)
-        layout.setSpacing(6)
-
-        self._specs = (
-            ("body", "align_left", "editor.add_body"),
-            ("dialogue", "message", "editor.add_dialogue"),
-            ("action", "feather", "editor.add_action"),
-            ("camera", "camera", "editor.add_camera"),
-            ("composition", "composition", "editor.add_composition"),
-            ("scene", "clapperboard", "editor.add_scene"),
-        )
-        self._buttons: Dict[str, QToolButton] = {}
-        for btype, _icon_name, _key in self._specs:
-            btn = QToolButton(self)
-            btn.setObjectName("AddBlockBtn")
-            btn.setCursor(Qt.CursorShape.PointingHandCursor)
-            btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-            btn.setIconSize(QSize(13, 13))
-            btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-            btn.clicked.connect(lambda _checked=False, t=btype: self.add_requested.emit(t))
-            layout.addWidget(btn)
-            self._buttons[btype] = btn
-
-        self._target_hint = QLabel(self)
-        self._target_hint.setObjectName("AddTargetHint")
-        layout.addWidget(self._target_hint, 0, Qt.AlignmentFlag.AlignVCenter)
-
-        layout.addStretch(1)
-
-        self.retranslate_ui()
-        self.apply_theme()
-
-    def set_insert_target(self, active_index_1based: Optional[int]) -> None:
-        self._active_index_1based = active_index_1based
-        self._refresh_target_hint()
-
-    def _refresh_target_hint(self) -> None:
-        if self._active_index_1based is not None:
-            full_text = tr("editor.insert_after_hint", index=self._active_index_1based)
-        else:
-            full_text = tr("editor.append_end_hint")
-        self._target_hint.setToolTip(full_text)
-        btns_w = sum(b.sizeHint().width() for b in self._buttons.values()) + 6 * len(self._buttons)
-        avail_w = self.width() - btns_w
-        if self.width() > 0 and avail_w < 70:
-            self._target_hint.hide()
-        else:
-            if self.width() > 0:
-                text = self._target_hint.fontMetrics().elidedText(
-                    full_text, Qt.TextElideMode.ElideRight, max(40, avail_w)
-                )
-            else:
-                text = full_text
-            self._target_hint.setText(text)
-            self._target_hint.show()
-
-    def resizeEvent(self, event) -> None:  # type: ignore[override]
-        super().resizeEvent(event)
-        self._refresh_target_hint()
-
-    def retranslate_ui(self) -> None:
-        for btype, _icon_name, key in self._specs:
-            self._buttons[btype].setText(f"+ {tr(key)}")
-        self._refresh_target_hint()
-
-    def apply_theme(self) -> None:
-        p = theme_manager.palette
-        ic_sz = theme_manager.scaled(13, 10)
-        for btype, icon_name, _key in self._specs:
-            self._buttons[btype].setIconSize(QSize(ic_sz, ic_sz))
-            self._buttons[btype].setIcon(get_icon(icon_name, p.text_secondary, ic_sz, self))
-
-
-class _FloatingScrollNav(QWidget):
-    """Smart bottom-right floating rail: Scene Jump, Fold/Unfold All, and scroll arrows."""
-
-    scene_jump_requested = Signal()
-    toggle_collapse_all_requested = Signal()
-    scroll_top_requested = Signal()
-    scroll_bottom_requested = Signal()
-
-    def __init__(self, viewport: QWidget) -> None:
-        super().__init__(viewport)
-        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
-        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self._all_collapsed = False
-
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(6)
-        self._layout = lay
-
-        self.toc_btn = HoverIconButton(
-            "scene_toc",
-            size=15,
-            normal_color_attr="text_secondary",
-            hover_color_attr="accent",
-            parent=self,
-            object_name="FloatingScrollBtn",
-        )
-        self.toc_btn.clicked.connect(self.scene_jump_requested.emit)
-        lay.addWidget(self.toc_btn, 0, Qt.AlignmentFlag.AlignHCenter)
-
-        self.fold_btn = HoverIconButton(
-            "fold_all",
-            size=15,
-            normal_color_attr="text_secondary",
-            hover_color_attr="accent",
-            parent=self,
-            object_name="FloatingScrollBtn",
-        )
-        self.fold_btn.clicked.connect(self.toggle_collapse_all_requested.emit)
-        lay.addWidget(self.fold_btn, 0, Qt.AlignmentFlag.AlignHCenter)
-
-        self._divider = QFrame(self)
-        self._divider.setObjectName("FloatingNavDivider")
-        self._divider.setFixedSize(18, 1)
-        lay.addWidget(self._divider, 0, Qt.AlignmentFlag.AlignHCenter)
-
-        self.up_btn = HoverIconButton(
-            "chevrons_up",
-            size=15,
-            normal_color_attr="text_secondary",
-            hover_color_attr="accent",
-            parent=self,
-            object_name="FloatingScrollBtn",
-        )
-        self.up_btn.clicked.connect(self.scroll_top_requested.emit)
-        lay.addWidget(self.up_btn, 0, Qt.AlignmentFlag.AlignHCenter)
-
-        self.down_btn = HoverIconButton(
-            "chevrons_down",
-            size=15,
-            normal_color_attr="text_secondary",
-            hover_color_attr="accent",
-            parent=self,
-            object_name="FloatingScrollBtn",
-        )
-        self.down_btn.clicked.connect(self.scroll_bottom_requested.emit)
-        lay.addWidget(self.down_btn, 0, Qt.AlignmentFlag.AlignHCenter)
-
-        self.apply_theme()
-        self.retranslate_ui()
-        self.hide()
-
-    def update_state(
-        self,
-        val: int,
-        max_val: int,
-        scene_count: int = 0,
-        all_collapsed: bool = False,
-    ) -> None:
-        threshold = 12
-        show_scene_ctrls = scene_count >= 1
-        show_up = max_val > threshold and val > threshold
-        show_down = max_val > threshold and val < max_val - threshold
-        show_scroll = show_up or show_down
-
-        self._all_collapsed = bool(all_collapsed)
-        self.fold_btn.set_icon_name("unfold_all" if self._all_collapsed else "fold_all")
-        self.fold_btn.setToolTip(
-            tr("editor.expand_all_scenes_tip" if self._all_collapsed else "editor.collapse_all_scenes_tip")
-        )
-
-        self.toc_btn.setVisible(show_scene_ctrls)
-        self.fold_btn.setVisible(show_scene_ctrls)
-        self._divider.setVisible(show_scene_ctrls and show_scroll)
-        self.up_btn.setVisible(show_up)
-        self.down_btn.setVisible(show_down)
-
-        self._layout.activate()
-        self.adjustSize()
-        self.setVisible(show_scene_ctrls or show_scroll)
-
-    def reposition(self, viewport_size: QSize) -> None:
-        if not self.isVisible():
-            return
-        self.adjustSize()
-        mx = theme_manager.scaled(18, 12)
-        my = theme_manager.scaled(18, 12)
-        x = max(8, viewport_size.width() - self.width() - mx)
-        y = max(8, viewport_size.height() - self.height() - my)
-        self.move(x, y)
-        self.raise_()
-
-    def retranslate_ui(self) -> None:
-        self.toc_btn.setToolTip(tr("editor.scene_jump_tip"))
-        self.fold_btn.setToolTip(
-            tr("editor.expand_all_scenes_tip" if self._all_collapsed else "editor.collapse_all_scenes_tip")
-        )
-        self.up_btn.setToolTip(tr("editor.scroll_top_tip"))
-        self.down_btn.setToolTip(tr("editor.scroll_bottom_tip"))
-
-    def apply_theme(self) -> None:
-        sz = theme_manager.scaled(34, 28)
-        self._layout.setSpacing(theme_manager.scaled(6, 4))
-        self._divider.setFixedSize(theme_manager.scaled(18, 14), 1)
-        for btn in (self.toc_btn, self.fold_btn, self.up_btn, self.down_btn):
-            btn.setFixedSize(sz, sz)
-            btn.refresh_icon()
-        self.adjustSize()
-
-
-class _SceneJumpRow(QFrame):
-    """Clickable scene entry inside _SceneJumpOverlay."""
-
-    clicked = Signal(str)
-
-    def __init__(
-        self,
-        block_id: str,
-        code: str,
-        location: str,
-        time_str: str,
-        child_count: int,
-        is_active: bool,
-        is_collapsed: bool,
-        parent: Optional[QWidget] = None,
-    ) -> None:
-        super().__init__(parent)
-        self.block_id = block_id
-        self.setObjectName("SceneJumpRow")
-        self.setProperty("active", "true" if is_active else "false")
-        self.setCursor(Qt.CursorShape.PointingHandCursor)
-
-        lay = QHBoxLayout(self)
-        lay.setContentsMargins(8, 6, 8, 6)
-        lay.setSpacing(7)
-
-        code_lbl = QLabel(code, self)
-        code_lbl.setObjectName("SceneJumpCode")
-        code_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        lay.addWidget(code_lbl, 0)
-
-        loc_disp = location.strip() or tr("editor.scene_jump_untitled")
-        title_full = f"{loc_disp} · {time_str.strip()}" if time_str.strip() else loc_disp
-        title_lbl = QLabel(title_full, self)
-        title_lbl.setObjectName("SceneJumpTitle")
-        title_lbl.setMinimumWidth(0)
-        title_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        title_lbl.setToolTip(title_full)
-        lay.addWidget(title_lbl, 1)
-
-        if is_collapsed:
-            col_lbl = QLabel(tr("editor.scene_jump_collapsed_tag"), self)
-            col_lbl.setObjectName("SceneJumpCollapsedTag")
-            lay.addWidget(col_lbl, 0)
-
-        cnt_lbl = QLabel(tr("scene.block_count", count=child_count), self)
-        cnt_lbl.setObjectName("SceneJumpMeta")
-        lay.addWidget(cnt_lbl, 0)
-
-        self._title_lbl = title_lbl
-        self._title_full = title_full
-        self._cnt_lbl = cnt_lbl
-
-    def _update_elided_title(self) -> None:
-        if self._title_lbl.width() > 0:
-            elided = self._title_lbl.fontMetrics().elidedText(
-                self._title_full, Qt.TextElideMode.ElideRight, max(24, self._title_lbl.width())
-            )
-            self._title_lbl.setText(elided)
-
-    def resizeEvent(self, event) -> None:  # type: ignore[override]
-        super().resizeEvent(event)
-        self._update_elided_title()
-
-    def mousePressEvent(self, event: QMouseEvent) -> None:  # type: ignore[override]
-        event.accept()
-
-    def mouseReleaseEvent(self, event: QMouseEvent) -> None:  # type: ignore[override]
-        if event.button() == Qt.MouseButton.LeftButton:
-            self.clicked.emit(self.block_id)
-            event.accept()
-            return
-        super().mouseReleaseEvent(event)
-
-
-class _SceneJumpOverlay(PersistentOverlay):
-    """Agent-style screenshot-safe floating scene directory & jump popover."""
-
-    scene_selected = Signal(str)
-    toggle_collapse_all_requested = Signal()
-
-    def __init__(self, host_window: QWidget, anchor: QWidget) -> None:
-        super().__init__(host_window, anchor=anchor)
-        self._auto_destroy_on_close = True
-        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
-        self._items: List[Tuple[str, str, str, str, int, bool, bool]] = []
-        self._rows: List[_SceneJumpRow] = []
-
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(8, 6, 8, 10)
-        outer.setSpacing(0)
-
-        self._surface = QFrame(self)
-        self._surface.setObjectName("SceneJumpPopup")
-
-        surf_lay = QVBoxLayout(self._surface)
-        surf_lay.setContentsMargins(10, 9, 10, 9)
-        surf_lay.setSpacing(7)
-
-        hdr = QHBoxLayout()
-        hdr.setContentsMargins(2, 0, 0, 0)
-        hdr.setSpacing(6)
-        self._title_lbl = QLabel(self._surface)
-        self._title_lbl.setStyleSheet("font-size: 12.5px; font-weight: 700;")
-        hdr.addWidget(self._title_lbl, 1)
-
-        self._toggle_all_btn = QToolButton(self._surface)
-        self._toggle_all_btn.setObjectName("SceneJumpToggleBtn")
-        self._toggle_all_btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-        self._toggle_all_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._toggle_all_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self._toggle_all_btn.clicked.connect(self.toggle_collapse_all_requested.emit)
-        hdr.addWidget(self._toggle_all_btn, 0)
-        surf_lay.addLayout(hdr)
-
-        self.search_edit = QLineEdit(self._surface)
-        self.search_edit.setObjectName("SceneJumpSearch")
-        self.search_edit.setClearButtonEnabled(True)
-        self.search_edit.textChanged.connect(self._rebuild_rows)
-        surf_lay.addWidget(self.search_edit)
-
-        self._scroll = QScrollArea(self._surface)
-        self._scroll.setObjectName("TransparentScroll")
-        self._scroll.setWidgetResizable(True)
-        self._scroll.setFrameShape(QFrame.Shape.NoFrame)
-        self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-
-        self._host = QWidget(self._scroll)
-        self._host.setObjectName("TransparentHost")
-        self._rows_lay = QVBoxLayout(self._host)
-        self._rows_lay.setContentsMargins(1, 1, 1, 1)
-        self._rows_lay.setSpacing(4)
-        self._rows_lay.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
-        self._scroll.setWidget(self._host)
-        surf_lay.addWidget(self._scroll, 1)
-
-        outer.addWidget(self._surface)
-
-    def paintEvent(self, event) -> None:  # type: ignore[override]
-        painter = QPainter(self)
-        self._paint_soft_shadow(painter, self._surface, radius=float(theme_manager.scaled(12, 8)))
-        painter.end()
-        super().paintEvent(event)
-
-    def populate(
-        self,
-        items: List[Tuple[str, str, str, str, int, bool, bool]],
-        all_collapsed: bool,
-        anchor: QWidget,
-    ) -> None:
-        self._items = list(items)
-        self._title_lbl.setText(tr("editor.scene_jump_title", count=len(items)))
-        self.search_edit.setPlaceholderText(tr("editor.scene_jump_search"))
-        self.search_edit.setVisible(len(items) >= 5)
-
-        p = theme_manager.palette
-        ic_sz = theme_manager.scaled(12, 10)
-        self._toggle_all_btn.setIconSize(QSize(ic_sz, ic_sz))
-        self._toggle_all_btn.setIcon(
-            get_icon("unfold_all" if all_collapsed else "fold_all", p.text_secondary, ic_sz, self)
-        )
-        self._toggle_all_btn.setText(
-            f" {tr('editor.expand_all_scenes' if all_collapsed else 'editor.collapse_all_scenes')}"
-        )
-
-        self._rebuild_rows(self.search_edit.text(), anchor=anchor)
-
-    def _clear_rows(self) -> None:
-        while self._rows_lay.count():
-            it = self._rows_lay.takeAt(0)
-            w = it.widget()
-            if w is not None:
-                w.hide()
-                w.setParent(None)
-                w.deleteLater()
-        self._rows.clear()
-
-    def _rebuild_rows(self, query: str = "", anchor: Optional[QWidget] = None) -> None:
-        self._clear_rows()
-        q = (query or "").strip().lower()
-        filtered = [
-            item
-            for item in self._items
-            if not q
-            or q in item[1].lower()
-            or q in item[2].lower()
-            or q in item[3].lower()
-        ]
-        if not filtered:
-            empty = QLabel(tr("editor.scene_jump_empty"), self._host)
-            empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            empty.setStyleSheet(
-                f"color: {theme_manager.palette.text_muted}; font-size: 12px; padding: 14px;"
-            )
-            empty.show()
-            self._rows_lay.addWidget(empty)
-        else:
-            for bid, code, loc, tm, cnt, is_act, is_col in filtered:
-                row = _SceneJumpRow(
-                    bid, code, loc, tm, cnt, is_act, is_col, parent=self._host
-                )
-                row.clicked.connect(self._on_pick)
-                row.show()
-                self._rows_lay.addWidget(row)
-                self._rows.append(row)
-
-        self._rows_lay.invalidate()
-        self._rows_lay.activate()
-        self._host.adjustSize()
-
-        target_w = theme_manager.scaled(420, 310)
-        if self._host_window is not None and self._host_window.width() > 0:
-            target_w = min(target_w, max(280, self._host_window.width() - 90))
-        extra_h = theme_manager.scaled(86, 72) if self.search_edit.isVisible() else theme_manager.scaled(48, 40)
-        row_h_est = theme_manager.scaled(36, 30)
-        rows_h = sum(max(r.sizeHint().height(), row_h_est) for r in self._rows) + max(0, len(self._rows) - 1) * 4 + 8
-        if not self._rows:
-            rows_h = 54
-        max_h = theme_manager.scaled(440, 340)
-        target_h = max(124, min(max_h, rows_h + extra_h + 24))
-        need_scroll = (rows_h + extra_h + 24) > max_h
-        host_w = max(140, target_w - 22 - (12 if need_scroll else 2))
-        self._host.setFixedWidth(host_w)
-        self._surface.setFixedSize(target_w, target_h)
-        self.adjustSize()
-        self.position_beside_anchor(anchor or self._anchor_widget)
-        for r in self._rows:
-            r._update_elided_title()
-
-    def position_beside_anchor(self, anchor: Optional[QWidget]) -> None:
-        if anchor is None or self._host_window is None:
-            return
-        self._anchor_widget = anchor
-        self._position_widget = anchor
-        win_rect = self._host_window.rect()
-        a_tl = anchor.mapTo(self._host_window, QPoint(0, 0))
-        a_br = anchor.mapTo(self._host_window, QPoint(anchor.width(), anchor.height()))
-        gap = theme_manager.scaled(10, 6)
-        pad = 10
-
-        x = a_tl.x() - self.width() - gap
-        if x < pad:
-            x = max(pad, min(win_rect.width() - self.width() - pad, a_br.x() - self.width()))
-        y = a_br.y() - self.height() + 8
-        y = max(pad, min(win_rect.height() - self.height() - pad, y))
-        self.move(int(x), int(y))
-        self._register_overlay()
-        self.show()
-        self.raise_()
-
-    def _on_pick(self, block_id: str) -> None:
-        self.dismiss_tree()
-        self.scene_selected.emit(block_id)
-
-
-class _SceneGroupCard(QFrame):
-    """Elevated floating container card wrapping a scene header and all its child blocks."""
-
-    collapse_toggled = Signal(str)
-    add_in_scene_requested = Signal(str, str)  # (scene_block_id, block_type)
-    blank_clicked = Signal()
-
-    def __init__(
-        self,
-        scene_card: BlockCard,
-        collapsed: bool = False,
-        parent: Optional[QWidget] = None,
-    ) -> None:
-        super().__init__(parent)
-        self.scene_block_id = scene_card.block.id
-        self.scene_card = scene_card
-        self.child_cards: List[BlockCard] = []
-        self._collapsed = not bool(collapsed)
-        self._hovered = False
-        self._scene_active = False
-        self._dialogue_only = False
-
-        self.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
-        self.setObjectName("SceneGroupCard")
-        self.setProperty("active", "false")
-        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
-
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(0, 0, 0, 0)
-        outer.setSpacing(0)
-
-        self.header_frame = QFrame(self)
-        self.header_frame.setObjectName("SceneGroupHeader")
-        self.header_frame.setProperty("collapsed", "true" if collapsed else "false")
-        self._header_layout = QHBoxLayout(self.header_frame)
-        self._header_layout.setContentsMargins(8, 3, 10, 3)
-        self._header_layout.setSpacing(4)
-
-        self.collapse_btn = HoverIconButton(
-            "chevron_right" if collapsed else "chevron_down",
-            size=14,
-            normal_color_attr="text_secondary",
-            hover_color_attr="accent",
-            parent=self.header_frame,
-        )
-        self.collapse_btn.clicked.connect(lambda: self.collapse_toggled.emit(self.scene_block_id))
-        self._header_layout.addWidget(self.collapse_btn, 0, Qt.AlignmentFlag.AlignVCenter)
-
-        self._header_layout.addWidget(self.scene_card, 1)
-
-        self.count_lbl = QLabel(self.header_frame)
-        self.count_lbl.setObjectName("SceneGroupCount")
-        self.count_lbl.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
-        self._header_layout.addWidget(self.count_lbl, 0, Qt.AlignmentFlag.AlignVCenter)
-
-        outer.addWidget(self.header_frame)
-
-        self.body_widget = QWidget(self)
-        self.body_widget.setObjectName("TransparentHost")
-        self.body_layout = QVBoxLayout(self.body_widget)
-        self.body_layout.setContentsMargins(12, 10, 12, 8)
-        self.body_layout.setSpacing(8)
-
-        self._cards_col = QVBoxLayout()
-        self._cards_col.setContentsMargins(0, 0, 0, 0)
-        self._cards_col.setSpacing(7)
-        self.body_layout.addLayout(self._cards_col)
-
-        self.empty_lbl = QLabel(self.body_widget)
-        self.empty_lbl.setObjectName("SceneGroupEmpty")
-        self.empty_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.empty_lbl.setWordWrap(True)
-        self.body_layout.addWidget(self.empty_lbl)
-
-        # Quiet per-scene quick-add row (retained height avoids hover jitter)
-        self.quick_add_bar = QFrame(self.body_widget)
-        self.quick_add_bar.setObjectName("SceneQuickAddBar")
-        qa_sp = self.quick_add_bar.sizePolicy()
-        qa_sp.setRetainSizeWhenHidden(True)
-        self.quick_add_bar.setSizePolicy(qa_sp)
-        qa_lay = QHBoxLayout(self.quick_add_bar)
-        qa_lay.setContentsMargins(2, 2, 2, 0)
-        qa_lay.setSpacing(6)
-        self._qa_specs = (
-            ("dialogue", "editor.add_dialogue"),
-            ("action", "editor.add_action"),
-            ("camera", "editor.add_camera"),
-            ("composition", "editor.add_composition"),
-            ("body", "editor.add_body"),
-        )
-        self._qa_buttons: Dict[str, QToolButton] = {}
-        for btype, _key in self._qa_specs:
-            btn = QToolButton(self.quick_add_bar)
-            btn.setObjectName("SceneQuickAddBtn")
-            btn.setCursor(Qt.CursorShape.PointingHandCursor)
-            btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-            btn.clicked.connect(
-                lambda _checked=False, t=btype: self.add_in_scene_requested.emit(self.scene_block_id, t)
-            )
-            qa_lay.addWidget(btn)
-            self._qa_buttons[btype] = btn
-        qa_lay.addStretch(1)
-        self.body_layout.addWidget(self.quick_add_bar)
-
-        outer.addWidget(self.body_widget)
-        self.apply_scale()
-        self.retranslate_ui()
-        self.set_collapsed(collapsed)
-        self._update_quick_add_visibility()
-
-    @property
-    def is_collapsed(self) -> bool:
-        return self._collapsed
-
-    def _update_quick_add_visibility(self) -> None:
-        show = (
-            (self._hovered or self._scene_active or len(self.child_cards) == 0)
-            and not self._collapsed
-            and not self._dialogue_only
-        )
-        self.quick_add_bar.setVisible(show)
-
-    def enterEvent(self, event) -> None:  # type: ignore[override]
-        self._hovered = True
-        self.scene_card.set_parent_hovered(True)
-        self._update_quick_add_visibility()
-        super().enterEvent(event)
-
-    def leaveEvent(self, event) -> None:  # type: ignore[override]
-        self._hovered = False
-        self.scene_card.set_parent_hovered(False)
-        self._update_quick_add_visibility()
-        super().leaveEvent(event)
-
-    def mousePressEvent(self, event: QMouseEvent) -> None:  # type: ignore[override]
-        if event.button() == Qt.MouseButton.LeftButton:
-            pos = event.position().toPoint()
-            hit = self.childAt(pos)
-            # Only treat clicks directly on scene blank space as deselecting
-            is_inside_card_or_qa = False
-            w = hit
-            while w is not None and w is not self:
-                if isinstance(w, BlockCard) or w is self.quick_add_bar:
-                    is_inside_card_or_qa = True
-                    break
-                w = w.parentWidget()
-            if not is_inside_card_or_qa:
-                self.blank_clicked.emit()
-        super().mousePressEvent(event)
-
-    def add_child_card(self, card: BlockCard) -> None:
-        self.child_cards.append(card)
-        self._cards_col.addWidget(card)
-
-    def sync_children(self, target_cards: List[BlockCard]) -> None:
-        """Incrementally align _cards_col with target_cards without touching unchanged siblings."""
-        if self.child_cards == target_cards:
-            return
-        target_set = set(target_cards)
-        for i in range(self._cards_col.count() - 1, -1, -1):
-            item = self._cards_col.itemAt(i)
-            w = item.widget() if item is not None else None
-            if w is not None and w not in target_set:
-                self._cards_col.removeWidget(w)
-        for idx, card in enumerate(target_cards):
-            cur = self._cards_col.itemAt(idx).widget() if idx < self._cards_col.count() else None
-            if cur is card:
-                continue
-            self._cards_col.insertWidget(idx, card)
-        self.child_cards = list(target_cards)
-
-    def detach_all_cards(self, target_parent: QWidget) -> None:
-        self._header_layout.removeWidget(self.scene_card)
-        self.scene_card.set_parent_hovered(False)
-        self.scene_card.setParent(target_parent)
-        for child in self.child_cards:
-            self._cards_col.removeWidget(child)
-            child.setParent(target_parent)
-        self.child_cards.clear()
-
-    def set_collapsed(self, collapsed: bool) -> None:
-        collapsed = bool(collapsed)
-        if self._collapsed == collapsed:
-            return
-        self._collapsed = collapsed
-        self.collapse_btn.set_icon_name("chevron_right" if self._collapsed else "chevron_down")
-        self.collapse_btn.setToolTip(
-            tr("scene.expand_tip") if self._collapsed else tr("scene.collapse_tip")
-        )
-        self.header_frame.setProperty("collapsed", "true" if self._collapsed else "false")
-        self.header_frame.style().unpolish(self.header_frame)
-        self.header_frame.style().polish(self.header_frame)
-        self.body_widget.setVisible(not self._collapsed)
-        self._update_quick_add_visibility()
-
-    def set_active_highlight(self, active: bool) -> None:
-        self._scene_active = bool(active)
-        val = "true" if self._scene_active else "false"
-        if self.property("active") != val:
-            self.setProperty("active", val)
-            self.style().unpolish(self)
-            self.style().polish(self)
-        self._update_quick_add_visibility()
-
-    def update_meta(self, visible_count: int, total_count: int, dialogue_only: bool) -> None:
-        self._dialogue_only = dialogue_only
-        shown = visible_count if dialogue_only else total_count
-        self.count_lbl.setText(tr("scene.block_count", count=shown))
-        self.empty_lbl.setVisible(total_count == 0 and not dialogue_only and not self._collapsed)
-        self._update_quick_add_visibility()
-
-    def apply_scale(self) -> None:
-        s = theme_manager.scaled
-        self._header_layout.setContentsMargins(s(8, 5), s(3, 2), s(10, 6), s(3, 2))
-        self._header_layout.setSpacing(s(4, 2))
-        self.body_layout.setContentsMargins(s(12, 8), s(10, 6), s(12, 8), s(6, 4))
-        self.body_layout.setSpacing(s(6, 4))
-        self._cards_col.setSpacing(s(7, 5))
-
-    def retranslate_ui(self) -> None:
-        self.empty_lbl.setText(tr("scene.empty_hint"))
-        self.collapse_btn.setToolTip(
-            tr("scene.expand_tip") if self._collapsed else tr("scene.collapse_tip")
-        )
-        self.count_lbl.setText(tr("scene.block_count", count=len(self.child_cards)))
-        for btype, key in self._qa_specs:
-            self._qa_buttons[btype].setText(f"+ {tr(key)}")
-
-    def dispose(self) -> None:
-        self.collapse_btn.dispose()
+__all__ = [
+    "EditorCanvas",
+    "FindReplaceBar",
+    "_AddBlockBar",
+    "_AssetStrip",
+    "_AssetThumbButton",
+    "_FloatingScrollNav",
+    "_SceneGroupCard",
+    "_SceneJumpOverlay",
+    "_SceneJumpRow",
+]
 
 
 class EditorCanvas(QWidget):
@@ -934,6 +114,8 @@ class EditorCanvas(QWidget):
         self._popup_trigger_start: int = 0
         self._popup_trigger_end: int = 0
         self._suppress_triggers = False
+        self._search_matches: List[Tuple[str, str, int, int]] = []
+        self._search_index: int = -1
 
         self._reflow_timer = QTimer(self)
         self._reflow_timer.setSingleShot(True)
@@ -1020,6 +202,20 @@ class EditorCanvas(QWidget):
         sh_outer.addWidget(self._sticky_inner, 0)
         sh_outer.addStretch(1)
         outer_root.addWidget(self._sticky_header)
+
+        # Collapsible Find & Replace bar (Ctrl+F / Ctrl+H)
+        self._find_bar = FindReplaceBar(self)
+        self._find_bar.mode_changed.connect(self._on_find_mode_changed)
+        self._find_bar.query_changed.connect(self._on_find_query_changed)
+        self._find_bar.char_query_changed.connect(self._on_find_char_query_changed)
+        self._find_bar.find_next_requested.connect(self.find_next_match)
+        self._find_bar.find_prev_requested.connect(self.find_prev_match)
+        self._find_bar.replace_one_requested.connect(self.replace_current_match)
+        self._find_bar.replace_all_requested.connect(self.replace_all_matches)
+        self._find_bar.char_replace_one_requested.connect(self.replace_current_char_match)
+        self._find_bar.char_replace_all_requested.connect(self.replace_all_char_matches)
+        self._find_bar.closed.connect(self._on_find_bar_closed)
+        outer_root.addWidget(self._find_bar)
 
         # Scrollable script flow below sticky header
         self._scroll = QScrollArea(self)
@@ -1697,6 +893,7 @@ class EditorCanvas(QWidget):
     def _on_scale_changed(self, *_: object) -> None:
         self._asset_strip.apply_theme()
         self._add_bar.apply_theme()
+        self._find_bar.apply_theme()
         self._floating_scroll_nav.apply_theme()
         self._scene_groups_layout.setSpacing(theme_manager.scaled(14, 10))
         self._pre_scene_layout.setSpacing(theme_manager.scaled(5, 3))
@@ -1904,7 +1101,349 @@ class EditorCanvas(QWidget):
         self._last_reflow_width = -1
         self._update_flow_width()
         self._refresh_add_bar_hint()
+        if hasattr(self, "_find_bar"):
+            self._find_bar.set_characters(project.characters, self._resolve_image_path)
+            if self._find_bar.isVisible():
+                self._recompute_search_matches(jump_to_current=False)
         QTimer.singleShot(0, self._perform_reflow)
+
+    # ---- Script-Wide Find & Replace (Ctrl+F / Ctrl+H) ----
+
+    def _clear_all_search_highlights(self) -> None:
+        for card in self._cards:
+            card.clear_search_highlight()
+
+    def _owning_scene_id_for_block(self, block_id: str) -> Optional[str]:
+        if self._project is None:
+            return None
+        current_scene_id: Optional[str] = None
+        for b in self._project.blocks:
+            if b.type == "scene":
+                current_scene_id = b.id
+            if b.id == block_id:
+                return current_scene_id
+        return None
+
+    def open_find_bar(self, with_replace: bool = False, mode: Optional[str] = None) -> None:
+        initial = ""
+        if self._active_block_id and self._active_block_id in self._cards_by_id:
+            card = self._cards_by_id[self._active_block_id]
+            if card.text_edit is not None and card.text_edit.hasFocus():
+                sel = card.text_edit.textCursor().selectedText()
+                if sel and "\u2029" not in sel and "\ufffc" not in sel and len(sel) <= 64:
+                    initial = sel
+            else:
+                for le in (card.scene_location_edit, card.scene_time_edit, card.emotion_edit):
+                    if le is not None and le.hasFocus() and le.selectedText():
+                        initial = le.selectedText()[:64]
+                        break
+        if self._project is not None:
+            self._find_bar.set_characters(self._project.characters, self._resolve_image_path)
+        self._find_bar.open_bar(with_replace=with_replace, initial_query=initial, mode=mode)
+
+    def close_find_bar(self) -> None:
+        self._find_bar.close_bar()
+
+    def _on_find_bar_closed(self) -> None:
+        self._search_matches.clear()
+        self._search_index = -1
+        self._clear_all_search_highlights()
+
+    def _on_find_mode_changed(self, _mode: str) -> None:
+        self._search_index = 0
+        self._recompute_search_matches(jump_to_current=True)
+
+    def _on_find_query_changed(self, _query: str, _case_sensitive: bool) -> None:
+        self._recompute_search_matches(jump_to_current=True)
+
+    def _on_find_char_query_changed(self, _char_id: str, _include_all: bool) -> None:
+        self._search_index = 0
+        self._recompute_search_matches(jump_to_current=True)
+
+    def _recompute_search_matches(self, jump_to_current: bool = True) -> List[Tuple[str, str, int, int]]:
+        self._clear_all_search_highlights()
+        self._search_matches.clear()
+        if self._project is None:
+            self._search_index = -1
+            self._find_bar.set_match_status(-1, 0)
+            return []
+
+        if self._find_bar.mode() == "character":
+            src_id = self._find_bar.selected_source_char_id()
+            include_all = self._find_bar.include_all_char_slots()
+            if not src_id:
+                self._search_index = -1
+                self._find_bar.set_match_status(-1, 0)
+                return []
+            for blk in self._project.blocks:
+                if self._dialogue_only and blk.type != "dialogue":
+                    continue
+                if include_all and blk.type == "dialogue" and blk.character_id == src_id:
+                    self._search_matches.append((blk.id, "speaker", 0, 0))
+                if include_all and composition_spec_uses_char(blk.composition_spec, src_id):
+                    self._search_matches.append((blk.id, "composition", 0, 0))
+                for s, e in find_pill_matches_by_char_id(blk.content, src_id):
+                    self._search_matches.append((blk.id, "content", s, e))
+        else:
+            query = self._find_bar.query()
+            case_sensitive = self._find_bar.case_sensitive()
+            if not query:
+                self._search_index = -1
+                self._find_bar.set_match_status(-1, 0)
+                return []
+            cmap = {c.id: c for c in self._project.characters}
+            for blk in self._project.blocks:
+                if self._dialogue_only and blk.type != "dialogue":
+                    continue
+                if blk.type == "scene":
+                    for fname, txt in (("scene_location", blk.scene_location), ("scene_time", blk.scene_time)):
+                        for s, e in find_text_matches_safe(txt, query, case_sensitive):
+                            self._search_matches.append((blk.id, fname, s, e))
+                else:
+                    if blk.type == "dialogue":
+                        for s, e in find_text_matches_safe(blk.emotion, query, case_sensitive):
+                            self._search_matches.append((blk.id, "emotion", s, e))
+                    for s, e, _kind in find_text_and_pill_matches(blk.content, query, case_sensitive, cmap):
+                        self._search_matches.append((blk.id, "content", s, e))
+
+        total = len(self._search_matches)
+        if total == 0:
+            self._search_index = -1
+            self._find_bar.set_match_status(-1, 0)
+            return []
+
+        if self._search_index < 0 or self._search_index >= total:
+            self._search_index = 0
+        self._find_bar.set_match_status(self._search_index, total)
+        if jump_to_current:
+            self._focus_current_search_match()
+        return list(self._search_matches)
+
+    def _focus_current_search_match(self) -> None:
+        if self._search_index < 0 or self._search_index >= len(self._search_matches):
+            return
+        block_id, field_name, start, end = self._search_matches[self._search_index]
+        scene_id = self._owning_scene_id_for_block(block_id)
+        if scene_id and scene_id in self._collapsed_scenes:
+            self._collapsed_scenes.discard(scene_id)
+            self.apply_view_filters()
+            self._update_floating_scroll_nav()
+        self._clear_all_search_highlights()
+        card = self._cards_by_id.get(block_id)
+        if card is None:
+            return
+        self.set_active_block(block_id)
+        card.highlight_search_match(field_name, start, end)
+        self.ensureWidgetVisible(card, 0, 48)
+        self._find_bar.set_match_status(self._search_index, len(self._search_matches))
+
+    def find_next_match(self) -> None:
+        if not self._search_matches:
+            self._recompute_search_matches(jump_to_current=True)
+            return
+        self._search_index = (self._search_index + 1) % len(self._search_matches)
+        self._focus_current_search_match()
+
+    def find_prev_match(self) -> None:
+        if not self._search_matches:
+            self._recompute_search_matches(jump_to_current=True)
+            return
+        self._search_index = (self._search_index - 1) % len(self._search_matches)
+        self._focus_current_search_match()
+
+    def _get_block_field_text(self, blk: ScriptBlock, field_name: str) -> str:
+        if field_name == "scene_location":
+            return blk.scene_location
+        if field_name == "scene_time":
+            return blk.scene_time
+        if field_name == "emotion":
+            return blk.emotion
+        return blk.content
+
+    def _set_block_field_text(self, blk: ScriptBlock, field_name: str, val: str) -> None:
+        if field_name == "scene_location":
+            blk.scene_location = val
+        elif field_name == "scene_time":
+            blk.scene_time = val
+        elif field_name == "emotion":
+            blk.emotion = val
+        else:
+            blk.content = val
+
+    def replace_current_match(self, replacement: str) -> bool:
+        if self._project is None or not self._search_matches:
+            return False
+        if self._search_index < 0 or self._search_index >= len(self._search_matches):
+            return False
+        block_id, field_name, start, end = self._search_matches[self._search_index]
+        blk = next((b for b in self._project.blocks if b.id == block_id), None)
+        if blk is None:
+            return False
+        cmap = {c.id: c for c in self._project.characters}
+        eff_rep = (
+            resolve_replacement_for_text_mode(replacement, cmap)
+            if field_name == "content"
+            else replacement
+        )
+        old_val = self._get_block_field_text(blk, field_name)
+        new_val = replace_spans_in_raw(old_val, [(start, end)], eff_rep)
+        if new_val == old_val:
+            return False
+        self.before_structural_change.emit()
+        self._suppress_triggers = True
+        try:
+            self._set_block_field_text(blk, field_name, new_val)
+            card = self._cards_by_id.get(block_id)
+            if card is not None:
+                card.reload_field_from_block(field_name)
+        finally:
+            self._suppress_triggers = False
+        self.project_modified.emit()
+        self._recompute_search_matches(jump_to_current=True)
+        return True
+
+    def replace_all_matches(self, replacement: str) -> int:
+        if self._project is None or not self._search_matches:
+            return 0
+        grouped: Dict[Tuple[str, str], List[Tuple[int, int]]] = {}
+        for block_id, field_name, start, end in self._search_matches:
+            grouped.setdefault((block_id, field_name), []).append((start, end))
+        if not grouped:
+            return 0
+        total_replaced = len(self._search_matches)
+        bmap = {b.id: b for b in self._project.blocks}
+        cmap = {c.id: c for c in self._project.characters}
+        content_rep = resolve_replacement_for_text_mode(replacement, cmap)
+        self.before_structural_change.emit()
+        self._suppress_triggers = True
+        try:
+            for (block_id, field_name), spans in grouped.items():
+                blk = bmap.get(block_id)
+                if blk is None:
+                    continue
+                eff_rep = content_rep if field_name == "content" else replacement
+                old_val = self._get_block_field_text(blk, field_name)
+                new_val = replace_spans_in_raw(old_val, spans, eff_rep)
+                self._set_block_field_text(blk, field_name, new_val)
+                card = self._cards_by_id.get(block_id)
+                if card is not None:
+                    card.reload_field_from_block(field_name)
+        finally:
+            self._suppress_triggers = False
+        self.project_modified.emit()
+        self._search_index = 0
+        self._recompute_search_matches(jump_to_current=True)
+        return total_replaced
+
+    def replace_current_char_match(self, dst_id: str) -> bool:
+        src_id = self._find_bar.selected_source_char_id()
+        if (
+            self._project is None
+            or not self._search_matches
+            or not src_id
+            or not dst_id
+            or src_id == dst_id
+        ):
+            return False
+        if self._search_index < 0 or self._search_index >= len(self._search_matches):
+            return False
+        block_id, field_name, start, end = self._search_matches[self._search_index]
+        blk = next((b for b in self._project.blocks if b.id == block_id), None)
+        if blk is None:
+            return False
+        self.before_structural_change.emit()
+        self._suppress_triggers = True
+        changed = False
+        try:
+            card = self._cards_by_id.get(block_id)
+            if field_name == "speaker" and blk.type == "dialogue" and blk.character_id == src_id:
+                blk.character_id = dst_id
+                changed = True
+                if card is not None:
+                    card.refresh_character_display(refresh_pills=False)
+            elif field_name == "composition":
+                new_spec, spec_changed = replace_char_in_composition_spec(
+                    blk.composition_spec, src_id, dst_id
+                )
+                if spec_changed:
+                    blk.composition_spec = new_spec
+                    changed = True
+                    if card is not None:
+                        card.refresh_composition_thumb()
+            elif field_name == "content":
+                new_val = replace_spans_in_raw(blk.content, [(start, end)], f"[[ref:{dst_id}]]")
+                if new_val != blk.content:
+                    blk.content = new_val
+                    changed = True
+                    if card is not None:
+                        card.reload_field_from_block("content")
+        finally:
+            self._suppress_triggers = False
+        if not changed:
+            return False
+        self.apply_view_filters()
+        self.project_modified.emit()
+        self._recompute_search_matches(jump_to_current=True)
+        return True
+
+    def replace_all_char_matches(self, dst_id: str) -> int:
+        src_id = self._find_bar.selected_source_char_id()
+        if (
+            self._project is None
+            or not self._search_matches
+            or not src_id
+            or not dst_id
+            or src_id == dst_id
+        ):
+            return 0
+        bmap = {b.id: b for b in self._project.blocks}
+        pill_spans: Dict[str, List[Tuple[int, int]]] = {}
+        speaker_ids: List[str] = []
+        comp_ids: List[str] = []
+        for block_id, field_name, start, end in self._search_matches:
+            if field_name == "speaker":
+                speaker_ids.append(block_id)
+            elif field_name == "composition":
+                comp_ids.append(block_id)
+            elif field_name == "content":
+                pill_spans.setdefault(block_id, []).append((start, end))
+
+        total_replaced = len(self._search_matches)
+        self.before_structural_change.emit()
+        self._suppress_triggers = True
+        try:
+            for block_id in speaker_ids:
+                blk = bmap.get(block_id)
+                if blk is not None and blk.type == "dialogue":
+                    blk.character_id = dst_id
+                    card = self._cards_by_id.get(block_id)
+                    if card is not None:
+                        card.refresh_character_display(refresh_pills=False)
+            for block_id in comp_ids:
+                blk = bmap.get(block_id)
+                if blk is not None:
+                    new_spec, spec_changed = replace_char_in_composition_spec(
+                        blk.composition_spec, src_id, dst_id
+                    )
+                    if spec_changed:
+                        blk.composition_spec = new_spec
+                        card = self._cards_by_id.get(block_id)
+                        if card is not None:
+                            card.refresh_composition_thumb()
+            for block_id, spans in pill_spans.items():
+                blk = bmap.get(block_id)
+                if blk is not None:
+                    blk.content = replace_spans_in_raw(blk.content, spans, f"[[ref:{dst_id}]]")
+                    card = self._cards_by_id.get(block_id)
+                    if card is not None:
+                        card.reload_field_from_block("content")
+        finally:
+            self._suppress_triggers = False
+        self.apply_view_filters()
+        self.project_modified.emit()
+        self._search_index = 0
+        self._recompute_search_matches(jump_to_current=True)
+        return total_replaced
 
     def add_block(
         self,
@@ -2438,6 +1977,8 @@ class EditorCanvas(QWidget):
     def refresh_character_bindings(self) -> None:
         if self._project is not None:
             self._asset_strip.set_characters(self._project.characters)
+            if hasattr(self, "_find_bar"):
+                self._find_bar.set_characters(self._project.characters, self._resolve_image_path)
         for card in self._cards:
             card.refresh_character_display()
         self.apply_view_filters()
@@ -2558,6 +2099,7 @@ class EditorCanvas(QWidget):
         self._filter_clear_btn.setText(tr("filter.clear"))
         self._asset_strip.retranslate_ui()
         self._add_bar.retranslate_ui()
+        self._find_bar.retranslate_ui()
         self._floating_scroll_nav.retranslate_ui()
         for grp in self._scene_groups:
             grp.retranslate_ui()
@@ -2566,5 +2108,11 @@ class EditorCanvas(QWidget):
     def apply_theme(self, *_: object) -> None:
         self._asset_strip.apply_theme()
         self._add_bar.apply_theme()
+        self._find_bar.apply_theme()
         self._floating_scroll_nav.apply_theme()
         self._update_floating_scroll_nav()
+        if self._find_bar.isVisible() and 0 <= self._search_index < len(self._search_matches):
+            bid, fname, s, e = self._search_matches[self._search_index]
+            card = self._cards_by_id.get(bid)
+            if card is not None:
+                card.highlight_search_match(fname, s, e)
