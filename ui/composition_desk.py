@@ -1,27 +1,27 @@
-"""Standalone dynamic-saving Visual Composition Desk window (4-tab studio inspector)."""
+"""Standalone compact 3D Clay-Studio Composition Desk window (Blender-style controls)."""
 
 from __future__ import annotations
 
 import copy
+import math
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from PySide6.QtCore import QEvent, QPoint, QRectF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QIcon, QMouseEvent, QPainter, QPixmap
+from PySide6.QtCore import QEvent, QPoint, QRect, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QIcon, QKeySequence, QMouseEvent, QPainter, QPixmap, QShortcut, QWheelEvent
 from PySide6.QtWidgets import (
+    QApplication,
     QCheckBox,
     QFileDialog,
     QFrame,
     QGridLayout,
     QHBoxLayout,
     QLabel,
-    QLayout,
     QLineEdit,
     QPushButton,
     QScrollArea,
     QSizeGrip,
     QSizePolicy,
-    QSlider,
     QStackedWidget,
     QToolButton,
     QVBoxLayout,
@@ -29,23 +29,33 @@ from PySide6.QtWidgets import (
 )
 
 from core.composition import (
+    ACTOR_DEFAULT_COLORS,
+    ACTOR_EXPRESSION_KEYS,
+    ACTOR_FOCUS_Y,
+    ACTOR_POSE_KEYS,
     ALL_COMPOSITION_TEMPLATES,
     ASPECT_RATIOS,
-    DIAG_DIR_KEYS,
-    EXTRA_POS_KEYS,
-    FACING_KEYS,
-    FG_BLUR_KEYS,
-    FRAME_SHAPE_KEYS,
-    FRAMING_KEYS,
-    MAX_EXTRA_CHARACTERS,
-    POV_FRAME_KEYS,
-    QUICK_PRESETS,
+    DEFAULT_SUB_POSE_BY_POSE,
+    GUIDE_MODE_KEYS,
+    MAX_ACTORS,
+    MAX_PROPS,
+    PROP_KIND_KEYS,
+    SUB_POSES_BY_POSE,
+    SUB_POSE_TO_BASE,
     SWATCH_COLORS,
-    SYM_MODE_KEYS,
-    TILT_KEYS,
-    VIGNETTE_KEYS,
+    aim_camera_at,
+    apply_camera_rotation,
+    apply_camera_translation,
+    camera_to_blender_params,
+    compute_camera_basis,
     create_default_spec,
+    find_non_overlapping_actor_pos,
+    find_non_overlapping_prop_pos,
+    make_actor,
+    make_prop,
     normalize_spec,
+    prop_kind_label,
+    ray_intersect_horizontal_plane,
     serialize_composition_for_ai,
     switch_spec_template,
 )
@@ -54,31 +64,46 @@ from core.models import CharacterAsset, ScriptBlock, ScriptProject
 from ui.icons import get_icon
 from ui.theme import get_character_color, theme_manager
 from ui.widgets.avatar_label import render_avatar_pixmap
+from ui.widgets.composition_blocking_map import BlockingMapWidget
 from ui.widgets.composition_renderer import (
-    compute_interactive_anchors,
+    hit_test_3d_scene,
     paint_composition,
     render_composition_qimage,
 )
 from ui.widgets.custom_dialogs import StyledMessageDialog
 from ui.widgets.persistent_popup import PersistentMenu
+from ui.widgets.scrub_number_field import ScrubNumberField
 
-_TAB_ORDER: Tuple[str, ...] = ("framing", "background", "subject", "foreground")
+_TAB_ORDER: Tuple[str, ...] = ("camera", "actors", "props")
 
 
-class _InteractiveViewfinder(QWidget):
-    """Live aspect-aware vector viewfinder with clickable composition anchor handles."""
+class _Interactive3DViewfinder(QWidget):
+    """Aspect-aware Soft-3D viewfinder: drag actors/props on floor, orbit empty space, pan/dolly/zoom."""
 
-    anchor_clicked = Signal(str)
+    camera_changed = Signal()
+    entity_moved = Signal()
+    entity_selected = Signal(str, str)
+    interaction_started = Signal()
+    interaction_finished = Signal()
+    about_to_wheel = Signal()
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         self._spec: Dict[str, Any] = create_default_spec()
         self._characters_map: Dict[str, CharacterAsset] = {}
         self._resolve_image_path: Callable[[CharacterAsset], Optional[Path]] = lambda _c: None
-        self._hovered_anchor: Optional[str] = None
+        self._selected: Optional[Tuple[str, str]] = None
         self._last_frame_rect = QRectF()
+
+        self._drag_mode: Optional[str] = None  # "orbit" | "pan" | "entity"
+        self._drag_entity: Optional[Tuple[str, str]] = None
+        self._drag_plane_y = 0.0
+        self._drag_offset_xz = (0.0, 0.0)
+        self._hovered_entity: Optional[Tuple[str, str]] = None
+        self._last_pos = QPoint()
+
         self.setMouseTracking(True)
-        self.setMinimumSize(380, 260)
+        self.setMinimumSize(360, 240)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
 
     def set_state(
@@ -86,52 +111,202 @@ class _InteractiveViewfinder(QWidget):
         spec: Dict[str, Any],
         characters_map: Dict[str, CharacterAsset],
         resolve_image_path: Callable[[CharacterAsset], Optional[Path]],
+        selected: Optional[Tuple[str, str]] = None,
     ) -> None:
         self._spec = spec
         self._characters_map = characters_map
         self._resolve_image_path = resolve_image_path
+        self._selected = selected
         self.update()
 
-    def _hit_anchor(self, pos: QPoint) -> Optional[str]:
-        if not self._last_frame_rect.isValid():
+    def _find_entity(self, kind: str, eid: str) -> Optional[Dict[str, Any]]:
+        if kind == "actor":
+            return next((a for a in self._spec.get("actors", []) if a["id"] == eid), None)
+        if kind == "prop":
+            return next((p for p in self._spec.get("props", []) if p["id"] == eid), None)
+        return None
+
+    def _pos_to_ndc(self, pos: QPoint) -> Optional[Tuple[float, float]]:
+        fr = self._last_frame_rect
+        if not fr.isValid() or fr.width() < 2.0 or fr.height() < 2.0:
             return None
-        anchors = compute_interactive_anchors(self._spec, self._last_frame_rect)
-        px, py = float(pos.x()), float(pos.y())
-        best: Optional[Tuple[str, float]] = None
-        for key, pt, _lbl in anchors:
-            dist = ((pt.x() - px) ** 2 + (pt.y() - py) ** 2) ** 0.5
-            if dist <= 22.0 and (best is None or dist < best[1]):
-                best = (key, dist)
-        return best[0] if best else None
+        ndc_x = ((float(pos.x()) - fr.x()) / fr.width()) * 2.0 - 1.0
+        ndc_y = 1.0 - ((float(pos.y()) - fr.y()) / fr.height()) * 2.0
+        return (ndc_x, ndc_y)
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:  # type: ignore[override]
+        pos = event.position().toPoint()
+        self._last_pos = pos
+        if event.button() in (Qt.MouseButton.RightButton, Qt.MouseButton.MiddleButton) or (
+            event.button() == Qt.MouseButton.LeftButton
+            and (event.modifiers() & Qt.KeyboardModifier.ShiftModifier)
+        ):
+            self._drag_mode = "pan"
+            self.interaction_started.emit()
+            self.setCursor(Qt.CursorShape.SizeAllCursor)
+            event.accept()
+            return
+
+        if event.button() == Qt.MouseButton.LeftButton:
+            hit = hit_test_3d_scene(self._spec, self._last_frame_rect, event.position())
+            if hit is not None:
+                kind, eid = hit
+                ent = self._find_entity(kind, eid)
+                if ent is not None:
+                    self._drag_mode = "entity"
+                    self._drag_entity = hit
+                    self._selected = hit
+                    self.interaction_started.emit()
+                    self.entity_selected.emit(kind, eid)
+                    if kind == "actor":
+                        base_y = 0.30 if ent.get("pose") == "lying" else 0.85
+                        self._drag_plane_y = base_y * float(ent.get("scale", 1.0))
+                    else:
+                        self._drag_plane_y = float(ent.get("y", 0.0)) + float(ent.get("h", 1.0)) * 0.5
+                    ndc = self._pos_to_ndc(pos)
+                    hit_xz = None
+                    if ndc is not None:
+                        hit_xz = ray_intersect_horizontal_plane(
+                            self._spec["camera"], self._spec["aspect_ratio"], ndc[0], ndc[1], self._drag_plane_y
+                        )
+                    if hit_xz is not None:
+                        self._drag_offset_xz = (float(ent["x"]) - hit_xz[0], float(ent["z"]) - hit_xz[1])
+                    else:
+                        self._drag_offset_xz = (0.0, 0.0)
+                    self.setCursor(Qt.CursorShape.ClosedHandCursor)
+                    self.update()
+                    event.accept()
+                    return
+
+            self._drag_mode = "orbit"
+            self.interaction_started.emit()
+            self.setCursor(Qt.CursorShape.ClosedHandCursor)
+            event.accept()
+            return
+        super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event: QMouseEvent) -> None:  # type: ignore[override]
-        hit = self._hit_anchor(event.position().toPoint())
-        if hit != self._hovered_anchor:
-            self._hovered_anchor = hit
-            self.setCursor(Qt.CursorShape.PointingHandCursor if hit else Qt.CursorShape.ArrowCursor)
-            self.update()
-        super().mouseMoveEvent(event)
+        pos = event.position().toPoint()
+        if self._drag_mode is None:
+            hit = hit_test_3d_scene(self._spec, self._last_frame_rect, event.position())
+            if hit != self._hovered_entity:
+                self._hovered_entity = hit
+                self.setCursor(Qt.CursorShape.OpenHandCursor if hit else Qt.CursorShape.ArrowCursor)
+            super().mouseMoveEvent(event)
+            return
 
-    def leaveEvent(self, event) -> None:  # type: ignore[override]
-        if self._hovered_anchor is not None:
-            self._hovered_anchor = None
-            self.setCursor(Qt.CursorShape.ArrowCursor)
-            self.update()
-        super().leaveEvent(event)
+        dx = float(pos.x() - self._last_pos.x())
+        dy = float(pos.y() - self._last_pos.y())
+        self._last_pos = pos
+        if abs(dx) < 1e-3 and abs(dy) < 1e-3:
+            return
+
+        cam = self._spec["camera"]
+        if self._drag_mode == "entity" and self._drag_entity is not None:
+            kind, eid = self._drag_entity
+            ent = self._find_entity(kind, eid)
+            if ent is not None:
+                ndc = self._pos_to_ndc(pos)
+                hit_xz = None
+                if ndc is not None:
+                    hit_xz = ray_intersect_horizontal_plane(
+                        cam, self._spec["aspect_ratio"], ndc[0], ndc[1], self._drag_plane_y
+                    )
+                if hit_xz is not None:
+                    nx = hit_xz[0] + self._drag_offset_xz[0]
+                    nz = hit_xz[1] + self._drag_offset_xz[1]
+                else:
+                    basis = compute_camera_basis(cam)
+                    step = max(0.004, basis["dist"] * 0.0028)
+                    rx, _ry, rz = basis["right"]
+                    nx = float(ent["x"]) + dx * step * rx
+                    nz = float(ent["z"]) + dx * step * rz
+                if kind == "actor":
+                    ent["x"] = round(max(-5.5, min(5.5, nx)), 2)
+                    ent["z"] = round(max(-6.5, min(5.5, nz)), 2)
+                else:
+                    ent["x"] = round(max(-6.0, min(6.0, nx)), 2)
+                    ent["z"] = round(max(-7.5, min(6.5, nz)), 2)
+                self.entity_moved.emit()
+                self.update()
+            event.accept()
+            return
+
+        if self._drag_mode == "orbit":
+            vx = cam["x"] - cam["target_x"]
+            vy = cam["y"] - cam["target_y"]
+            vz = cam["z"] - cam["target_z"]
+            dist = max(0.65, math.sqrt(vx * vx + vy * vy + vz * vz))
+            azimuth = math.atan2(vx, vz) - dx * 0.0085
+            elev = math.asin(max(-0.98, min(0.98, vy / dist))) + dy * 0.0075
+            elev = max(math.radians(-42.0), min(math.radians(74.0), elev))
+            nx = cam["target_x"] + dist * math.cos(elev) * math.sin(azimuth)
+            ny = cam["target_y"] + dist * math.sin(elev)
+            nz = cam["target_z"] + dist * math.cos(elev) * math.cos(azimuth)
+            cam["x"] = round(max(-8.0, min(8.0, nx)), 2)
+            cam["y"] = round(max(0.20, min(4.50, ny)), 2)
+            cam["z"] = round(max(-8.0, min(9.0, nz)), 2)
+            self.camera_changed.emit()
+        elif self._drag_mode == "pan":
+            basis = compute_camera_basis(cam)
+            scale = max(0.0025, basis["dist"] * 0.0022)
+            rx, ry, rz = basis["right"]
+            ux, uy, uz = basis["up"]
+            shift_x = -dx * scale * rx + dy * scale * ux
+            shift_y = -dx * scale * ry + dy * scale * uy
+            shift_z = -dx * scale * rz + dy * scale * uz
+            apply_camera_translation(cam, cam["x"] + shift_x, cam["y"] + shift_y, cam["z"] + shift_z)
+            self.camera_changed.emit()
+        self.update()
+        event.accept()
 
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:  # type: ignore[override]
-        if event.button() == Qt.MouseButton.LeftButton:
-            hit = self._hit_anchor(event.position().toPoint())
-            if hit is not None:
-                self.anchor_clicked.emit(hit)
-                event.accept()
-                return
+        was_dragging = self._drag_mode is not None
+        self._drag_mode = None
+        self._drag_entity = None
+        if was_dragging:
+            self.interaction_finished.emit()
+        self.setCursor(Qt.CursorShape.OpenHandCursor if self._hovered_entity else Qt.CursorShape.ArrowCursor)
         super().mouseReleaseEvent(event)
+
+    def leaveEvent(self, event) -> None:  # type: ignore[override]
+        self._hovered_entity = None
+        if self._drag_mode is None:
+            self.setCursor(Qt.CursorShape.ArrowCursor)
+        super().leaveEvent(event)
+
+    def wheelEvent(self, event: QWheelEvent) -> None:  # type: ignore[override]
+        delta = event.angleDelta().y()
+        if delta == 0:
+            return
+        self.about_to_wheel.emit()
+        cam = self._spec["camera"]
+        if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+            step = 4 if delta > 0 else -4
+            cam["focal_mm"] = max(18, min(135, int(cam["focal_mm"]) + step))
+            self.camera_changed.emit()
+            self.update()
+            event.accept()
+            return
+
+        vx = cam["x"] - cam["target_x"]
+        vy = cam["y"] - cam["target_y"]
+        vz = cam["z"] - cam["target_z"]
+        dist = max(0.3, math.sqrt(vx * vx + vy * vy + vz * vz))
+        factor = 0.90 if delta > 0 else 1.11
+        new_dist = max(0.65, min(9.0, dist * factor))
+        ratio = new_dist / dist
+        cam["x"] = round(max(-8.0, min(8.0, cam["target_x"] + vx * ratio)), 2)
+        cam["y"] = round(max(0.20, min(4.50, cam["target_y"] + vy * ratio)), 2)
+        cam["z"] = round(max(-8.0, min(9.0, cam["target_z"] + vz * ratio)), 2)
+        self.camera_changed.emit()
+        self.update()
+        event.accept()
 
     def paintEvent(self, event) -> None:  # type: ignore[override]
         painter = QPainter(self)
         dpr = max(1.0, float(self.devicePixelRatioF()))
-        bounds = QRectF(8, 8, self.width() - 16, self.height() - 16)
+        bounds = QRectF(4, 4, self.width() - 8, self.height() - 8)
         self._last_frame_rect = paint_composition(
             painter,
             bounds,
@@ -139,10 +314,10 @@ class _InteractiveViewfinder(QWidget):
             self._characters_map,
             self._resolve_image_path,
             show_labels=True,
-            show_anchors=True,
-            hovered_anchor=self._hovered_anchor,
             dpr=dpr,
             lang=i18n.language,
+            selected_entity=self._selected,
+            is_dark=(theme_manager.theme == "dark"),
         )
         painter.end()
 
@@ -155,7 +330,7 @@ def _make_divider(parent: QWidget) -> QFrame:
     return line
 
 
-def _make_color_dot_icon(hex_color: str, filled: bool = True, size: int = 9) -> QIcon:
+def _make_color_dot_icon(hex_color: str, filled: bool = True, size: int = 8) -> QIcon:
     dpr = 2.0
     px = int(round(size * dpr))
     pm = QPixmap(px, px)
@@ -163,14 +338,14 @@ def _make_color_dot_icon(hex_color: str, filled: bool = True, size: int = 9) -> 
     painter = QPainter(pm)
     painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
     col = QColor(hex_color)
-    r = QRectF(1.2 * dpr, 1.2 * dpr, (size - 2.4) * dpr, (size - 2.4) * dpr)
+    r = QRectF(1.0 * dpr, 1.0 * dpr, (size - 2.0) * dpr, (size - 2.0) * dpr)
     if filled:
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(col)
     else:
         pen = painter.pen()
         pen.setColor(col)
-        pen.setWidthF(1.3 * dpr)
+        pen.setWidthF(1.2 * dpr)
         painter.setPen(pen)
         painter.setBrush(Qt.BrushStyle.NoBrush)
     painter.drawEllipse(r)
@@ -179,40 +354,38 @@ def _make_color_dot_icon(hex_color: str, filled: bool = True, size: int = 9) -> 
     return QIcon(pm)
 
 
-def _make_track_btn(
-    text: str,
-    parent: QWidget,
-    checked: bool = False,
-    obj_name: str = "CompTrackBtn",
-    equal_ignore: bool = True,
-) -> QToolButton:
-    btn = QToolButton(parent)
-    btn.setObjectName(obj_name)
-    btn.setText(text)
-    btn.setCheckable(True)
-    btn.setChecked(checked)
-    btn.setMinimumWidth(0)
-    btn.setMinimumHeight(theme_manager.scaled(26, 22))
-    h_pol = QSizePolicy.Policy.Ignored if equal_ignore else QSizePolicy.Policy.Preferred
-    btn.setSizePolicy(h_pol, QSizePolicy.Policy.Fixed)
-    btn.setCursor(Qt.CursorShape.PointingHandCursor)
-    btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-    return btn
-
-
 def _make_seg_track(parent: QWidget) -> Tuple[QFrame, QHBoxLayout]:
     track = QFrame(parent)
     track.setObjectName("CompSegTrack")
     track.setMinimumWidth(0)
     track.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
     lay = QHBoxLayout(track)
-    lay.setContentsMargins(3, 3, 3, 3)
+    lay.setContentsMargins(2, 2, 2, 2)
     lay.setSpacing(2)
     return track, lay
 
 
-def _make_seg_btn(text: str, parent: QWidget, checked: bool = False) -> QToolButton:
-    return _make_track_btn(text, parent, checked=checked, obj_name="CompTrackBtn", equal_ignore=True)
+def _make_track_btn(
+    text: str,
+    parent: QWidget,
+    checked: bool = False,
+    equal_ignore: bool = True,
+    min_h: int = 23,
+) -> QToolButton:
+    btn = QToolButton(parent)
+    btn.setObjectName("CompTrackBtn")
+    btn.setText(text)
+    btn.setCheckable(True)
+    btn.setChecked(checked)
+    btn.setMinimumHeight(theme_manager.scaled(min_h, max(18, min_h - 4)))
+    if equal_ignore:
+        btn.setMinimumWidth(0)
+        btn.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+    else:
+        btn.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
+    btn.setCursor(Qt.CursorShape.PointingHandCursor)
+    btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+    return btn
 
 
 def _refresh_char_button(
@@ -225,19 +398,18 @@ def _refresh_char_button(
     char = next((c for c in characters if c.id == char_id), None) if char_id else None
     dpr = max(1.0, float(owner.devicePixelRatioF()))
     if char is not None:
-        color_hex = get_character_color(char.color_key)
         pm = render_avatar_pixmap(
             resolve_image_path(char),
-            size=22,
-            radius=11,
+            size=20,
+            radius=10,
             dpr=dpr,
-            fallback_color=color_hex,
+            fallback_color=get_character_color(char.color_key),
             fallback_char=char.name or char.alias or "?",
         )
         btn.setIcon(QIcon(pm))
         btn.setText(f"  {char.name}" + (f" ({char.alias})" if char.alias else ""))
     else:
-        btn.setIcon(get_icon("user", theme_manager.palette.text_secondary, 16, owner))
+        btn.setIcon(get_icon("user", theme_manager.palette.text_secondary, 15, owner))
         btn.setText(f"  {tr('comp_desk.char_generic')}")
 
 
@@ -278,687 +450,17 @@ def _popup_char_picker(
             checked=(current_id is None),
         )
 
-    PersistentMenu.toggle_for(anchor_btn, _populate, prefer_above=False, min_width=220)
-
-
-class _ExtraCharCard(QFrame):
-    """Compact flat sub-card for an additional co-star character (B2/B3/B4) inside slot B."""
-
-    changed = Signal(int, dict)
-    removed = Signal(int)
-
-    def __init__(
-        self,
-        index: int,
-        data: Dict[str, Any],
-        characters: List[CharacterAsset],
-        resolve_image_path: Callable[[CharacterAsset], Optional[Path]],
-        parent: Optional[QWidget] = None,
-    ) -> None:
-        super().__init__(parent)
-        self.index = index
-        self._data = copy.deepcopy(data)
-        self._characters = list(characters)
-        self._resolve_image_path = resolve_image_path
-
-        self.setObjectName("CompSubCharCard")
-        self.setMinimumWidth(0)
-        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(10, 9, 10, 10)
-        lay.setSpacing(7)
-
-        hdr = QHBoxLayout()
-        hdr.setSpacing(6)
-        self._badge = QLabel(tr("comp_desk.extra_char_badge", n=index + 2), self)
-        self._badge.setObjectName("CompFieldLabel")
-        hdr.addWidget(self._badge, 1)
-        self._del_btn = QToolButton(self)
-        self._del_btn.setObjectName("CompSegBtn")
-        self._del_btn.setText(tr("comp_desk.remove_extra_char"))
-        self._del_btn.setMinimumHeight(theme_manager.scaled(22, 18))
-        self._del_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._del_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self._del_btn.clicked.connect(lambda: self.removed.emit(self.index))
-        hdr.addWidget(self._del_btn, 0)
-        lay.addLayout(hdr)
-
-        self._char_btn = QPushButton(self)
-        self._char_btn.setObjectName("CompCharPickBtn")
-        self._char_btn.setMinimumWidth(0)
-        self._char_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._char_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self._char_btn.setIconSize(QSize(22, 22))
-        self._char_btn.clicked.connect(
-            lambda: _popup_char_picker(
-                self._char_btn,
-                self._data.get("character_id"),
-                self._characters,
-                self._resolve_image_path,
-                self._set_char,
-                self,
-            )
-        )
-        lay.addWidget(self._char_btn)
-
-        # Position track (5 equal segments)
-        pos_lbl = QLabel(tr("comp_desk.pos_label"), self)
-        pos_lbl.setObjectName("CompFieldLabel")
-        lay.addWidget(pos_lbl)
-        pos_track, pos_row = _make_seg_track(self)
-        self._pos_btns: Dict[str, QToolButton] = {}
-        for pkey in EXTRA_POS_KEYS:
-            b = _make_seg_btn(tr(f"comp_desk.pos.{pkey}"), pos_track, checked=(self._data.get("position") == pkey))
-            b.clicked.connect(lambda _c=False, k=pkey: self._set_pos(k))
-            pos_row.addWidget(b, 1)
-            self._pos_btns[pkey] = b
-        lay.addWidget(pos_track)
-
-        # Framing track (5 equal segments)
-        fr_lbl = QLabel(tr("comp_desk.framing_label"), self)
-        fr_lbl.setObjectName("CompFieldLabel")
-        lay.addWidget(fr_lbl)
-        fr_track, fr_row = _make_seg_track(self)
-        self._framing_btns: Dict[str, QToolButton] = {}
-        for fkey in FRAMING_KEYS:
-            b = _make_seg_btn(tr(f"comp_desk.framing.{fkey}"), fr_track, checked=(self._data.get("framing", "half_body") == fkey))
-            b.clicked.connect(lambda _c=False, k=fkey: self._set_framing(k))
-            fr_row.addWidget(b, 1)
-            self._framing_btns[fkey] = b
-        lay.addWidget(fr_track)
-
-        # Facing 4 + 3 equal grid inside flat panel
-        fc_lbl = QLabel(tr("comp_desk.facing_label"), self)
-        fc_lbl.setObjectName("CompFieldLabel")
-        lay.addWidget(fc_lbl)
-        fc_panel = QFrame(self)
-        fc_panel.setObjectName("CompSegTrack")
-        fc_grid = QGridLayout(fc_panel)
-        fc_grid.setContentsMargins(3, 3, 3, 3)
-        fc_grid.setHorizontalSpacing(2)
-        fc_grid.setVerticalSpacing(2)
-        for col in range(4):
-            fc_grid.setColumnStretch(col, 1)
-        self._facing_btns: Dict[str, QToolButton] = {}
-        for idx, fkey in enumerate(FACING_KEYS):
-            b = _make_seg_btn(tr(f"comp_desk.facing.{fkey}"), fc_panel, checked=(self._data.get("facing", "three_quarter_left") == fkey))
-            b.clicked.connect(lambda _c=False, k=fkey: self._set_facing(k))
-            fc_grid.addWidget(b, idx // 4, idx % 4)
-            self._facing_btns[fkey] = b
-        lay.addWidget(fc_panel)
-
-        self._pose_edit = QLineEdit(self)
-        self._pose_edit.setMinimumWidth(0)
-        self._pose_edit.setPlaceholderText(tr("comp_desk.pose_placeholder"))
-        self._pose_edit.setText(self._data.get("pose", ""))
-        self._pose_edit.textChanged.connect(self._on_pose)
-        lay.addWidget(self._pose_edit)
-
-        self.refresh_char()
-
-    def refresh_char(self) -> None:
-        _refresh_char_button(self._char_btn, self._data.get("character_id"), self._characters, self._resolve_image_path, self)
-
-    def _set_char(self, cid: Optional[str]) -> None:
-        self._data["character_id"] = cid
-        self.refresh_char()
-        self.changed.emit(self.index, copy.deepcopy(self._data))
-
-    def _set_pos(self, key: str) -> None:
-        self._data["position"] = key
-        for k, b in self._pos_btns.items():
-            b.setChecked(k == key)
-        self.changed.emit(self.index, copy.deepcopy(self._data))
-
-    def _set_framing(self, key: str) -> None:
-        self._data["framing"] = key
-        for k, b in self._framing_btns.items():
-            b.setChecked(k == key)
-        self.changed.emit(self.index, copy.deepcopy(self._data))
-
-    def _set_facing(self, key: str) -> None:
-        self._data["facing"] = key
-        for k, b in self._facing_btns.items():
-            b.setChecked(k == key)
-        self.changed.emit(self.index, copy.deepcopy(self._data))
-
-    def _on_pose(self, text: str) -> None:
-        self._data["pose"] = text
-        self.changed.emit(self.index, copy.deepcopy(self._data))
-
-
-class _LayerSlotCard(QFrame):
-    """Flat editorial layer inspector tab for A (Background), B (Subject), or C (Foreground)."""
-
-    slot_changed = Signal(str, dict)
-    fg_auto_enable_requested = Signal()
-    fg_ratio_changed = Signal(int)
-
-    def __init__(
-        self,
-        slot_key: str,
-        code: str,
-        resolve_image_path: Callable[[CharacterAsset], Optional[Path]],
-        parent: Optional[QWidget] = None,
-    ) -> None:
-        super().__init__(parent)
-        self.slot_key = slot_key
-        self._code = code
-        self._resolve_image_path = resolve_image_path
-        self._characters: List[CharacterAsset] = []
-        self._slot_data: Dict[str, Any] = {
-            "kind": "text",
-            "text": "",
-            "character_id": None,
-            "facing": "front",
-            "framing": "half_body",
-            "pose": "",
-            "color": "#5B7FA6",
-            "visual": "auto",
-        }
-        if slot_key == "subject":
-            self._slot_data["extra_characters"] = []
-        self._syncing = False
-        self._template = "rule_of_thirds"
-        self._extra_cards: List[_ExtraCharCard] = []
-
-        self.setObjectName("CompSlotCard")
-        self.setMinimumWidth(0)
-        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
-        root = QVBoxLayout(self)
-        root.setContentsMargins(12, 10, 12, 12)
-        root.setSpacing(10)
-
-        # Header row: [A] Title  |  [文字元素 | 角色卡] track
-        hdr = QHBoxLayout()
-        hdr.setSpacing(8)
-        self._code_badge = QLabel(code, self)
-        self._code_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self._code_badge.setFixedSize(24, 24)
-        hdr.addWidget(self._code_badge, 0)
-
-        self._title_lbl = QLabel(self)
-        self._title_lbl.setObjectName("CompGroupTitle")
-        self._title_lbl.setMinimumWidth(0)
-        hdr.addWidget(self._title_lbl, 1)
-
-        mode_track, mode_lay = _make_seg_track(self)
-        mode_track.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
-        self._mode_text_btn = _make_track_btn(tr("comp_desk.mode.text"), mode_track, equal_ignore=False)
-        self._mode_char_btn = _make_track_btn(tr("comp_desk.mode.character"), mode_track, equal_ignore=False)
-        self._mode_text_btn.setMinimumHeight(theme_manager.scaled(22, 19))
-        self._mode_char_btn.setMinimumHeight(theme_manager.scaled(22, 19))
-        self._mode_text_btn.clicked.connect(lambda: self._set_mode("text"))
-        self._mode_char_btn.clicked.connect(lambda: self._set_mode("character"))
-        mode_lay.addWidget(self._mode_text_btn)
-        mode_lay.addWidget(self._mode_char_btn)
-        hdr.addWidget(mode_track, 0)
-        root.addLayout(hdr)
-
-        root.addWidget(_make_divider(self))
-
-        # Text / Visual Preset Mode Panel
-        self._text_panel = QWidget(self)
-        self._text_panel.setMinimumWidth(0)
-        self._text_panel.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
-        tp_lay = QVBoxLayout(self._text_panel)
-        tp_lay.setContentsMargins(0, 0, 0, 0)
-        tp_lay.setSpacing(8)
-
-        self._element_lbl = QLabel(tr("comp_desk.element_label"), self._text_panel)
-        self._element_lbl.setObjectName("CompFieldLabel")
-        tp_lay.addWidget(self._element_lbl)
-
-        self._text_edit = QLineEdit(self._text_panel)
-        self._text_edit.setMinimumWidth(0)
-        self._text_edit.setPlaceholderText(tr("comp_desk.text_placeholder"))
-        self._text_edit.textChanged.connect(self._on_text_edited)
-        tp_lay.addWidget(self._text_edit)
-
-        self._visual_lbl = QLabel(tr("comp_desk.visual_label"), self._text_panel)
-        self._visual_lbl.setObjectName("CompFieldLabel")
-        tp_lay.addWidget(self._visual_lbl)
-
-        self._chips_grid = QGridLayout()
-        self._chips_grid.setContentsMargins(0, 0, 0, 0)
-        self._chips_grid.setHorizontalSpacing(6)
-        self._chips_grid.setVerticalSpacing(6)
-        self._chips_grid.setColumnStretch(0, 1)
-        self._chips_grid.setColumnStretch(1, 1)
-        self._chip_btns: List[Tuple[str, str, str, QToolButton]] = []
-        tp_lay.addLayout(self._chips_grid)
-
-        self._color_lbl = QLabel(tr("comp_desk.color_label"), self._text_panel)
-        self._color_lbl.setObjectName("CompFieldLabel")
-        tp_lay.addWidget(self._color_lbl)
-
-        swatch_row = QHBoxLayout()
-        swatch_row.setContentsMargins(0, 0, 0, 0)
-        swatch_row.setSpacing(8)
-        self._swatch_btns: Dict[str, QToolButton] = {}
-        for hx in SWATCH_COLORS:
-            sw = QToolButton(self._text_panel)
-            sw.setFixedSize(22, 22)
-            sw.setCursor(Qt.CursorShape.PointingHandCursor)
-            sw.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-            sw.clicked.connect(lambda _c=False, c_hex=hx: self._set_color(c_hex))
-            swatch_row.addWidget(sw)
-            self._swatch_btns[hx] = sw
-        swatch_row.addStretch(1)
-        tp_lay.addLayout(swatch_row)
-
-        root.addWidget(self._text_panel)
-
-        # Character Mode Panel
-        self._char_panel = QWidget(self)
-        self._char_panel.setMinimumWidth(0)
-        self._char_panel.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
-        cp_lay = QVBoxLayout(self._char_panel)
-        cp_lay.setContentsMargins(0, 0, 0, 0)
-        cp_lay.setSpacing(8)
-
-        self._char_lbl = QLabel(tr("comp_desk.char_label"), self._char_panel)
-        self._char_lbl.setObjectName("CompFieldLabel")
-        cp_lay.addWidget(self._char_lbl)
-
-        self._char_pick_btn = QPushButton(self._char_panel)
-        self._char_pick_btn.setObjectName("CompCharPickBtn")
-        self._char_pick_btn.setMinimumWidth(0)
-        self._char_pick_btn.setMinimumHeight(theme_manager.scaled(36, 30))
-        self._char_pick_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._char_pick_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self._char_pick_btn.setIconSize(QSize(22, 22))
-        self._char_pick_btn.clicked.connect(
-            lambda: _popup_char_picker(
-                self._char_pick_btn,
-                self._slot_data.get("character_id"),
-                self._characters,
-                self._resolve_image_path,
-                self._select_char,
-                self,
-            )
-        )
-        cp_lay.addWidget(self._char_pick_btn)
-
-        # Shot Framing (入镜占比) unified 5-segment track
-        self._framing_lbl = QLabel(tr("comp_desk.framing_label"), self._char_panel)
-        self._framing_lbl.setObjectName("CompFieldLabel")
-        cp_lay.addWidget(self._framing_lbl)
-
-        fr_track, fr_row = _make_seg_track(self._char_panel)
-        self._framing_btns: Dict[str, QToolButton] = {}
-        for fkey in FRAMING_KEYS:
-            btn = _make_seg_btn(tr(f"comp_desk.framing.{fkey}"), fr_track)
-            btn.clicked.connect(lambda _c=False, k=fkey: self._set_framing(k))
-            fr_row.addWidget(btn, 1)
-            self._framing_btns[fkey] = btn
-        cp_lay.addWidget(fr_track)
-
-        self._facing_lbl = QLabel(tr("comp_desk.facing_label"), self._char_panel)
-        self._facing_lbl.setObjectName("CompFieldLabel")
-        cp_lay.addWidget(self._facing_lbl)
-
-        fc_panel = QFrame(self._char_panel)
-        fc_panel.setObjectName("CompSubPanel")
-        fc_grid = QGridLayout(fc_panel)
-        fc_grid.setContentsMargins(4, 4, 4, 4)
-        fc_grid.setHorizontalSpacing(3)
-        fc_grid.setVerticalSpacing(3)
-        for col in range(4):
-            fc_grid.setColumnStretch(col, 1)
-        self._facing_btns: Dict[str, QToolButton] = {}
-        for idx, fkey in enumerate(FACING_KEYS):
-            btn = _make_seg_btn(tr(f"comp_desk.facing.{fkey}"), fc_panel)
-            btn.clicked.connect(lambda _c=False, k=fkey: self._set_facing(k))
-            fc_grid.addWidget(btn, idx // 4, idx % 4)
-            self._facing_btns[fkey] = btn
-        cp_lay.addWidget(fc_panel)
-
-        self._pose_lbl = QLabel(tr("comp_desk.pose_label"), self._char_panel)
-        self._pose_lbl.setObjectName("CompFieldLabel")
-        cp_lay.addWidget(self._pose_lbl)
-
-        self._pose_edit = QLineEdit(self._char_panel)
-        self._pose_edit.setMinimumWidth(0)
-        self._pose_edit.setPlaceholderText(tr("comp_desk.pose_placeholder"))
-        self._pose_edit.textChanged.connect(self._on_pose_edited)
-        cp_lay.addWidget(self._pose_edit)
-
-        # Multi-character manager (only for subject slot B)
-        if self.slot_key == "subject":
-            cp_lay.addWidget(_make_divider(self._char_panel))
-            self._co_stars_lbl = QLabel(tr("comp_desk.co_stars_label"), self._char_panel)
-            self._co_stars_lbl.setObjectName("CompFieldLabel")
-            cp_lay.addWidget(self._co_stars_lbl)
-
-            self._extras_layout = QVBoxLayout()
-            self._extras_layout.setContentsMargins(0, 0, 0, 0)
-            self._extras_layout.setSpacing(8)
-            cp_lay.addLayout(self._extras_layout)
-
-            self._add_extra_btn = QPushButton(tr("comp_desk.add_extra_char"), self._char_panel)
-            self._add_extra_btn.setObjectName("CompCharPickBtn")
-            self._add_extra_btn.setMinimumWidth(0)
-            self._add_extra_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-            self._add_extra_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-            self._add_extra_btn.clicked.connect(self._on_add_extra_char)
-            cp_lay.addWidget(self._add_extra_btn)
-        else:
-            self._co_stars_lbl = None
-            self._extras_layout = None
-            self._add_extra_btn = None
-
-        root.addWidget(self._char_panel)
-
-        # Foreground-only inline coverage slider synced directly to spec["params"]["fg_ratio"]
-        self._fg_ratio_slider: Optional[QSlider] = None
-        self._fg_ratio_lbl: Optional[QLabel] = None
-        self._fg_ratio_val: Optional[QLabel] = None
-        if self.slot_key == "foreground":
-            root.addWidget(_make_divider(self))
-            fg_hdr = QHBoxLayout()
-            fg_hdr.setSpacing(6)
-            self._fg_ratio_lbl = QLabel(tr("comp_desk.param.fg_ratio"), self)
-            self._fg_ratio_lbl.setObjectName("CompFieldLabel")
-            fg_hdr.addWidget(self._fg_ratio_lbl, 1)
-            self._fg_ratio_val = QLabel("0%", self)
-            self._fg_ratio_val.setObjectName("CompValueBadge")
-            self._fg_ratio_val.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            self._fg_ratio_val.setMinimumWidth(theme_manager.scaled(42, 36))
-            fg_hdr.addWidget(self._fg_ratio_val, 0)
-            root.addLayout(fg_hdr)
-
-            self._fg_ratio_slider = QSlider(Qt.Orientation.Horizontal, self)
-            self._fg_ratio_slider.setObjectName("ScaleSlider")
-            self._fg_ratio_slider.setMinimumWidth(60)
-            self._fg_ratio_slider.setRange(0, 40)
-            self._fg_ratio_slider.valueChanged.connect(self._on_fg_ratio_slide)
-            root.addWidget(self._fg_ratio_slider)
-
-        root.addStretch(1)
-        self._rebuild_chips()
-        self._refresh_swatches()
-
-    def _on_fg_ratio_slide(self, value: int) -> None:
-        if self._fg_ratio_val is not None:
-            self._fg_ratio_val.setText(f"{value}%")
-        if not self._syncing:
-            self.fg_ratio_changed.emit(int(value))
-
-    def set_fg_ratio(self, value: int, lo: int = 0, hi: int = 40) -> None:
-        if self._fg_ratio_slider is None or self._fg_ratio_val is None:
-            return
-        self._fg_ratio_slider.blockSignals(True)
-        self._fg_ratio_slider.setRange(lo, hi)
-        clamped = max(lo, min(hi, int(value)))
-        self._fg_ratio_slider.setValue(clamped)
-        self._fg_ratio_val.setText(f"{clamped}%")
-        self._fg_ratio_slider.blockSignals(False)
-
-    def _title_key(self) -> str:
-        if self.slot_key == "foreground":
-            if self._template == "foreground_frame":
-                return "comp_desk.slot.foreground_frame"
-            if self._template == "over_shoulder":
-                return "comp_desk.slot.foreground_ots"
-            return "comp_desk.slot.foreground"
-        return f"comp_desk.slot.{self.slot_key}"
-
-    def _rebuild_chips(self) -> None:
-        while self._chips_grid.count():
-            item = self._chips_grid.takeAt(0)
-            w = item.widget()
-            if w is not None:
-                w.setParent(None)
-                w.deleteLater()
-        self._chip_btns.clear()
-
-        presets = QUICK_PRESETS.get(self.slot_key, ())
-        lang = i18n.language
-        # Spacious 2-column preset grid with leading color dot for instant visual scanability
-        cols = 2
-        dot_sz = theme_manager.scaled(10, 8)
-        for idx, (vkey, chex, labels) in enumerate(presets):
-            word = labels.get(lang, labels["zh"])
-            btn = QToolButton(self._text_panel)
-            btn.setObjectName("CompPresetTile")
-            btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-            btn.setIcon(_make_color_dot_icon(chex, filled=True, size=dot_sz))
-            btn.setIconSize(QSize(dot_sz, dot_sz))
-            btn.setText(f" {word}")
-            btn.setCheckable(True)
-            btn.setMinimumWidth(0)
-            btn.setMinimumHeight(theme_manager.scaled(30, 25))
-            btn.setCursor(Qt.CursorShape.PointingHandCursor)
-            btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-            btn.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-            btn.clicked.connect(lambda _c=False, vk=vkey, hx=chex, wt=word: self._apply_preset(vk, hx, wt))
-            self._chips_grid.addWidget(btn, idx // cols, idx % cols)
-            self._chip_btns.append((vkey, chex, word, btn))
-        self._sync_chip_checks()
-
-    def _sync_chip_checks(self) -> None:
-        cur_visual = str(self._slot_data.get("visual") or "auto")
-        cur_text = str(self._slot_data.get("text") or "").strip()
-        for vkey, _chex, word, btn in self._chip_btns:
-            is_active = (vkey != "auto" and cur_visual == vkey) or (cur_text == word and cur_text != "")
-            btn.setChecked(is_active)
-
-    def _refresh_swatches(self) -> None:
-        cur = str(self._slot_data.get("color", "#5B7FA6")).lower()
-        for hx, btn in self._swatch_btns.items():
-            sel = hx.lower() == cur
-            border = "#FFFFFF" if (sel and theme_manager.theme == "dark") else ("#1F2329" if sel else "transparent")
-            btn.setStyleSheet(
-                f"QToolButton {{ background-color: {hx}; border: 2px solid {border}; border-radius: 11px; }}"
-            )
-        self._code_badge.setStyleSheet(
-            f"background-color: {cur}; color: #FFFFFF; border-radius: 6px; font-size: 12px; font-weight: 700;"
-        )
-
-    def _refresh_char_btn(self) -> None:
-        _refresh_char_button(self._char_pick_btn, self._slot_data.get("character_id"), self._characters, self._resolve_image_path, self)
-        self._char_pick_btn.setMinimumHeight(theme_manager.scaled(36, 30))
-        for card in self._extra_cards:
-            card._characters = list(self._characters)
-            card.refresh_char()
-
-    def _rebuild_extras(self) -> None:
-        if self._extras_layout is None or self._add_extra_btn is None:
-            return
-        while self._extras_layout.count():
-            item = self._extras_layout.takeAt(0)
-            w = item.widget()
-            if w is not None:
-                w.setParent(None)
-                w.deleteLater()
-        self._extra_cards.clear()
-
-        extras: List[Dict[str, Any]] = self._slot_data.get("extra_characters") or []
-        for idx, ex in enumerate(extras):
-            card = _ExtraCharCard(idx, ex, self._characters, self._resolve_image_path, self._char_panel)
-            card.changed.connect(self._on_extra_changed)
-            card.removed.connect(self._on_extra_removed)
-            self._extras_layout.addWidget(card)
-            self._extra_cards.append(card)
-        self._add_extra_btn.setVisible(len(extras) < MAX_EXTRA_CHARACTERS)
-
-    def bind(self, template: str, slot_data: Dict[str, Any], characters: List[CharacterAsset]) -> None:
-        self._syncing = True
-        try:
-            self._template = template
-            self._characters = list(characters)
-            self._slot_data = copy.deepcopy(slot_data)
-            if self.slot_key == "subject" and "extra_characters" not in self._slot_data:
-                self._slot_data["extra_characters"] = []
-            self._title_lbl.setText(tr(self._title_key()))
-            is_char = self._slot_data.get("kind") == "character"
-            self._mode_text_btn.setChecked(not is_char)
-            self._mode_char_btn.setChecked(is_char)
-            self._text_panel.setVisible(not is_char)
-            self._char_panel.setVisible(is_char)
-            self._text_edit.setText(self._slot_data.get("text", ""))
-            self._pose_edit.setText(self._slot_data.get("pose", ""))
-            cur_fr = self._slot_data.get("framing", "half_body")
-            for k, btn in self._framing_btns.items():
-                btn.setChecked(k == cur_fr)
-            cur_f = self._slot_data.get("facing", "front")
-            for k, btn in self._facing_btns.items():
-                btn.setChecked(k == cur_f)
-            self._sync_chip_checks()
-            self._refresh_swatches()
-            self._refresh_char_btn()
-            self._rebuild_extras()
-        finally:
-            self._syncing = False
-
-    def _emit_change(self) -> None:
-        if not self._syncing:
-            self.slot_changed.emit(self.slot_key, copy.deepcopy(self._slot_data))
-
-    def _set_mode(self, mode: str) -> None:
-        if self._slot_data.get("kind") == mode:
-            self._mode_text_btn.setChecked(mode == "text")
-            self._mode_char_btn.setChecked(mode == "character")
-            return
-        self._slot_data["kind"] = mode
-        if mode == "character":
-            if not self._slot_data.get("character_id") and self._characters:
-                self._slot_data["character_id"] = self._characters[0].id
-            if self._template == "over_shoulder" and self.slot_key == "foreground":
-                self._slot_data["facing"] = "back"
-                self._slot_data["framing"] = "bust"
-                for k, btn in self._facing_btns.items():
-                    btn.setChecked(k == "back")
-                for k, btn in self._framing_btns.items():
-                    btn.setChecked(k == "bust")
-        self._mode_text_btn.setChecked(mode == "text")
-        self._mode_char_btn.setChecked(mode == "character")
-        self._text_panel.setVisible(mode == "text")
-        self._char_panel.setVisible(mode == "character")
-        self._refresh_char_btn()
-        self._emit_change()
-
-    def _on_text_edited(self, text: str) -> None:
-        if self._syncing:
-            return
-        self._slot_data["text"] = text
-        self._sync_chip_checks()
-        self._emit_change()
-
-    def _apply_preset(self, visual_key: str, color_hex: str, word: str) -> None:
-        self._syncing = True
-        try:
-            self._slot_data["text"] = word
-            self._slot_data["visual"] = visual_key
-            self._slot_data["color"] = color_hex
-            self._text_edit.setText(word)
-            self._refresh_swatches()
-            self._sync_chip_checks()
-        finally:
-            self._syncing = False
-        self._emit_change()
-        if self.slot_key == "foreground":
-            self.fg_auto_enable_requested.emit()
-
-    def _set_color(self, hex_color: str) -> None:
-        self._slot_data["color"] = hex_color
-        self._refresh_swatches()
-        self._emit_change()
-
-    def _set_framing(self, key: str) -> None:
-        self._slot_data["framing"] = key
-        for k, btn in self._framing_btns.items():
-            btn.setChecked(k == key)
-        self._emit_change()
-
-    def _set_facing(self, key: str) -> None:
-        self._slot_data["facing"] = key
-        for k, btn in self._facing_btns.items():
-            btn.setChecked(k == key)
-        self._emit_change()
-
-    def _on_pose_edited(self, text: str) -> None:
-        if self._syncing:
-            return
-        self._slot_data["pose"] = text
-        self._emit_change()
-
-    def _select_char(self, char_id: Optional[str]) -> None:
-        self._slot_data["character_id"] = char_id
-        self._refresh_char_btn()
-        self._emit_change()
-
-    def _on_add_extra_char(self) -> None:
-        extras: List[Dict[str, Any]] = self._slot_data.setdefault("extra_characters", [])
-        if len(extras) >= MAX_EXTRA_CHARACTERS:
-            return
-        used_ids = {self._slot_data.get("character_id")} | {e.get("character_id") for e in extras}
-        pick_id = next((c.id for c in self._characters if c.id not in used_ids), None)
-        if pick_id is None and self._characters:
-            pick_id = self._characters[len(extras) % len(self._characters)].id
-        used_pos = {e.get("position") for e in extras}
-        pick_pos = next((p for p in ("right", "left", "back_right", "back_left", "center") if p not in used_pos), "right")
-        palette = ("#5B7FA6", "#B07D62", "#7C6A96")
-        extras.append({
-            "character_id": pick_id,
-            "position": pick_pos,
-            "framing": self._slot_data.get("framing", "half_body"),
-            "facing": "three_quarter_left" if "right" in pick_pos else "three_quarter_right",
-            "pose": "",
-            "color": palette[len(extras) % len(palette)],
-        })
-        self._rebuild_extras()
-        self._emit_change()
-
-    def _on_extra_changed(self, idx: int, data: Dict[str, Any]) -> None:
-        extras: List[Dict[str, Any]] = self._slot_data.setdefault("extra_characters", [])
-        if 0 <= idx < len(extras):
-            extras[idx] = data
-            self._emit_change()
-
-    def _on_extra_removed(self, idx: int) -> None:
-        extras: List[Dict[str, Any]] = self._slot_data.setdefault("extra_characters", [])
-        if 0 <= idx < len(extras):
-            extras.pop(idx)
-            self._rebuild_extras()
-            self._emit_change()
-
-    def retranslate_ui(self) -> None:
-        self._title_lbl.setText(tr(self._title_key()))
-        self._mode_text_btn.setText(tr("comp_desk.mode.text"))
-        self._mode_char_btn.setText(tr("comp_desk.mode.character"))
-        self._element_lbl.setText(tr("comp_desk.element_label"))
-        self._text_edit.setPlaceholderText(tr("comp_desk.text_placeholder"))
-        self._visual_lbl.setText(tr("comp_desk.visual_label"))
-        self._color_lbl.setText(tr("comp_desk.color_label"))
-        self._char_lbl.setText(tr("comp_desk.char_label"))
-        self._framing_lbl.setText(tr("comp_desk.framing_label"))
-        self._facing_lbl.setText(tr("comp_desk.facing_label"))
-        self._pose_lbl.setText(tr("comp_desk.pose_label"))
-        self._pose_edit.setPlaceholderText(tr("comp_desk.pose_placeholder"))
-        if self._co_stars_lbl is not None:
-            self._co_stars_lbl.setText(tr("comp_desk.co_stars_label"))
-        if self._fg_ratio_lbl is not None:
-            self._fg_ratio_lbl.setText(tr("comp_desk.param.fg_ratio"))
-        for k, btn in self._framing_btns.items():
-            btn.setText(tr(f"comp_desk.framing.{k}"))
-        for k, btn in self._facing_btns.items():
-            btn.setText(tr(f"comp_desk.facing.{k}"))
-        if self._add_extra_btn is not None:
-            self._add_extra_btn.setText(tr("comp_desk.add_extra_char"))
-        self._rebuild_chips()
-        self._refresh_char_btn()
-        self._rebuild_extras()
+    PersistentMenu.toggle_for(anchor_btn, _populate, prefer_above=False, min_width=210)
 
 
 class CompositionDeskWindow(QWidget):
-    """Independent frameless Visual Composition Desk with 4-tab studio inspector."""
+    """Compact frameless 3D Composition Desk with Viewfinder, Blocking Map & Blender-style Inspector."""
 
     before_first_edit_for_block = Signal(str)
     spec_updated = Signal(str)
     spec_cleared = Signal(str)
     backdrop_focus_changed = Signal(bool)
+    expanded_changed = Signal(bool)
 
     def __init__(
         self,
@@ -972,21 +474,48 @@ class CompositionDeskWindow(QWidget):
         self._block: Optional[ScriptBlock] = None
         self._block_idx_1based: int = 1
         self._spec: Dict[str, Any] = create_default_spec()
+        self._selected: Optional[Tuple[str, str]] = ("actor", "a1")
         self._edited_blocks_this_session: set[str] = set()
+        self._undo_stack: List[Tuple[Dict[str, Any], Optional[Tuple[str, str]]]] = []
+        self._redo_stack: List[Tuple[Dict[str, Any], Optional[Tuple[str, str]]]] = []
+        self._gesture_snapshot: Optional[Tuple[Dict[str, Any], Optional[Tuple[str, str]]]] = None
+        self._coalesce_key: Optional[str] = None
+        self._coalesce_timer = QTimer(self)
+        self._coalesce_timer.setSingleShot(True)
+        self._coalesce_timer.timeout.connect(self._end_coalesce)
+        self._is_expanded = False
+        self._normal_geometry: Optional[QRect] = None
         self._drag_offset: Optional[QPoint] = None
         self._close_hovered = False
         self._syncing_ui = False
         self._positioned_once = False
-        self._active_tab_key = "framing"
+        self._active_tab_key = "camera"
+        self._scrub_fields: List[ScrubNumberField] = []
 
         self._build_ui()
-        self.resize(1200, 748)
-        self.setMinimumSize(944, 604)
+        self.resize(1000, 668)
+        self.setMinimumSize(880, 580)
+
+        self._sc_undo = QShortcut(QKeySequence.StandardKey.Undo, self)
+        self._sc_undo.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        self._sc_undo.activated.connect(self._on_shortcut_undo)
+        self._sc_redo_y = QShortcut(QKeySequence("Ctrl+Y"), self)
+        self._sc_redo_y.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        self._sc_redo_y.activated.connect(self._on_shortcut_redo)
+        self._sc_redo_sz = QShortcut(QKeySequence("Ctrl+Shift+Z"), self)
+        self._sc_redo_sz.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        self._sc_redo_sz.activated.connect(self._on_shortcut_redo)
 
         i18n.language_changed.connect(self.retranslate_ui)
         theme_manager.theme_changed.connect(self.apply_theme)
         theme_manager.scale_changed.connect(self.apply_theme)
         self.apply_theme()
+
+    def _reg_scrub(self, field: ScrubNumberField) -> ScrubNumberField:
+        field.interaction_started.connect(self._on_interaction_started)
+        field.interaction_finished.connect(self._on_interaction_finished)
+        self._scrub_fields.append(field)
+        return field
 
     def _sync_close_icon(self, hovered: bool = False) -> None:
         self._close_hovered = bool(hovered)
@@ -995,11 +524,13 @@ class CompositionDeskWindow(QWidget):
 
     def _build_ui(self) -> None:
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(22, 18, 22, 26)
+        outer.setContentsMargins(18, 14, 18, 20)
         outer.setSpacing(0)
+        self._outer_layout = outer
 
         self._surface = QFrame(self)
         self._surface.setObjectName("CompDeskSurface")
+        self._surface.setProperty("expanded", "false")
         surf_lay = QVBoxLayout(self._surface)
         surf_lay.setContentsMargins(0, 0, 0, 0)
         surf_lay.setSpacing(0)
@@ -1007,9 +538,10 @@ class CompositionDeskWindow(QWidget):
         # ---- Header ----
         self._header = QFrame(self._surface)
         self._header.setObjectName("CompDeskHeader")
+        self._header.setProperty("expanded", "false")
         h_lay = QHBoxLayout(self._header)
-        h_lay.setContentsMargins(16, 10, 10, 10)
-        h_lay.setSpacing(8)
+        h_lay.setContentsMargins(14, 8, 8, 8)
+        h_lay.setSpacing(6)
 
         self._icon_lbl = QLabel(self._header)
         h_lay.addWidget(self._icon_lbl, 0)
@@ -1024,6 +556,32 @@ class CompositionDeskWindow(QWidget):
 
         h_lay.addStretch(1)
 
+        self._undo_btn = QToolButton(self._header)
+        self._undo_btn.setObjectName("CompHeaderIconBtn")
+        self._undo_btn.setIconSize(QSize(14, 14))
+        self._undo_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._undo_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._undo_btn.setToolTip(tr("comp_desk.undo"))
+        self._undo_btn.setEnabled(False)
+        self._undo_btn.clicked.connect(self._undo)
+        h_lay.addWidget(self._undo_btn, 0)
+
+        self._redo_btn = QToolButton(self._header)
+        self._redo_btn.setObjectName("CompHeaderIconBtn")
+        self._redo_btn.setIconSize(QSize(14, 14))
+        self._redo_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._redo_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._redo_btn.setToolTip(tr("comp_desk.redo"))
+        self._redo_btn.setEnabled(False)
+        self._redo_btn.clicked.connect(self._redo)
+        h_lay.addWidget(self._redo_btn, 0)
+
+        self._reset_btn = QPushButton(tr("comp_desk.reset_view"), self._header)
+        self._reset_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._reset_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._reset_btn.clicked.connect(self._on_reset_view)
+        h_lay.addWidget(self._reset_btn, 0)
+
         self._export_btn = QPushButton(tr("comp_desk.export_png"), self._header)
         self._export_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._export_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
@@ -1036,6 +594,14 @@ class CompositionDeskWindow(QWidget):
         self._clear_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self._clear_btn.clicked.connect(self._on_clear_comp)
         h_lay.addWidget(self._clear_btn, 0)
+
+        self._expand_btn = QToolButton(self._header)
+        self._expand_btn.setObjectName("CompHeaderIconBtn")
+        self._expand_btn.setIconSize(QSize(13, 13))
+        self._expand_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._expand_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._expand_btn.clicked.connect(self._toggle_expand_window)
+        h_lay.addWidget(self._expand_btn, 0)
 
         self._close_btn = QToolButton(self._header)
         self._close_btn.setObjectName("DialogCloseBtn")
@@ -1051,59 +617,70 @@ class CompositionDeskWindow(QWidget):
         self.installEventFilter(self)
         surf_lay.addWidget(self._header)
 
-        # ---- Main Two-Pane Body ----
+        # ---- Main Two-Pane Compact Body ----
         body = QFrame(self._surface)
         body.setObjectName("DialogBody")
         body_lay = QHBoxLayout(body)
-        body_lay.setContentsMargins(14, 12, 14, 10)
-        body_lay.setSpacing(14)
+        body_lay.setContentsMargins(12, 10, 12, 8)
+        body_lay.setSpacing(10)
 
-        # Left Stage: Aspect Segmented Track + Guides + Spacious Viewfinder + AI Summary
+        # Left Stage: Slim Toolbar + 3D Viewfinder + Compact AI Preview
         left = QVBoxLayout()
-        left.setSpacing(9)
+        left.setSpacing(7)
 
-        ar_row = QHBoxLayout()
-        ar_row.setSpacing(8)
-        self._ar_lbl = QLabel(tr("comp_desk.aspect_label"), body)
-        self._ar_lbl.setObjectName("CompFieldLabel")
-        ar_row.addWidget(self._ar_lbl, 0)
+        tb_row = QHBoxLayout()
+        tb_row.setSpacing(6)
 
-        ar_track, ar_track_lay = _make_seg_track(body)
+        ar_track, ar_lay = _make_seg_track(body)
         ar_track.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
         self._ar_btns: Dict[str, QToolButton] = {}
         for ar_name, _rw, _rh in ASPECT_RATIOS:
-            btn = _make_track_btn(ar_name, ar_track, equal_ignore=False)
-            btn.setMinimumHeight(theme_manager.scaled(22, 19))
-            btn.clicked.connect(lambda _c=False, a=ar_name: self._set_aspect_ratio(a))
-            ar_track_lay.addWidget(btn)
-            self._ar_btns[ar_name] = btn
-        ar_row.addWidget(ar_track, 0)
-        ar_row.addStretch(1)
+            b = _make_track_btn(ar_name, ar_track, equal_ignore=False, min_h=21)
+            b.clicked.connect(lambda _c=False, a=ar_name: self._set_aspect_ratio(a))
+            ar_lay.addWidget(b)
+            self._ar_btns[ar_name] = b
+        tb_row.addWidget(ar_track, 0)
 
+        lens_track, lens_lay = _make_seg_track(body)
+        lens_track.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+        self._lens_btns: Dict[int, QToolButton] = {}
+        for mm in (24, 35, 50, 85):
+            b = _make_track_btn(f"{mm}mm", lens_track, equal_ignore=False, min_h=21)
+            b.clicked.connect(lambda _c=False, f=mm: self._set_focal(f))
+            lens_lay.addWidget(b)
+            self._lens_btns[mm] = b
+        tb_row.addWidget(lens_track, 0)
+
+        tb_row.addStretch(1)
         self._guides_chk = QCheckBox(tr("comp_desk.guides"), body)
         self._guides_chk.setChecked(True)
         self._guides_chk.toggled.connect(self._on_guides_toggled)
-        ar_row.addWidget(self._guides_chk, 0)
-        left.addLayout(ar_row)
+        tb_row.addWidget(self._guides_chk, 0)
+        left.addLayout(tb_row)
 
         vf_frame = QFrame(body)
         vf_frame.setObjectName("CompViewfinderFrame")
         vf_lay = QVBoxLayout(vf_frame)
-        vf_lay.setContentsMargins(6, 6, 6, 6)
-        self._viewfinder = _InteractiveViewfinder(vf_frame)
-        self._viewfinder.anchor_clicked.connect(self._on_anchor_clicked)
+        vf_lay.setContentsMargins(4, 4, 4, 4)
+        self._viewfinder = _Interactive3DViewfinder(vf_frame)
+        self._viewfinder.camera_changed.connect(self._on_3d_camera_dragged)
+        self._viewfinder.entity_moved.connect(self._on_3d_entity_moved)
+        self._viewfinder.entity_selected.connect(self._on_entity_selected)
+        self._viewfinder.interaction_started.connect(self._on_interaction_started)
+        self._viewfinder.interaction_finished.connect(self._on_interaction_finished)
+        self._viewfinder.about_to_wheel.connect(self._on_3d_about_to_wheel)
         vf_lay.addWidget(self._viewfinder, 1)
         left.addWidget(vf_frame, 1)
 
-        self._hint_lbl = QLabel(tr("comp_desk.hint_click_anchor"), body)
+        self._hint_lbl = QLabel(tr("comp_desk.hint_3d_nav"), body)
         self._hint_lbl.setObjectName("CompHintLabel")
         left.addWidget(self._hint_lbl)
 
         sum_box = QFrame(body)
         sum_box.setObjectName("CompSummaryBox")
         sum_lay = QVBoxLayout(sum_box)
-        sum_lay.setContentsMargins(12, 9, 12, 9)
-        sum_lay.setSpacing(4)
+        sum_lay.setContentsMargins(10, 6, 10, 6)
+        sum_lay.setSpacing(2)
         self._sum_title = QLabel(tr("comp_desk.summary_title"), sum_box)
         self._sum_title.setObjectName("CompFieldLabel")
         self._sum_text = QLabel("", sum_box)
@@ -1113,43 +690,62 @@ class CompositionDeskWindow(QWidget):
         sum_lay.addWidget(self._sum_text)
         left.addWidget(sum_box)
 
-        body_lay.addLayout(left, 13)
+        body_lay.addLayout(left, 11)
 
-        # Right Studio Inspector Pane: Pinned 4-Tab Bar + Width-Locked Scrollable Stack
+        # Right Compact Rail: Top-Down Blocking Map + 3-Tab Inspector
         self._inspector_pane = QFrame(body)
         self._inspector_pane.setObjectName("CompInspectorPane")
-        self._inspector_pane.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Expanding)
+        self._inspector_pane.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Expanding)
         pane_lay = QVBoxLayout(self._inspector_pane)
-        pane_lay.setContentsMargins(10, 10, 6, 10)
-        pane_lay.setSpacing(8)
+        pane_lay.setContentsMargins(8, 8, 6, 8)
+        pane_lay.setSpacing(7)
 
-        # Pinned 4-Tab Bar
-        tab_wrap = QHBoxLayout()
-        tab_wrap.setContentsMargins(0, 0, 4, 0)
+        bm_hdr = QHBoxLayout()
+        bm_hdr.setSpacing(6)
+        self._bm_title = QLabel(tr("comp_desk.blocking_title"), self._inspector_pane)
+        self._bm_title.setObjectName("CompGroupTitle")
+        bm_hdr.addWidget(self._bm_title, 1)
+        self._bm_tip = QLabel(tr("comp_desk.blocking_hint"), self._inspector_pane)
+        self._bm_tip.setObjectName("CompHintLabel")
+        self._bm_tip.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        bm_hdr.addWidget(self._bm_tip, 0)
+        pane_lay.addLayout(bm_hdr)
+
+        bm_frame = QFrame(self._inspector_pane)
+        bm_frame.setObjectName("CompBlockingFrame")
+        bm_lay = QVBoxLayout(bm_frame)
+        bm_lay.setContentsMargins(2, 2, 2, 2)
+        self._blocking_map = BlockingMapWidget(bm_frame)
+        self._blocking_map.stage_changed.connect(self._on_blocking_map_changed)
+        self._blocking_map.entity_selected.connect(self._on_entity_selected)
+        self._blocking_map.interaction_started.connect(self._on_interaction_started)
+        self._blocking_map.interaction_finished.connect(self._on_interaction_finished)
+        bm_lay.addWidget(self._blocking_map)
+        pane_lay.addWidget(bm_frame, 0)
+
+        # 3-Tab Segmented Bar
         tab_track = QFrame(self._inspector_pane)
         tab_track.setObjectName("CompTabTrack")
         tab_lay = QHBoxLayout(tab_track)
-        tab_lay.setContentsMargins(3, 3, 3, 3)
+        tab_lay.setContentsMargins(2, 2, 2, 2)
         tab_lay.setSpacing(2)
         self._tab_btns: Dict[str, QToolButton] = {}
         for tkey in _TAB_ORDER:
             tb = QToolButton(tab_track)
             tb.setObjectName("CompTabBtn")
-            tb.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
             tb.setText(tr(f"comp_desk.tab.{tkey}"))
             tb.setCheckable(True)
             tb.setMinimumWidth(0)
-            tb.setMinimumHeight(theme_manager.scaled(28, 24))
+            tb.setMinimumHeight(theme_manager.scaled(24, 21))
             tb.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
             tb.setCursor(Qt.CursorShape.PointingHandCursor)
             tb.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             tb.clicked.connect(lambda _c=False, k=tkey: self._set_active_tab(k))
             tab_lay.addWidget(tb, 1)
             self._tab_btns[tkey] = tb
-        tab_wrap.addWidget(tab_track)
-        pane_lay.addLayout(tab_wrap)
+        pane_lay.addWidget(tab_track)
 
-        # Width-Locked Scroll Area hosting QStackedWidget
+        # Width-Locked Scrollable Stack
         self._inspector_scroll = QScrollArea(self._inspector_pane)
         self._inspector_scroll.setObjectName("TransparentScroll")
         self._inspector_scroll.setWidgetResizable(True)
@@ -1160,7 +756,7 @@ class CompositionDeskWindow(QWidget):
         self._inspector_host = QWidget(self._inspector_scroll)
         self._inspector_host.setObjectName("TransparentHost")
         host_lay = QVBoxLayout(self._inspector_host)
-        host_lay.setContentsMargins(0, 0, 4, 4)
+        host_lay.setContentsMargins(0, 0, 2, 2)
         host_lay.setSpacing(0)
 
         self._inspector_stack = QStackedWidget(self._inspector_host)
@@ -1169,71 +765,16 @@ class CompositionDeskWindow(QWidget):
         host_lay.addWidget(self._inspector_stack)
         host_lay.addStretch(1)
 
-        # Page 0: Framing (2x5 Templates + Dynamic Params)
-        framing_page = QWidget(self._inspector_stack)
-        framing_page.setMinimumWidth(0)
-        fp_lay = QVBoxLayout(framing_page)
-        fp_lay.setContentsMargins(2, 4, 2, 8)
-        fp_lay.setSpacing(10)
-
-        self._tmpl_title = QLabel(tr("comp_desk.templates_title"), framing_page)
-        self._tmpl_title.setObjectName("CompGroupTitle")
-        fp_lay.addWidget(self._tmpl_title)
-
-        self._tmpl_btns: Dict[str, QToolButton] = {}
-        t_grid = QGridLayout()
-        t_grid.setContentsMargins(0, 0, 0, 0)
-        t_grid.setHorizontalSpacing(6)
-        t_grid.setVerticalSpacing(6)
-        t_grid.setColumnStretch(0, 1)
-        t_grid.setColumnStretch(1, 1)
-        for idx, tmpl in enumerate(ALL_COMPOSITION_TEMPLATES):
-            btn = QToolButton(framing_page)
-            btn.setObjectName("CompTemplateTile")
-            btn.setText(tr(f"comp_desk.tmpl.{tmpl}"))
-            btn.setCheckable(True)
-            btn.setMinimumWidth(0)
-            btn.setMinimumHeight(theme_manager.scaled(32, 26))
-            btn.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-            btn.setCursor(Qt.CursorShape.PointingHandCursor)
-            btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-            btn.clicked.connect(lambda _c=False, t=tmpl: self._set_template(t))
-            t_grid.addWidget(btn, idx // 2, idx % 2)
-            self._tmpl_btns[tmpl] = btn
-        fp_lay.addLayout(t_grid)
-
-        fp_lay.addWidget(_make_divider(framing_page))
-
-        self._params_title = QLabel(tr("comp_desk.params_title"), framing_page)
-        self._params_title.setObjectName("CompGroupTitle")
-        fp_lay.addWidget(self._params_title)
-
-        self._params_card = QFrame(framing_page)
-        self._params_card.setObjectName("CompSectionCard")
-        self._params_card.setMinimumWidth(0)
-        self._params_body = QVBoxLayout(self._params_card)
-        self._params_body.setContentsMargins(0, 0, 0, 0)
-        self._params_body.setSpacing(10)
-        fp_lay.addWidget(self._params_card)
-        fp_lay.addStretch(1)
-
-        # Pages 1 / 2 / 3: A Background, B Subject, C Foreground
-        self._slot_cards: Dict[str, _LayerSlotCard] = {}
-        self._tab_pages: List[QWidget] = [framing_page]
-        self._inspector_stack.addWidget(framing_page)
-        for skey, code in (("background", "A"), ("subject", "B"), ("foreground", "C")):
-            card = _LayerSlotCard(skey, code, self._resolve_image_path, self._inspector_stack)
-            card.slot_changed.connect(self._on_slot_changed)
-            if skey == "foreground":
-                card.fg_auto_enable_requested.connect(self._on_fg_auto_enable)
-                card.fg_ratio_changed.connect(self._on_fg_ratio_from_slot)
-            self._slot_cards[skey] = card
-            self._tab_pages.append(card)
-            self._inspector_stack.addWidget(card)
+        self._cam_page = self._build_camera_page()
+        self._actors_page = self._build_actors_page()
+        self._props_page = self._build_props_page()
+        self._tab_pages = [self._cam_page, self._actors_page, self._props_page]
+        for pg in self._tab_pages:
+            self._inspector_stack.addWidget(pg)
 
         self._inspector_scroll.setWidget(self._inspector_host)
         pane_lay.addWidget(self._inspector_scroll, 1)
-        body_lay.addWidget(self._inspector_pane, 8)
+        body_lay.addWidget(self._inspector_pane, 0)
 
         surf_lay.addWidget(body, 1)
 
@@ -1245,66 +786,526 @@ class CompositionDeskWindow(QWidget):
         surf_lay.addLayout(grip_row)
 
         outer.addWidget(self._surface)
-        self._set_active_tab("framing")
+        self._set_active_tab("camera")
 
-    def _sync_inspector_width(self) -> None:
-        vp_w = self._inspector_scroll.viewport().width()
-        if vp_w > 0:
-            self._inspector_host.setFixedWidth(max(240, vp_w))
-            self._inspector_stack.updateGeometry()
-            self._inspector_host.updateGeometry()
+    # ---- Tab 0: Blender-Style Simplified Camera & 10 Presets ----
+    def _build_camera_page(self) -> QWidget:
+        page = QWidget(self._inspector_stack)
+        lay = QVBoxLayout(page)
+        lay.setContentsMargins(2, 2, 2, 6)
+        lay.setSpacing(6)
 
-    def _set_active_tab(self, tab_key: str) -> None:
-        if tab_key not in _TAB_ORDER:
-            tab_key = "framing"
-        self._active_tab_key = tab_key
-        active_idx = _TAB_ORDER.index(tab_key)
-        for idx, page in enumerate(self._tab_pages):
-            pol = page.sizePolicy()
-            pol.setVerticalPolicy(
-                QSizePolicy.Policy.Preferred if idx == active_idx else QSizePolicy.Policy.Ignored
-            )
-            page.setSizePolicy(pol)
-            page.updateGeometry()
-        self._inspector_stack.setCurrentIndex(active_idx)
-        for key, btn in self._tab_btns.items():
-            btn.setChecked(key == tab_key)
-        self._inspector_scroll.verticalScrollBar().setValue(0)
-        self._sync_inspector_width()
+        self._tmpl_title = QLabel(tr("comp_desk.templates_title"), page)
+        self._tmpl_title.setObjectName("CompFieldLabel")
+        lay.addWidget(self._tmpl_title)
 
-    def _slot_is_filled(self, slot_key: str) -> bool:
-        slot = self._spec.get("slots", {}).get(slot_key, {})
-        if slot.get("kind") == "character":
-            return bool(slot.get("character_id"))
-        return bool(str(slot.get("text") or "").strip()) or (str(slot.get("visual") or "auto") != "auto")
+        t_grid = QGridLayout()
+        t_grid.setContentsMargins(0, 0, 0, 0)
+        t_grid.setHorizontalSpacing(4)
+        t_grid.setVerticalSpacing(3)
+        t_grid.setColumnStretch(0, 1)
+        t_grid.setColumnStretch(1, 1)
+        self._tmpl_btns: Dict[str, QToolButton] = {}
+        for idx, tmpl in enumerate(ALL_COMPOSITION_TEMPLATES):
+            btn = QToolButton(page)
+            btn.setObjectName("CompTemplateTile")
+            btn.setText(tr(f"comp_desk.tmpl.{tmpl}"))
+            btn.setCheckable(True)
+            btn.setMinimumWidth(0)
+            btn.setMinimumHeight(theme_manager.scaled(24, 20))
+            btn.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            btn.clicked.connect(lambda _c=False, t=tmpl: self._set_template(t))
+            t_grid.addWidget(btn, idx // 2, idx % 2)
+            self._tmpl_btns[tmpl] = btn
+        lay.addLayout(t_grid)
 
-    def _refresh_tab_dots(self) -> None:
-        p = theme_manager.palette
-        dot_sz = theme_manager.scaled(8, 7)
-        for skey in ("background", "subject", "foreground"):
-            btn = self._tab_btns[skey]
-            filled = self._slot_is_filled(skey)
-            col = str(self._spec.get("slots", {}).get(skey, {}).get("color") or p.comp_tag_text) if filled else p.text_muted
-            btn.setIconSize(QSize(dot_sz, dot_sz))
-            btn.setIcon(_make_color_dot_icon(col, filled=filled, size=dot_sz))
+        lay.addWidget(_make_divider(page))
 
-    def _fg_ratio_bounds(self) -> Tuple[int, int]:
-        tmpl = self._spec["template"]
-        if tmpl == "foreground_frame":
-            return (15, 55)
-        if tmpl == "over_shoulder":
-            return (18, 45)
-        if tmpl == "negative_space":
-            return (0, 30)
-        if tmpl == "rule_of_thirds":
-            return (0, 40)
-        return (0, 35)
+        # Camera Location (pure orthogonal translation)
+        self._cam_pos_lbl = QLabel(tr("comp_desk.cam.pos_group"), page)
+        self._cam_pos_lbl.setObjectName("CompFieldLabel")
+        lay.addWidget(self._cam_pos_lbl)
+        pos_row = QHBoxLayout()
+        pos_row.setSpacing(4)
+        self._nf_cam_x = self._reg_scrub(ScrubNumberField(tr("comp_desk.cam.x"), -8.0, 8.0, 0.0, step=0.1, sensitivity=0.02, unit="m", decimals=2, default_value=0.0, parent=page))
+        self._nf_cam_y = self._reg_scrub(ScrubNumberField(tr("comp_desk.cam.y"), 0.20, 4.50, 1.48, step=0.1, sensitivity=0.015, unit="m", decimals=2, default_value=1.48, parent=page))
+        self._nf_cam_z = self._reg_scrub(ScrubNumberField(tr("comp_desk.cam.z"), -8.0, 9.0, 3.15, step=0.1, sensitivity=0.02, unit="m", decimals=2, default_value=3.15, parent=page))
+        self._nf_cam_x.value_changed.connect(lambda v: self._on_cam_translate(x=v))
+        self._nf_cam_y.value_changed.connect(lambda v: self._on_cam_translate(y=v))
+        self._nf_cam_z.value_changed.connect(lambda v: self._on_cam_translate(z=v))
+        for nf in (self._nf_cam_x, self._nf_cam_y, self._nf_cam_z):
+            pos_row.addWidget(nf, 1)
+        lay.addLayout(pos_row)
 
+        # Camera Rotation (pure in-place rotation)
+        self._cam_rot_lbl = QLabel(tr("comp_desk.cam.rot_group"), page)
+        self._cam_rot_lbl.setObjectName("CompFieldLabel")
+        lay.addWidget(self._cam_rot_lbl)
+        rot_row = QHBoxLayout()
+        rot_row.setSpacing(4)
+        self._nf_cam_pitch = self._reg_scrub(ScrubNumberField(tr("comp_desk.cam.pitch"), -75.0, 75.0, 0.0, step=1.0, sensitivity=0.4, unit="°", decimals=0, signed=True, default_value=0.0, parent=page))
+        self._nf_cam_yaw = self._reg_scrub(ScrubNumberField(tr("comp_desk.cam.yaw"), -180.0, 180.0, 0.0, step=5.0, sensitivity=0.5, unit="°", decimals=0, signed=True, default_value=0.0, parent=page))
+        self._nf_cam_roll = self._reg_scrub(ScrubNumberField(tr("comp_desk.cam.roll"), -30.0, 30.0, 0.0, step=1.0, sensitivity=0.3, unit="°", decimals=0, signed=True, default_value=0.0, parent=page))
+        self._nf_cam_pitch.value_changed.connect(lambda v: self._on_cam_rotate(pitch_deg=v))
+        self._nf_cam_yaw.value_changed.connect(lambda v: self._on_cam_rotate(yaw_deg=v))
+        self._nf_cam_roll.value_changed.connect(lambda v: self._on_cam_rotate(roll_deg=v))
+        for nf in (self._nf_cam_pitch, self._nf_cam_yaw, self._nf_cam_roll):
+            rot_row.addWidget(nf, 1)
+        lay.addLayout(rot_row)
+
+        # Focal Length + Look At Actor quick button
+        lens_row = QHBoxLayout()
+        lens_row.setSpacing(4)
+        self._nf_cam_focal = self._reg_scrub(ScrubNumberField(tr("comp_desk.cam.focal"), 18.0, 135.0, 35.0, step=1.0, sensitivity=0.35, unit="mm", decimals=0, default_value=35.0, parent=page))
+        self._nf_cam_focal.value_changed.connect(self._on_cam_focal_field)
+        lens_row.addWidget(self._nf_cam_focal, 1)
+
+        self._aim_btn = QToolButton(page)
+        self._aim_btn.setObjectName("CompMiniBtn")
+        self._aim_btn.setText(tr("comp_desk.aim_actor"))
+        self._aim_btn.setMinimumHeight(theme_manager.scaled(24, 21))
+        self._aim_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._aim_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._aim_btn.clicked.connect(self._on_aim_active_actor)
+        lens_row.addWidget(self._aim_btn, 0)
+        lay.addLayout(lens_row)
+
+        # Guide mode track
+        gm_row = QHBoxLayout()
+        gm_row.setSpacing(6)
+        self._gm_lbl = QLabel(tr("comp_desk.cam.guide_mode"), page)
+        self._gm_lbl.setObjectName("CompFieldLabel")
+        self._gm_lbl.setFixedWidth(theme_manager.scaled(46, 38))
+        gm_row.addWidget(self._gm_lbl, 0)
+        gm_track, gm_lay = _make_seg_track(page)
+        self._guide_btns: Dict[str, QToolButton] = {}
+        for gk in GUIDE_MODE_KEYS:
+            b = _make_track_btn(tr(f"comp_desk.guide.{gk}"), gm_track, min_h=20)
+            b.clicked.connect(lambda _c=False, k=gk: self._set_guide_mode(k))
+            gm_lay.addWidget(b, 1)
+            self._guide_btns[gk] = b
+        gm_row.addWidget(gm_track, 1)
+        lay.addLayout(gm_row)
+
+        self._env_lbl = QLabel(tr("comp_desk.env_label"), page)
+        self._env_lbl.setObjectName("CompFieldLabel")
+        lay.addWidget(self._env_lbl)
+        self._env_edit = QLineEdit(page)
+        self._env_edit.setPlaceholderText(tr("comp_desk.env_placeholder"))
+        self._env_edit.textChanged.connect(self._on_env_changed)
+        lay.addWidget(self._env_edit)
+
+        lay.addStretch(1)
+        return page
+
+    # ---- Tab 1: Actors (1–4 mannequins with direct X/Z/Yaw/Head/Scale!) ----
+    def _build_actors_page(self) -> QWidget:
+        page = QWidget(self._inspector_stack)
+        lay = QVBoxLayout(page)
+        lay.setContentsMargins(2, 2, 2, 6)
+        lay.setSpacing(6)
+
+        self._actor_strip = QHBoxLayout()
+        self._actor_strip.setSpacing(4)
+        lay.addLayout(self._actor_strip)
+
+        lay.addWidget(_make_divider(page))
+
+        self._actor_char_btn = QPushButton(page)
+        self._actor_char_btn.setObjectName("CompCharPickBtn")
+        self._actor_char_btn.setMinimumHeight(theme_manager.scaled(30, 25))
+        self._actor_char_btn.setIconSize(QSize(20, 20))
+        self._actor_char_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._actor_char_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._actor_char_btn.clicked.connect(self._on_pick_actor_char)
+        lay.addWidget(self._actor_char_btn)
+
+        # Position X / Z (2 spacious Blender scrub fields)
+        self._actor_pos_lbl = QLabel(tr("comp_desk.actor.pos_group"), page)
+        self._actor_pos_lbl.setObjectName("CompFieldLabel")
+        lay.addWidget(self._actor_pos_lbl)
+        apos_row = QHBoxLayout()
+        apos_row.setSpacing(4)
+        self._nf_actor_x = self._reg_scrub(ScrubNumberField(tr("comp_desk.actor.x"), -5.5, 5.5, 0.0, step=0.1, sensitivity=0.02, unit="m", decimals=2, default_value=0.0, parent=page))
+        self._nf_actor_z = self._reg_scrub(ScrubNumberField(tr("comp_desk.actor.z"), -6.5, 5.5, 0.0, step=0.1, sensitivity=0.02, unit="m", decimals=2, default_value=0.0, parent=page))
+        self._nf_actor_x.value_changed.connect(lambda v: self._set_actor_num("x", v))
+        self._nf_actor_z.value_changed.connect(lambda v: self._set_actor_num("z", v))
+        apos_row.addWidget(self._nf_actor_x, 1)
+        apos_row.addWidget(self._nf_actor_z, 1)
+        lay.addLayout(apos_row)
+
+        # Facing yaw / Head yaw / Height scale
+        arot_row = QHBoxLayout()
+        arot_row.setSpacing(4)
+        self._nf_actor_yaw = self._reg_scrub(ScrubNumberField(tr("comp_desk.actor.yaw"), -180.0, 180.0, 0.0, step=15.0, sensitivity=0.6, unit="°", decimals=0, signed=True, default_value=0.0, parent=page))
+        self._nf_head_yaw = self._reg_scrub(ScrubNumberField(tr("comp_desk.actor.head_yaw"), -60.0, 60.0, 0.0, step=5.0, sensitivity=0.35, unit="°", decimals=0, signed=True, default_value=0.0, parent=page))
+        self._nf_actor_scale = self._reg_scrub(ScrubNumberField(tr("comp_desk.actor.scale"), 0.75, 1.20, 1.0, step=0.05, sensitivity=0.004, unit="×", decimals=2, default_value=1.0, parent=page))
+        self._nf_actor_yaw.value_changed.connect(lambda v: self._set_actor_num("yaw", v))
+        self._nf_head_yaw.value_changed.connect(lambda v: self._set_actor_num("head_yaw", v))
+        self._nf_actor_scale.value_changed.connect(lambda v: self._set_actor_num("scale", v))
+        for nf in (self._nf_actor_yaw, self._nf_head_yaw, self._nf_actor_scale):
+            arot_row.addWidget(nf, 1)
+        lay.addLayout(arot_row)
+
+        snap_row = QHBoxLayout()
+        snap_row.setSpacing(4)
+        self._snap_btns: List[Tuple[str, float, QToolButton]] = []
+        for skey, ang in (("front", 0.0), ("left", -90.0), ("right", 90.0), ("back", 180.0)):
+            b = QToolButton(page)
+            b.setObjectName("CompMiniBtn")
+            b.setText(tr(f"comp_desk.actor.snap_{skey}"))
+            b.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+            b.setMinimumHeight(theme_manager.scaled(21, 18))
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
+            b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            b.clicked.connect(lambda _c=False, a=ang: self._snap_actor_yaw(a))
+            snap_row.addWidget(b, 1)
+            self._snap_btns.append((skey, ang, b))
+        lay.addLayout(snap_row)
+
+        # Cohesive Posture & Sub-Pose Card (Level 1 capsules + Level 2 presets inline)
+        pose_card = QFrame(page)
+        pose_card.setObjectName("CompSubPanel")
+        pc_lay = QVBoxLayout(pose_card)
+        pc_lay.setContentsMargins(8, 7, 8, 8)
+        pc_lay.setSpacing(5)
+
+        pose_hdr = QHBoxLayout()
+        pose_hdr.setSpacing(6)
+        self._actor_pose_lbl = QLabel(tr("comp_desk.actor.pose"), pose_card)
+        self._actor_pose_lbl.setObjectName("CompFieldLabel")
+        pose_hdr.addWidget(self._actor_pose_lbl, 1)
+        self._pose_count_lbl = QLabel("", pose_card)
+        self._pose_count_lbl.setObjectName("CompHintLabel")
+        self._pose_count_lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        pose_hdr.addWidget(self._pose_count_lbl, 0)
+        pc_lay.addLayout(pose_hdr)
+
+        pose_grid = QGridLayout()
+        pose_grid.setContentsMargins(0, 0, 0, 0)
+        pose_grid.setHorizontalSpacing(4)
+        pose_grid.setVerticalSpacing(3)
+        for c in range(3):
+            pose_grid.setColumnStretch(c, 1)
+        self._pose_btns: Dict[str, QToolButton] = {}
+        for idx, pk in enumerate(ACTOR_POSE_KEYS):
+            b = QToolButton(pose_card)
+            b.setObjectName("CompTemplateTile")
+            b.setText(tr(f"comp_desk.pose.{pk}"))
+            b.setCheckable(True)
+            b.setMinimumWidth(0)
+            b.setMinimumHeight(theme_manager.scaled(24, 20))
+            b.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
+            b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            b.clicked.connect(lambda _c=False, k=pk: self._set_actor_pose(k))
+            pose_grid.addWidget(b, idx // 3, idx % 3)
+            self._pose_btns[pk] = b
+        pc_lay.addLayout(pose_grid)
+
+        pc_lay.addWidget(_make_divider(pose_card))
+
+        self._actor_sub_lbl = QLabel(tr("comp_desk.actor.sub_pose"), pose_card)
+        self._actor_sub_lbl.setObjectName("CompFieldLabel")
+        pc_lay.addWidget(self._actor_sub_lbl)
+
+        self._sub_pose_grid = QGridLayout()
+        self._sub_pose_grid.setContentsMargins(0, 0, 0, 0)
+        self._sub_pose_grid.setHorizontalSpacing(4)
+        self._sub_pose_grid.setVerticalSpacing(3)
+        self._sub_pose_grid.setColumnStretch(0, 1)
+        self._sub_pose_grid.setColumnStretch(1, 1)
+        self._sub_pose_btns: Dict[str, QToolButton] = {}
+        pc_lay.addLayout(self._sub_pose_grid)
+
+        lay.addWidget(pose_card)
+
+        # Level 2b: Expression 4x2 capsule grid (all 8 expressions visible directly)
+        self._actor_expr_lbl = QLabel(tr("comp_desk.actor.expression"), page)
+        self._actor_expr_lbl.setObjectName("CompFieldLabel")
+        lay.addWidget(self._actor_expr_lbl)
+
+        expr_grid = QGridLayout()
+        expr_grid.setContentsMargins(0, 0, 0, 0)
+        expr_grid.setHorizontalSpacing(4)
+        expr_grid.setVerticalSpacing(3)
+        for c in range(4):
+            expr_grid.setColumnStretch(c, 1)
+        self._expr_btns: Dict[str, QToolButton] = {}
+        for idx, ek in enumerate(ACTOR_EXPRESSION_KEYS):
+            eb = QToolButton(page)
+            eb.setObjectName("CompExprPill")
+            eb.setText(tr(f"comp_desk.expr_short.{ek}"))
+            eb.setToolTip(tr(f"comp_desk.expr.{ek}"))
+            eb.setCheckable(True)
+            eb.setMinimumWidth(0)
+            eb.setMinimumHeight(theme_manager.scaled(22, 19))
+            eb.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+            eb.setCursor(Qt.CursorShape.PointingHandCursor)
+            eb.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            eb.clicked.connect(lambda _c=False, k=ek: self._set_actor_expr(k))
+            expr_grid.addWidget(eb, idx // 4, idx % 4)
+            self._expr_btns[ek] = eb
+        lay.addLayout(expr_grid)
+
+        self._actor_action_edit = QLineEdit(page)
+        self._actor_action_edit.setPlaceholderText(tr("comp_desk.pose_placeholder"))
+        self._actor_action_edit.textChanged.connect(self._on_actor_action_changed)
+        lay.addWidget(self._actor_action_edit)
+
+        sw_row = QHBoxLayout()
+        sw_row.setSpacing(6)
+        self._actor_swatches: Dict[str, QToolButton] = {}
+        for hx in SWATCH_COLORS:
+            sw = QToolButton(page)
+            sw.setFixedSize(20, 20)
+            sw.setCursor(Qt.CursorShape.PointingHandCursor)
+            sw.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            sw.clicked.connect(lambda _c=False, c=hx: self._set_actor_color(c))
+            sw_row.addWidget(sw)
+            self._actor_swatches[hx] = sw
+        sw_row.addStretch(1)
+        self._remove_actor_btn = QPushButton(tr("comp_desk.actor.remove"), page)
+        self._remove_actor_btn.setObjectName("DangerButton")
+        self._remove_actor_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._remove_actor_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._remove_actor_btn.clicked.connect(self._on_remove_actor)
+        sw_row.addWidget(self._remove_actor_btn, 0)
+        lay.addLayout(sw_row)
+
+        lay.addStretch(1)
+        return page
+
+    # ---- Tab 2: Minimal Studio Props (0–4 with X/Y/Z/W/H/D/Yaw!) ----
+    def _build_props_page(self) -> QWidget:
+        page = QWidget(self._inspector_stack)
+        lay = QVBoxLayout(page)
+        lay.setContentsMargins(2, 2, 2, 6)
+        lay.setSpacing(6)
+
+        self._prop_add_lbl = QLabel(tr("comp_desk.prop.add_label"), page)
+        self._prop_add_lbl.setObjectName("CompFieldLabel")
+        lay.addWidget(self._prop_add_lbl)
+
+        add_grid = QGridLayout()
+        add_grid.setContentsMargins(0, 0, 0, 0)
+        add_grid.setHorizontalSpacing(4)
+        add_grid.setVerticalSpacing(3)
+        for c in range(4):
+            add_grid.setColumnStretch(c, 1)
+        self._prop_add_btns: Dict[str, QToolButton] = {}
+        for idx, pk in enumerate(PROP_KIND_KEYS):
+            b = QToolButton(page)
+            b.setObjectName("CompMiniBtn")
+            b.setText(f"+ {tr(f'comp_desk.prop.kind.{pk}')}")
+            b.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+            b.setMinimumHeight(theme_manager.scaled(22, 19))
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
+            b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            b.clicked.connect(lambda _c=False, k=pk: self._on_add_prop(k))
+            add_grid.addWidget(b, idx // 4, idx % 4)
+            self._prop_add_btns[pk] = b
+        lay.addLayout(add_grid)
+
+        lay.addWidget(_make_divider(page))
+
+        self._prop_strip = QHBoxLayout()
+        self._prop_strip.setSpacing(4)
+        lay.addLayout(self._prop_strip)
+
+        self._prop_empty_lbl = QLabel(tr("comp_desk.prop.empty"), page)
+        self._prop_empty_lbl.setObjectName("CompHintLabel")
+        self._prop_empty_lbl.setWordWrap(True)
+        lay.addWidget(self._prop_empty_lbl)
+
+        self._prop_detail = QWidget(page)
+        pd_lay = QVBoxLayout(self._prop_detail)
+        pd_lay.setContentsMargins(0, 0, 0, 0)
+        pd_lay.setSpacing(6)
+
+        self._prop_name_edit = QLineEdit(self._prop_detail)
+        self._prop_name_edit.setPlaceholderText(tr("comp_desk.prop.label_placeholder"))
+        self._prop_name_edit.textChanged.connect(self._on_prop_label_changed)
+        pd_lay.addWidget(self._prop_name_edit)
+
+        self._prop_pos_lbl = QLabel(tr("comp_desk.prop.pos_group"), self._prop_detail)
+        self._prop_pos_lbl.setObjectName("CompFieldLabel")
+        pd_lay.addWidget(self._prop_pos_lbl)
+        ppos_row = QHBoxLayout()
+        ppos_row.setSpacing(4)
+        self._nf_prop_x = self._reg_scrub(ScrubNumberField(tr("comp_desk.actor.x"), -6.0, 6.0, 0.0, step=0.1, sensitivity=0.02, unit="m", decimals=2, default_value=0.0, parent=self._prop_detail))
+        self._nf_prop_y = self._reg_scrub(ScrubNumberField(tr("comp_desk.cam.y"), 0.0, 2.5, 0.0, step=0.1, sensitivity=0.015, unit="m", decimals=2, default_value=0.0, parent=self._prop_detail))
+        self._nf_prop_z = self._reg_scrub(ScrubNumberField(tr("comp_desk.actor.z"), -7.5, 6.5, 1.4, step=0.1, sensitivity=0.02, unit="m", decimals=2, default_value=1.4, parent=self._prop_detail))
+        self._nf_prop_x.value_changed.connect(lambda v: self._set_prop_num("x", v))
+        self._nf_prop_y.value_changed.connect(lambda v: self._set_prop_num("y", v))
+        self._nf_prop_z.value_changed.connect(lambda v: self._set_prop_num("z", v))
+        for nf in (self._nf_prop_x, self._nf_prop_y, self._nf_prop_z):
+            ppos_row.addWidget(nf, 1)
+        pd_lay.addLayout(ppos_row)
+
+        pdim_grid = QGridLayout()
+        pdim_grid.setContentsMargins(0, 0, 0, 0)
+        pdim_grid.setHorizontalSpacing(4)
+        pdim_grid.setVerticalSpacing(4)
+        self._nf_prop_w = self._reg_scrub(ScrubNumberField(tr("comp_desk.prop.width"), 0.2, 5.5, 1.5, step=0.1, sensitivity=0.015, unit="m", decimals=2, parent=self._prop_detail))
+        self._nf_prop_h = self._reg_scrub(ScrubNumberField(tr("comp_desk.prop.height"), 0.2, 3.8, 2.2, step=0.1, sensitivity=0.015, unit="m", decimals=2, parent=self._prop_detail))
+        self._nf_prop_d = self._reg_scrub(ScrubNumberField(tr("comp_desk.prop.depth"), 0.1, 3.5, 0.22, step=0.05, sensitivity=0.01, unit="m", decimals=2, parent=self._prop_detail))
+        self._nf_prop_yaw = self._reg_scrub(ScrubNumberField(tr("comp_desk.prop.yaw"), -180.0, 180.0, 0.0, step=15.0, sensitivity=0.6, unit="°", decimals=0, signed=True, default_value=0.0, parent=self._prop_detail))
+        self._nf_prop_w.value_changed.connect(lambda v: self._set_prop_num("w", v))
+        self._nf_prop_h.value_changed.connect(lambda v: self._set_prop_num("h", v))
+        self._nf_prop_d.value_changed.connect(lambda v: self._set_prop_num("d", v))
+        self._nf_prop_yaw.value_changed.connect(lambda v: self._set_prop_num("yaw", v))
+        pdim_grid.addWidget(self._nf_prop_w, 0, 0)
+        pdim_grid.addWidget(self._nf_prop_h, 0, 1)
+        pdim_grid.addWidget(self._nf_prop_d, 1, 0)
+        pdim_grid.addWidget(self._nf_prop_yaw, 1, 1)
+        pd_lay.addLayout(pdim_grid)
+
+        psw_row = QHBoxLayout()
+        psw_row.setSpacing(6)
+        self._prop_swatches: Dict[str, QToolButton] = {}
+        for hx in SWATCH_COLORS:
+            sw = QToolButton(self._prop_detail)
+            sw.setFixedSize(20, 20)
+            sw.setCursor(Qt.CursorShape.PointingHandCursor)
+            sw.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            sw.clicked.connect(lambda _c=False, c=hx: self._set_prop_color(c))
+            psw_row.addWidget(sw)
+            self._prop_swatches[hx] = sw
+        psw_row.addStretch(1)
+        self._remove_prop_btn = QPushButton(tr("comp_desk.prop.remove"), self._prop_detail)
+        self._remove_prop_btn.setObjectName("DangerButton")
+        self._remove_prop_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._remove_prop_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._remove_prop_btn.clicked.connect(self._on_remove_prop)
+        psw_row.addWidget(self._remove_prop_btn, 0)
+        pd_lay.addLayout(psw_row)
+
+        lay.addWidget(self._prop_detail)
+        lay.addStretch(1)
+        return page
+
+    # ---- Helpers ----
     def _chars_map(self) -> Dict[str, CharacterAsset]:
         if self._project is None:
             return {}
         return {c.id: c for c in self._project.characters}
 
+    def _active_actor(self) -> Optional[Dict[str, Any]]:
+        actors = self._spec.get("actors", [])
+        if not actors:
+            return None
+        if self._selected and self._selected[0] == "actor":
+            found = next((a for a in actors if a["id"] == self._selected[1]), None)
+            if found is not None:
+                return found
+        return actors[0]
+
+    def _active_prop(self) -> Optional[Dict[str, Any]]:
+        props = self._spec.get("props", [])
+        if not props:
+            return None
+        if self._selected and self._selected[0] == "prop":
+            found = next((p for p in props if p["id"] == self._selected[1]), None)
+            if found is not None:
+                return found
+        return props[0]
+
+    def _sync_inspector_width(self) -> None:
+        vp_w = self._inspector_scroll.viewport().width()
+        if vp_w > 0:
+            self._inspector_host.setFixedWidth(max(220, vp_w))
+            self._inspector_stack.updateGeometry()
+            self._inspector_host.updateGeometry()
+
+    def _set_active_tab(self, tab_key: str) -> None:
+        if tab_key not in _TAB_ORDER:
+            tab_key = "camera"
+        self._active_tab_key = tab_key
+        active_idx = _TAB_ORDER.index(tab_key)
+        for idx, pg in enumerate(self._tab_pages):
+            pol = pg.sizePolicy()
+            pol.setVerticalPolicy(
+                QSizePolicy.Policy.Preferred if idx == active_idx else QSizePolicy.Policy.Ignored
+            )
+            pg.setSizePolicy(pol)
+            pg.updateGeometry()
+        self._inspector_stack.setCurrentIndex(active_idx)
+        for k, btn in self._tab_btns.items():
+            btn.setChecked(k == tab_key)
+        self._inspector_scroll.verticalScrollBar().setValue(0)
+        self._sync_inspector_width()
+
+    def _refresh_swatches(self, btns: Dict[str, QToolButton], cur_hex: str) -> None:
+        cur = str(cur_hex).lower()
+        border_on = "#FFFFFF" if theme_manager.theme == "dark" else "#1F2329"
+        for hx, btn in btns.items():
+            sel = hx.lower() == cur
+            btn.setStyleSheet(
+                f"QToolButton {{ background-color: {hx}; border: 2px solid {border_on if sel else 'transparent'}; border-radius: 10px; }}"
+            )
+
+    def _clear_strip(self, lay: QHBoxLayout) -> None:
+        while lay.count():
+            item = lay.takeAt(0)
+            w = item.widget()
+            if w is not None:
+                w.setParent(None)
+                w.deleteLater()
+
+    def _rebuild_actor_strip(self) -> None:
+        self._clear_strip(self._actor_strip)
+        actors = self._spec.get("actors", [])
+        cur_actor = self._active_actor()
+        cur_id = cur_actor["id"] if cur_actor else None
+        for idx, a in enumerate(actors):
+            b = QToolButton(self._actors_page)
+            b.setObjectName("CompActorPill")
+            b.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+            b.setIcon(_make_color_dot_icon(a["color"], filled=True, size=8))
+            b.setIconSize(QSize(8, 8))
+            b.setText(f" B{idx + 1}")
+            b.setCheckable(True)
+            b.setChecked(a["id"] == cur_id)
+            b.setMinimumHeight(theme_manager.scaled(24, 20))
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
+            b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            b.clicked.connect(lambda _c=False, aid=a["id"]: self._select_actor_pill(aid))
+            self._actor_strip.addWidget(b, 0)
+        self._actor_strip.addStretch(1)
+        if len(actors) < MAX_ACTORS:
+            add_b = QToolButton(self._actors_page)
+            add_b.setObjectName("CompMiniBtn")
+            add_b.setText(tr("comp_desk.actor.add"))
+            add_b.setMinimumHeight(theme_manager.scaled(24, 20))
+            add_b.setCursor(Qt.CursorShape.PointingHandCursor)
+            add_b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            add_b.clicked.connect(self._on_add_actor)
+            self._actor_strip.addWidget(add_b, 0)
+
+    def _rebuild_prop_strip(self) -> None:
+        self._clear_strip(self._prop_strip)
+        props = self._spec.get("props", [])
+        cur_prop = self._active_prop()
+        cur_id = cur_prop["id"] if cur_prop else None
+        for idx, p in enumerate(props):
+            b = QToolButton(self._props_page)
+            b.setObjectName("CompActorPill")
+            b.setText(f"P{idx + 1} {prop_kind_label(p['kind'], i18n.language)}")
+            b.setCheckable(True)
+            b.setChecked(p["id"] == cur_id)
+            b.setMinimumHeight(theme_manager.scaled(24, 20))
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
+            b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            b.clicked.connect(lambda _c=False, pid=p["id"]: self._select_prop_pill(pid))
+            self._prop_strip.addWidget(b, 0)
+        self._prop_strip.addStretch(1)
+        for btn in self._prop_add_btns.values():
+            btn.setEnabled(len(props) < MAX_PROPS)
+
+    # ---- Public API (preserved for MainWindow) ----
     def open_for_block(
         self,
         project: ScriptProject,
@@ -1314,19 +1315,29 @@ class CompositionDeskWindow(QWidget):
         self._project = project
         self._block = block
         self._block_idx_1based = block_index_1based
-        created_new = block.composition_spec is None
-        if created_new:
+        if block.composition_spec is None:
             fallback = block.composition_tag if block.type == "composition" else "rule_of_thirds"
             self._spec = create_default_spec(fallback)
             self._persist_spec()
         else:
             self._spec = normalize_spec(block.composition_spec, block.composition_tag)
 
+        self._selected = ("actor", self._spec["actors"][0]["id"]) if self._spec["actors"] else None
+        self._undo_stack.clear()
+        self._redo_stack.clear()
+        self._gesture_snapshot = None
+        self._coalesce_key = None
+        self._coalesce_timer.stop()
+        self._sync_undo_redo_btns()
         self._refresh_header_title()
         self._sync_controls_from_spec()
-        self._set_active_tab("framing")
+        self._set_active_tab("camera")
         self._sync_close_icon(False)
-        if not self._positioned_once:
+        if self._is_expanded:
+            self._positioned_once = True
+            self._apply_expand_chrome()
+            self.setGeometry(self._compute_expanded_rect())
+        elif not self._positioned_once:
             self._positioned_once = True
             self._center_over_parent()
         self.show()
@@ -1334,6 +1345,15 @@ class CompositionDeskWindow(QWidget):
         self.activateWindow()
         QTimer.singleShot(0, self._sync_inspector_width)
         self.backdrop_focus_changed.emit(True)
+
+    def refresh_characters(self, project: ScriptProject) -> None:
+        self._project = project
+        if not self.isVisible() or self._block is None:
+            return
+        self._sync_controls_from_spec()
+
+    def current_block_id(self) -> Optional[str]:
+        return self._block.id if self._block is not None else None
 
     def _center_over_parent(self) -> None:
         parent = self.parentWidget()
@@ -1349,46 +1369,192 @@ class CompositionDeskWindow(QWidget):
             y = max(av.top() + 8, min(av.bottom() - self.height() - 8, y))
         self.move(x, y)
 
-    def paintEvent(self, event) -> None:  # type: ignore[override]
-        # Multi-layer floating ambient + contact drop shadow (zero QGraphicsDropShadowEffect stutter)
-        base = QRectF(self._surface.geometry())
-        if not base.isValid():
-            return
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        painter.setPen(Qt.PenStyle.NoPen)
-        rad = float(theme_manager.scaled(12, 8))
-        is_dark = theme_manager.theme == "dark"
-        layers = (
-            (18.0, 9.0, 26 if is_dark else 10),
-            (14.0, 7.0, 32 if is_dark else 12),
-            (10.0, 5.0, 38 if is_dark else 15),
-            (7.0, 3.5, 44 if is_dark else 18),
-            (4.5, 2.0, 50 if is_dark else 20),
-            (2.5, 1.0, 56 if is_dark else 22),
-            (1.0, 0.5, 62 if is_dark else 24),
-        )
-        for spread, dy, alpha in layers:
-            rect = base.adjusted(-spread, -spread + dy, spread, spread + dy)
-            painter.setBrush(QColor(0, 0, 0, alpha))
-            painter.drawRoundedRect(rect, rad + spread * 0.65, rad + spread * 0.65)
-        painter.end()
-
-    def refresh_characters(self, project: ScriptProject) -> None:
-        self._project = project
-        if not self.isVisible() or self._block is None:
-            return
-        self._sync_controls_from_spec()
-
-    def current_block_id(self) -> Optional[str]:
-        return self._block.id if self._block is not None else None
-
     def _refresh_header_title(self) -> None:
         if self._block is None:
             self._title_lbl.setText(tr("comp_desk.title"))
             return
         kind = tr(f"block.{self._block.type}")
         self._title_lbl.setText(tr("comp_desk.title_fmt", idx=self._block_idx_1based, kind=kind))
+
+    # ---- Undo / Redo Engine (coalesced drags, wheel & typing) ----
+    def _capture_snapshot(self) -> Tuple[Dict[str, Any], Optional[Tuple[str, str]]]:
+        return (copy.deepcopy(self._spec), self._selected)
+
+    def _end_coalesce(self) -> None:
+        self._coalesce_key = None
+
+    def _push_undo_snapshot(
+        self,
+        snap: Optional[Tuple[Dict[str, Any], Optional[Tuple[str, str]]]] = None,
+    ) -> None:
+        self._coalesce_timer.stop()
+        self._coalesce_key = None
+        entry = snap if snap is not None else self._capture_snapshot()
+        if self._undo_stack and self._undo_stack[-1][0] == entry[0]:
+            return
+        self._undo_stack.append(entry)
+        if len(self._undo_stack) > 60:
+            self._undo_stack = self._undo_stack[-60:]
+        self._redo_stack.clear()
+        self._sync_undo_redo_btns()
+
+    def _begin_coalesced_edit(self, key: str) -> None:
+        if self._coalesce_key != key:
+            entry = self._capture_snapshot()
+            if not self._undo_stack or self._undo_stack[-1][0] != entry[0]:
+                self._undo_stack.append(entry)
+                if len(self._undo_stack) > 60:
+                    self._undo_stack = self._undo_stack[-60:]
+            self._redo_stack.clear()
+            self._coalesce_key = key
+            self._sync_undo_redo_btns()
+        self._coalesce_timer.start(750)
+
+    def _on_interaction_started(self) -> None:
+        self._gesture_snapshot = self._capture_snapshot()
+
+    def _on_interaction_finished(self) -> None:
+        if self._gesture_snapshot is not None:
+            snap = self._gesture_snapshot
+            self._gesture_snapshot = None
+            if snap[0] != self._spec:
+                self._push_undo_snapshot(snap)
+
+    def _on_3d_about_to_wheel(self) -> None:
+        self._begin_coalesced_edit("wheel")
+
+    def _validate_selected(
+        self,
+        sel: Optional[Tuple[str, str]],
+    ) -> Optional[Tuple[str, str]]:
+        if sel is not None:
+            kind, eid = sel
+            if kind == "actor" and any(a["id"] == eid for a in self._spec.get("actors", [])):
+                return sel
+            if kind == "prop" and any(p["id"] == eid for p in self._spec.get("props", [])):
+                return sel
+        actors = self._spec.get("actors", [])
+        return ("actor", actors[0]["id"]) if actors else None
+
+    def _on_shortcut_undo(self) -> None:
+        fw = QApplication.focusWidget()
+        if isinstance(fw, QLineEdit) and fw.objectName() == "CompScrubEdit":
+            fw.undo()
+            return
+        self._undo()
+
+    def _on_shortcut_redo(self) -> None:
+        fw = QApplication.focusWidget()
+        if isinstance(fw, QLineEdit) and fw.objectName() == "CompScrubEdit":
+            fw.redo()
+            return
+        self._redo()
+
+    def _undo(self) -> None:
+        self._coalesce_timer.stop()
+        self._coalesce_key = None
+        self._gesture_snapshot = None
+        if not self._undo_stack:
+            return
+        self._redo_stack.append(self._capture_snapshot())
+        prev_spec, prev_sel = self._undo_stack.pop()
+        self._spec = prev_spec
+        self._selected = self._validate_selected(prev_sel)
+        self._sync_controls_from_spec()
+        self._persist_spec()
+        self._sync_undo_redo_btns()
+
+    def _redo(self) -> None:
+        self._coalesce_timer.stop()
+        self._coalesce_key = None
+        self._gesture_snapshot = None
+        if not self._redo_stack:
+            return
+        self._undo_stack.append(self._capture_snapshot())
+        next_spec, next_sel = self._redo_stack.pop()
+        self._spec = next_spec
+        self._selected = self._validate_selected(next_sel)
+        self._sync_controls_from_spec()
+        self._persist_spec()
+        self._sync_undo_redo_btns()
+
+    def _sync_undo_redo_btns(self) -> None:
+        p = theme_manager.palette
+        can_undo = bool(self._undo_stack)
+        can_redo = bool(self._redo_stack)
+        self._undo_btn.setEnabled(can_undo)
+        self._redo_btn.setEnabled(can_redo)
+        self._undo_btn.setIcon(get_icon("undo", p.text_primary if can_undo else p.text_muted, 14, self))
+        self._redo_btn.setIcon(get_icon("redo", p.text_primary if can_redo else p.text_muted, 14, self))
+        self._undo_btn.setToolTip(tr("comp_desk.undo"))
+        self._redo_btn.setToolTip(tr("comp_desk.redo"))
+
+    # ---- Expand / Restore Window ----
+    def _sync_expand_icon(self) -> None:
+        p = theme_manager.palette
+        icon_name = "win_restore" if self._is_expanded else "win_maximize"
+        tip = tr("comp_desk.restore_win") if self._is_expanded else tr("comp_desk.expand_win")
+        self._expand_btn.setIcon(get_icon(icon_name, p.text_secondary, 13, self))
+        self._expand_btn.setToolTip(tip)
+
+    def _compute_expanded_rect(self) -> QRect:
+        parent = self.parentWidget()
+        if parent is not None and parent.isVisible():
+            rect = QRect(parent.geometry())
+            scr = parent.screen() or self.screen() or QApplication.primaryScreen()
+            if scr is not None:
+                av = scr.availableGeometry()
+                if rect.width() > av.width() or rect.height() > av.height():
+                    rect = rect.intersected(av)
+            return rect
+        scr = self.screen() or QApplication.primaryScreen()
+        if scr is not None:
+            return scr.availableGeometry().adjusted(12, 12, -12, -12)
+        return QRect(self.geometry())
+
+    def _apply_expand_chrome(self) -> None:
+        if self._is_expanded:
+            self._outer_layout.setContentsMargins(0, 0, 0, 0)
+        else:
+            self._outer_layout.setContentsMargins(18, 14, 18, 20)
+        prop_val = "true" if self._is_expanded else "false"
+        for w in (self._surface, self._header):
+            w.setProperty("expanded", prop_val)
+            st = w.style()
+            if st is not None:
+                st.unpolish(w)
+                st.polish(w)
+        self._size_grip.setVisible(not self._is_expanded)
+        self._sync_expand_icon()
+        self.update()
+
+    def set_expanded(self, expanded: bool, emit_signal: bool = True) -> None:
+        target = bool(expanded)
+        if target == self._is_expanded:
+            if target and self.isVisible():
+                self.setGeometry(self._compute_expanded_rect())
+            return
+        if target:
+            if self.isVisible() or self._positioned_once:
+                self._normal_geometry = QRect(self.geometry())
+            self._is_expanded = True
+            self._apply_expand_chrome()
+            if self.isVisible() or (self.parentWidget() is not None and self.parentWidget().isVisible()):
+                self.setGeometry(self._compute_expanded_rect())
+        else:
+            self._is_expanded = False
+            self._apply_expand_chrome()
+            if self._normal_geometry is not None and self._normal_geometry.isValid():
+                self.setGeometry(self._normal_geometry)
+            else:
+                self.resize(1000, 668)
+                self._center_over_parent()
+        if emit_signal:
+            self.expanded_changed.emit(self._is_expanded)
+        QTimer.singleShot(0, self._sync_inspector_width)
+
+    def _toggle_expand_window(self) -> None:
+        self.set_expanded(not self._is_expanded, emit_signal=True)
 
     def _persist_spec(self) -> None:
         if self._block is None:
@@ -1402,133 +1568,35 @@ class CompositionDeskWindow(QWidget):
             self._block.composition_tag = self._spec["template"]
         self.spec_updated.emit(bid)
 
-    def _clear_layout_recursive(self, layout: QLayout) -> None:
-        while layout.count():
-            item = layout.takeAt(0)
-            w = item.widget()
-            if w is not None:
-                w.hide()
-                w.setParent(None)
-                w.deleteLater()
-            elif item.layout() is not None:
-                sub = item.layout()
-                self._clear_layout_recursive(sub)
-                sub.deleteLater()
+    def _sync_numeric_fields_only(self) -> None:
+        bp = camera_to_blender_params(self._spec["camera"])
+        self._nf_cam_x.set_value(bp["x"])
+        self._nf_cam_y.set_value(bp["y"])
+        self._nf_cam_z.set_value(bp["z"])
+        self._nf_cam_pitch.set_value(bp["pitch_deg"])
+        self._nf_cam_yaw.set_value(bp["yaw_deg"])
+        self._nf_cam_roll.set_value(bp["roll_deg"])
+        self._nf_cam_focal.set_value(bp["focal_mm"])
+        for mm, b in self._lens_btns.items():
+            b.setChecked(int(round(bp["focal_mm"])) == mm)
 
-    def _rebuild_params_ui(self) -> None:
-        self._clear_layout_recursive(self._params_body)
+        act = self._active_actor()
+        if act is not None:
+            self._nf_actor_x.set_value(act["x"])
+            self._nf_actor_z.set_value(act["z"])
+            self._nf_actor_yaw.set_value(act["yaw"])
+            self._nf_head_yaw.set_value(act["head_yaw"])
+            self._nf_actor_scale.set_value(act.get("scale", 1.0))
 
-        tmpl = self._spec["template"]
-        p = self._spec["params"]
-        lbl_min_w = theme_manager.scaled(68, 56)
-
-        def _add_choice_row(label_key: str, param_key: str, options: Tuple[str, ...], prefix: str) -> None:
-            cur = p.get(param_key)
-            if len(options) >= 5:
-                # Stack label over clean 3-column grid so 5-option params never clip even at 140% scale
-                wrap = QVBoxLayout()
-                wrap.setSpacing(5)
-                lbl = QLabel(tr(label_key), self._params_card)
-                lbl.setObjectName("CompFieldLabel")
-                wrap.addWidget(lbl)
-                panel = QFrame(self._params_card)
-                panel.setObjectName("CompSubPanel")
-                grid = QGridLayout(panel)
-                grid.setContentsMargins(4, 4, 4, 4)
-                grid.setHorizontalSpacing(3)
-                grid.setVerticalSpacing(3)
-                for c in range(3):
-                    grid.setColumnStretch(c, 1)
-                for i, opt in enumerate(options):
-                    btn = _make_seg_btn(tr(f"{prefix}.{opt}"), panel, checked=(cur == opt))
-                    btn.clicked.connect(lambda _c=False, pk=param_key, v=opt: self._set_param(pk, v))
-                    grid.addWidget(btn, i // 3, i % 3)
-                wrap.addWidget(panel)
-                self._params_body.addLayout(wrap)
-                return
-
-            row = QHBoxLayout()
-            row.setSpacing(8)
-            lbl = QLabel(tr(label_key), self._params_card)
-            lbl.setObjectName("CompFieldLabel")
-            lbl.setFixedWidth(lbl_min_w)
-            row.addWidget(lbl, 0)
-            track, tr_lay = _make_seg_track(self._params_card)
-            for opt in options:
-                btn = _make_seg_btn(tr(f"{prefix}.{opt}"), track, checked=(cur == opt))
-                btn.clicked.connect(lambda _c=False, pk=param_key, v=opt: self._set_param(pk, v))
-                tr_lay.addWidget(btn, 1)
-            row.addWidget(track, 1)
-            self._params_body.addLayout(row)
-
-        def _add_slider_row(label_key: str, param_key: str, lo: int, hi: int) -> None:
-            wrap = QVBoxLayout()
-            wrap.setSpacing(5)
-            hdr = QHBoxLayout()
-            hdr.setSpacing(6)
-            lbl = QLabel(tr(label_key), self._params_card)
-            lbl.setObjectName("CompFieldLabel")
-            hdr.addWidget(lbl, 1)
-            val_lbl = QLabel(f"{int(p.get(param_key, lo))}%", self._params_card)
-            val_lbl.setObjectName("CompValueBadge")
-            val_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            val_lbl.setMinimumWidth(theme_manager.scaled(42, 36))
-            hdr.addWidget(val_lbl, 0)
-            wrap.addLayout(hdr)
-
-            slider = QSlider(Qt.Orientation.Horizontal, self._params_card)
-            slider.setObjectName("ScaleSlider")
-            slider.setMinimumWidth(60)
-            slider.setRange(lo, hi)
-            slider.setValue(int(p.get(param_key, lo)))
-
-            def _on_slide(v: int, pk=param_key, vl=val_lbl) -> None:
-                vl.setText(f"{v}%")
-                self._set_param(pk, v, rebuild=False)
-                if pk == "fg_ratio":
-                    fg_lo, fg_hi = self._fg_ratio_bounds()
-                    self._slot_cards["foreground"].set_fg_ratio(v, fg_lo, fg_hi)
-
-            slider.valueChanged.connect(_on_slide)
-            wrap.addWidget(slider)
-            self._params_body.addLayout(wrap)
-
-        if tmpl == "rule_of_thirds":
-            _add_choice_row("comp_desk.param.anchor", "anchor", ("left_third", "right_third"), "comp_desk.param.anchor")
-            _add_choice_row("comp_desk.param.vertical", "vertical", ("upper", "middle", "lower"), "comp_desk.param.vertical")
-            _add_choice_row("comp_desk.param.horizon", "horizon", ("upper", "middle", "lower"), "comp_desk.param.vertical")
-            _add_slider_row("comp_desk.param.fg_ratio", "fg_ratio", 0, 40)
-        elif tmpl == "center":
-            _add_choice_row("comp_desk.param.vertical", "vertical", ("upper", "middle", "lower"), "comp_desk.param.vertical")
-            _add_choice_row("comp_desk.param.vignette", "vignette", VIGNETTE_KEYS, "comp_desk.param.vignette")
-            _add_slider_row("comp_desk.param.fg_ratio", "fg_ratio", 0, 35)
-        elif tmpl == "symmetry":
-            _add_choice_row("comp_desk.param.sym_mode", "sym_mode", SYM_MODE_KEYS, "comp_desk.param.sym_mode")
-            _add_slider_row("comp_desk.param.fg_ratio", "fg_ratio", 0, 35)
-        elif tmpl == "foreground_frame":
-            _add_choice_row("comp_desk.param.frame_shape", "frame_shape", FRAME_SHAPE_KEYS, "comp_desk.param.frame_shape")
-            _add_choice_row("comp_desk.param.fg_blur", "fg_blur", FG_BLUR_KEYS, "comp_desk.param.fg_blur")
-            _add_choice_row("comp_desk.param.anchor", "anchor", ("left_third", "center", "right_third"), "comp_desk.param.anchor")
-            _add_slider_row("comp_desk.param.fg_ratio", "fg_ratio", 15, 55)
-        elif tmpl == "over_shoulder":
-            _add_choice_row("comp_desk.param.shoulder_side", "shoulder_side", ("left", "right"), "comp_desk.param.shoulder_side")
-            _add_slider_row("comp_desk.param.fg_ratio", "fg_ratio", 18, 45)
-        elif tmpl == "negative_space":
-            _add_choice_row("comp_desk.param.space_side", "space_side", ("left", "right", "top"), "comp_desk.param.space_side")
-            _add_slider_row("comp_desk.param.space_ratio", "space_ratio", 40, 75)
-            _add_slider_row("comp_desk.param.fg_ratio", "fg_ratio", 0, 30)
-        elif tmpl in ("low_angle", "high_angle"):
-            _add_choice_row("comp_desk.param.tilt", "tilt", TILT_KEYS, "comp_desk.param.tilt")
-            _add_choice_row("comp_desk.param.anchor", "anchor", ("left_third", "center", "right_third"), "comp_desk.param.anchor")
-            _add_slider_row("comp_desk.param.fg_ratio", "fg_ratio", 0, 35)
-        elif tmpl == "pov":
-            _add_choice_row("comp_desk.param.pov_frame", "pov_frame", POV_FRAME_KEYS, "comp_desk.param.pov_frame")
-            _add_choice_row("comp_desk.param.anchor", "anchor", ("left_third", "center", "right_third"), "comp_desk.param.anchor")
-            _add_slider_row("comp_desk.param.fg_ratio", "fg_ratio", 0, 40)
-        elif tmpl == "diagonal":
-            _add_choice_row("comp_desk.param.diag_dir", "diag_dir", DIAG_DIR_KEYS, "comp_desk.param.diag_dir")
-            _add_choice_row("comp_desk.param.anchor", "anchor", ("left_third", "center", "right_third"), "comp_desk.param.anchor")
-            _add_slider_row("comp_desk.param.fg_ratio", "fg_ratio", 0, 35)
+        prop = self._active_prop()
+        if prop is not None:
+            self._nf_prop_x.set_value(prop["x"])
+            self._nf_prop_y.set_value(prop["y"])
+            self._nf_prop_z.set_value(prop["z"])
+            self._nf_prop_w.set_value(prop["w"])
+            self._nf_prop_h.set_value(prop["h"])
+            self._nf_prop_d.set_value(prop["d"])
+            self._nf_prop_yaw.set_value(prop["yaw"])
 
     def _sync_controls_from_spec(self) -> None:
         self._syncing_ui = True
@@ -1538,103 +1606,440 @@ class CompositionDeskWindow(QWidget):
             self._guides_chk.setChecked(bool(self._spec.get("show_guides", True)))
             for tmpl, btn in self._tmpl_btns.items():
                 btn.setChecked(self._spec["template"] == tmpl)
-            self._rebuild_params_ui()
+            for gk, btn in self._guide_btns.items():
+                btn.setChecked(self._spec["guide_mode"] == gk)
+            self._env_edit.setText(self._spec.get("environment", ""))
+
+            # Actor tab
+            self._rebuild_actor_strip()
+            act = self._active_actor()
             chars = list(self._project.characters) if self._project is not None else []
-            for skey, card in self._slot_cards.items():
-                card.bind(self._spec["template"], self._spec["slots"][skey], chars)
-            fg_lo, fg_hi = self._fg_ratio_bounds()
-            self._slot_cards["foreground"].set_fg_ratio(int(self._spec["params"].get("fg_ratio", 0)), fg_lo, fg_hi)
-            self._refresh_tab_dots()
-            self._refresh_preview_and_summary()
+            if act is not None:
+                _refresh_char_button(self._actor_char_btn, act.get("character_id"), chars, self._resolve_image_path, self)
+                for pk, b in self._pose_btns.items():
+                    b.setChecked(act["pose"] == pk)
+                cur_sub = act.get("sub_pose") or DEFAULT_SUB_POSE_BY_POSE[act["pose"]]
+                self._rebuild_sub_pose_grid(act["pose"], cur_sub)
+                cur_expr = str(act.get("expression") or "calm")
+                for ek, eb in self._expr_btns.items():
+                    eb.setChecked(ek == cur_expr)
+                self._actor_action_edit.setText(act.get("action", ""))
+                self._refresh_swatches(self._actor_swatches, act["color"])
+                self._remove_actor_btn.setEnabled(len(self._spec["actors"]) > 1)
+
+            # Prop tab
+            self._rebuild_prop_strip()
+            prop = self._active_prop()
+            has_prop = prop is not None
+            self._prop_empty_lbl.setVisible(not has_prop)
+            self._prop_detail.setVisible(has_prop)
+            if prop is not None:
+                self._prop_name_edit.setText(prop.get("label", ""))
+                self._refresh_swatches(self._prop_swatches, prop["color"])
+
+            self._sync_numeric_fields_only()
+            self._refresh_views()
         finally:
             self._syncing_ui = False
 
-    def _refresh_preview_and_summary(self) -> None:
-        self._viewfinder.set_state(self._spec, self._chars_map(), self._resolve_image_path)
+    def _refresh_views(self) -> None:
+        cmap = self._chars_map()
+        self._viewfinder.set_state(self._spec, cmap, self._resolve_image_path, self._selected)
+        self._blocking_map.set_state(self._spec, cmap, self._selected)
         if self._project is not None:
             self._sum_text.setText(serialize_composition_for_ai(self._spec, self._project, lang=i18n.language))
         else:
             self._sum_text.setText("")
 
+    # ---- Slots / Event Handlers ----
+    def _on_3d_camera_dragged(self) -> None:
+        self._sync_numeric_fields_only()
+        self._refresh_views()
+        self._persist_spec()
+
+    def _on_3d_entity_moved(self) -> None:
+        self._sync_numeric_fields_only()
+        self._refresh_views()
+        self._persist_spec()
+
+    def _on_blocking_map_changed(self) -> None:
+        self._sync_numeric_fields_only()
+        self._refresh_views()
+        self._persist_spec()
+
+    def _on_entity_selected(self, kind: str, entity_id: str) -> None:
+        self._selected = (kind, entity_id)
+        if kind == "actor" and self._active_tab_key != "actors":
+            self._set_active_tab("actors")
+        elif kind == "prop" and self._active_tab_key != "props":
+            self._set_active_tab("props")
+        self._sync_controls_from_spec()
+
     def _set_aspect_ratio(self, ar: str) -> None:
+        if self._spec["aspect_ratio"] == ar:
+            return
+        self._push_undo_snapshot()
         self._spec["aspect_ratio"] = ar
-        for name, btn in self._ar_btns.items():
-            btn.setChecked(name == ar)
-        self._refresh_preview_and_summary()
+        for name, b in self._ar_btns.items():
+            b.setChecked(name == ar)
+        self._refresh_views()
+        self._persist_spec()
+
+    def _set_focal(self, focal_mm: int) -> None:
+        if int(self._spec["camera"]["focal_mm"]) == int(focal_mm):
+            return
+        self._push_undo_snapshot()
+        self._spec["camera"]["focal_mm"] = int(focal_mm)
+        self._sync_numeric_fields_only()
+        self._refresh_views()
+        self._persist_spec()
+
+    def _on_cam_focal_field(self, val: float) -> None:
+        if self._syncing_ui:
+            return
+        self._spec["camera"]["focal_mm"] = max(18, min(135, int(round(val))))
+        for mm, b in self._lens_btns.items():
+            b.setChecked(self._spec["camera"]["focal_mm"] == mm)
+        self._refresh_views()
+        self._persist_spec()
+
+    def _on_cam_translate(self, x: Optional[float] = None, y: Optional[float] = None, z: Optional[float] = None) -> None:
+        if self._syncing_ui:
+            return
+        apply_camera_translation(self._spec["camera"], x=x, y=y, z=z)
+        self._refresh_views()
+        self._persist_spec()
+
+    def _on_cam_rotate(
+        self,
+        pitch_deg: Optional[float] = None,
+        yaw_deg: Optional[float] = None,
+        roll_deg: Optional[float] = None,
+    ) -> None:
+        if self._syncing_ui:
+            return
+        apply_camera_rotation(self._spec["camera"], pitch_deg=pitch_deg, yaw_deg=yaw_deg, roll_deg=roll_deg)
+        self._refresh_views()
+        self._persist_spec()
+
+    def _on_aim_active_actor(self) -> None:
+        act = self._active_actor()
+        if act is None:
+            return
+        snap = self._capture_snapshot()
+        sc = float(act.get("scale", 1.0))
+        fy = ACTOR_FOCUS_Y.get(act.get("pose", "standing"), 1.38) * sc
+        aim_camera_at(self._spec["camera"], float(act["x"]), fy, float(act["z"]))
+        if self._spec != snap[0]:
+            self._push_undo_snapshot(snap)
+        self._sync_numeric_fields_only()
+        self._refresh_views()
         self._persist_spec()
 
     def _on_guides_toggled(self, checked: bool) -> None:
         if self._syncing_ui:
             return
-        self._spec["show_guides"] = bool(checked)
-        self._refresh_preview_and_summary()
+        val = bool(checked)
+        if bool(self._spec.get("show_guides", True)) == val:
+            return
+        self._push_undo_snapshot()
+        self._spec["show_guides"] = val
+        self._refresh_views()
+        self._persist_spec()
+
+    def _set_guide_mode(self, mode: str) -> None:
+        if self._spec["guide_mode"] == mode:
+            return
+        self._push_undo_snapshot()
+        self._spec["guide_mode"] = mode
+        for k, b in self._guide_btns.items():
+            b.setChecked(k == mode)
+        self._refresh_views()
         self._persist_spec()
 
     def _set_template(self, tmpl: str) -> None:
-        if self._spec["template"] == tmpl:
-            self._tmpl_btns[tmpl].setChecked(True)
+        new_spec = switch_spec_template(self._spec, tmpl)
+        if new_spec == self._spec:
             return
-        self._spec = switch_spec_template(self._spec, tmpl)
+        self._push_undo_snapshot()
+        self._spec = new_spec
+        self._selected = ("actor", self._spec["actors"][0]["id"]) if self._spec["actors"] else None
         self._sync_controls_from_spec()
         self._persist_spec()
 
-    def _set_param(self, key: str, value: Any, rebuild: bool = True) -> None:
+    def _on_reset_view(self) -> None:
+        self._set_template(self._spec["template"])
+
+    def _on_env_changed(self, text: str) -> None:
         if self._syncing_ui:
             return
-        self._spec["params"][key] = value
-        if rebuild:
-            self._rebuild_params_ui()
-            if key == "fg_ratio":
-                fg_lo, fg_hi = self._fg_ratio_bounds()
-                self._slot_cards["foreground"].set_fg_ratio(int(value), fg_lo, fg_hi)
-        self._refresh_preview_and_summary()
+        val = text.strip()
+        if self._spec.get("environment", "") == val:
+            return
+        self._begin_coalesced_edit("env")
+        self._spec["environment"] = val
+        self._refresh_views()
         self._persist_spec()
 
-    def _on_fg_ratio_from_slot(self, value: int) -> None:
+    # Actors
+    def _select_actor_pill(self, actor_id: str) -> None:
+        self._selected = ("actor", actor_id)
+        self._sync_controls_from_spec()
+
+    def _on_add_actor(self) -> None:
+        actors = self._spec["actors"]
+        if len(actors) >= MAX_ACTORS:
+            return
+        self._push_undo_snapshot()
+        used_ids = {a.get("character_id") for a in actors}
+        pick_cid = None
+        if self._project is not None:
+            pick_cid = next((c.id for c in self._project.characters if c.id not in used_ids), None)
+        px, pz, pyaw = find_non_overlapping_actor_pos(actors, self._spec["camera"])
+        n = len(actors)
+        existing_ids = {a["id"] for a in actors}
+        k = n + 1
+        new_id = f"a{k}"
+        while new_id in existing_ids:
+            k += 1
+            new_id = f"a{k}"
+        actors.append(
+            make_actor(
+                new_id,
+                character_id=pick_cid,
+                x=px,
+                z=pz,
+                yaw=pyaw,
+                color=ACTOR_DEFAULT_COLORS[n % len(ACTOR_DEFAULT_COLORS)],
+            )
+        )
+        self._selected = ("actor", new_id)
+        self._sync_controls_from_spec()
+        self._persist_spec()
+
+    def _on_remove_actor(self) -> None:
+        actors = self._spec["actors"]
+        if len(actors) <= 1:
+            return
+        act = self._active_actor()
+        if act is None:
+            return
+        self._push_undo_snapshot()
+        self._spec["actors"] = [a for a in actors if a["id"] != act["id"]]
+        self._selected = ("actor", self._spec["actors"][0]["id"])
+        self._sync_controls_from_spec()
+        self._persist_spec()
+
+    def _on_pick_actor_char(self) -> None:
+        act = self._active_actor()
+        if act is None or self._project is None:
+            return
+        _popup_char_picker(
+            self._actor_char_btn,
+            act.get("character_id"),
+            list(self._project.characters),
+            self._resolve_image_path,
+            self._set_actor_char,
+            self,
+        )
+
+    def _set_actor_char(self, cid: Optional[str]) -> None:
+        act = self._active_actor()
+        if act is None or act.get("character_id") == cid:
+            return
+        self._push_undo_snapshot()
+        act["character_id"] = cid
+        self._sync_controls_from_spec()
+        self._persist_spec()
+
+    def _rebuild_sub_pose_grid(self, pose: str, cur_sub: str) -> None:
+        while self._sub_pose_grid.count():
+            item = self._sub_pose_grid.takeAt(0)
+            w = item.widget()
+            if w is not None:
+                w.setParent(None)
+                w.deleteLater()
+        self._sub_pose_btns.clear()
+        options = SUB_POSES_BY_POSE.get(pose, SUB_POSES_BY_POSE["standing"])
+        self._pose_count_lbl.setText(
+            tr("comp_desk.actor.sub_pose_count", pose=tr(f"comp_desk.pose.{pose}"), count=len(options))
+        )
+        min_h = theme_manager.scaled(23, 19)
+        for idx, sp_key in enumerate(options):
+            b = QToolButton(self._actors_page)
+            b.setObjectName("CompActorPill")
+            b.setText(tr(f"comp_desk.sub_pose.{sp_key}"))
+            b.setCheckable(True)
+            b.setChecked(sp_key == cur_sub)
+            b.setMinimumWidth(0)
+            b.setMinimumHeight(min_h)
+            b.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
+            b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            b.clicked.connect(lambda _c=False, sk=sp_key: self._set_actor_sub_pose(sk))
+            self._sub_pose_grid.addWidget(b, idx // 2, idx % 2)
+            self._sub_pose_btns[sp_key] = b
+
+    def _set_actor_pose(self, pose: str) -> None:
+        act = self._active_actor()
+        if act is None or act.get("pose") == pose:
+            return
+        self._push_undo_snapshot()
+        act["pose"] = pose
+        if act.get("sub_pose") not in SUB_POSES_BY_POSE.get(pose, ()):
+            act["sub_pose"] = DEFAULT_SUB_POSE_BY_POSE[pose]
+        for k, b in self._pose_btns.items():
+            b.setChecked(k == pose)
+        self._rebuild_sub_pose_grid(pose, act["sub_pose"])
+        self._refresh_views()
+        self._persist_spec()
+
+    def _set_actor_sub_pose(self, sub_pose: str) -> None:
+        act = self._active_actor()
+        if act is None:
+            return
+        base = SUB_POSE_TO_BASE.get(sub_pose, act.get("pose", "standing"))
+        if act.get("pose") == base and act.get("sub_pose") == sub_pose:
+            return
+        self._push_undo_snapshot()
+        act["pose"] = base
+        act["sub_pose"] = sub_pose
+        for k, b in self._pose_btns.items():
+            b.setChecked(k == base)
+        self._rebuild_sub_pose_grid(base, sub_pose)
+        self._refresh_views()
+        self._persist_spec()
+
+    def _set_actor_expr(self, expr: str) -> None:
+        act = self._active_actor()
+        if act is None or str(act.get("expression") or "calm") == expr:
+            return
+        self._push_undo_snapshot()
+        act["expression"] = expr
+        for ek, eb in self._expr_btns.items():
+            eb.setChecked(ek == expr)
+        self._refresh_views()
+        self._persist_spec()
+
+    def _set_actor_num(self, key: str, val: float) -> None:
         if self._syncing_ui:
             return
-        self._spec["params"]["fg_ratio"] = int(value)
-        self._rebuild_params_ui()
-        self._refresh_preview_and_summary()
+        act = self._active_actor()
+        if act is None:
+            return
+        act[key] = round(float(val), 2 if key in ("x", "z", "scale") else 1)
+        self._refresh_views()
         self._persist_spec()
 
-    def _on_fg_auto_enable(self) -> None:
-        if int(self._spec["params"].get("fg_ratio", 0)) <= 0:
-            self._spec["params"]["fg_ratio"] = 18
-            fg_lo, fg_hi = self._fg_ratio_bounds()
-            self._slot_cards["foreground"].set_fg_ratio(18, fg_lo, fg_hi)
-            self._rebuild_params_ui()
-            self._refresh_preview_and_summary()
-            self._persist_spec()
-
-    def _on_anchor_clicked(self, anchor_key: str) -> None:
-        tmpl = self._spec["template"]
-        if tmpl == "rule_of_thirds" and ":" in anchor_key:
-            ax, vy = anchor_key.split(":", 1)
-            self._spec["params"]["anchor"] = ax
-            self._spec["params"]["vertical"] = vy
-        elif tmpl == "center":
-            self._spec["params"]["vertical"] = anchor_key
-        elif tmpl in ("foreground_frame", "low_angle", "high_angle", "pov", "diagonal"):
-            self._spec["params"]["anchor"] = anchor_key
-        elif tmpl == "over_shoulder":
-            self._spec["params"]["shoulder_side"] = anchor_key
-        elif tmpl == "negative_space":
-            self._spec["params"]["space_side"] = anchor_key
-        self._rebuild_params_ui()
-        self._refresh_preview_and_summary()
+    def _snap_actor_yaw(self, ang: float) -> None:
+        act = self._active_actor()
+        if act is None or abs(float(act.get("yaw", 0.0)) - float(ang)) < 1e-4:
+            return
+        self._push_undo_snapshot()
+        act["yaw"] = float(ang)
+        self._nf_actor_yaw.set_value(ang)
+        self._refresh_views()
         self._persist_spec()
 
-    def _on_slot_changed(self, slot_key: str, data: Dict[str, Any]) -> None:
+    def _on_actor_action_changed(self, text: str) -> None:
         if self._syncing_ui:
             return
-        self._spec["slots"][slot_key] = data
-        self._refresh_tab_dots()
-        self._refresh_preview_and_summary()
+        act = self._active_actor()
+        if act is None:
+            return
+        val = text.strip()
+        if act.get("action", "") == val:
+            return
+        self._begin_coalesced_edit("actor_action")
+        act["action"] = val
+        self._refresh_views()
         self._persist_spec()
 
+    def _set_actor_color(self, hx: str) -> None:
+        act = self._active_actor()
+        if act is None or str(act.get("color", "")).lower() == str(hx).lower():
+            return
+        self._push_undo_snapshot()
+        act["color"] = hx
+        self._refresh_swatches(self._actor_swatches, hx)
+        self._rebuild_actor_strip()
+        self._refresh_views()
+        self._persist_spec()
+
+    # Props
+    def _select_prop_pill(self, prop_id: str) -> None:
+        self._selected = ("prop", prop_id)
+        self._sync_controls_from_spec()
+
+    def _on_add_prop(self, kind: str) -> None:
+        props = self._spec["props"]
+        if len(props) >= MAX_PROPS:
+            return
+        self._push_undo_snapshot()
+        existing = {p["id"] for p in props}
+        k = len(props) + 1
+        new_id = f"p{k}"
+        while new_id in existing:
+            k += 1
+            new_id = f"p{k}"
+        px, pz = find_non_overlapping_prop_pos(kind, self._spec["actors"], props)
+        props.append(make_prop(new_id, kind=kind, label="", x=px, z=pz))
+        self._selected = ("prop", new_id)
+        self._sync_controls_from_spec()
+        self._persist_spec()
+
+    def _on_remove_prop(self) -> None:
+        prop = self._active_prop()
+        if prop is None:
+            return
+        self._push_undo_snapshot()
+        self._spec["props"] = [p for p in self._spec["props"] if p["id"] != prop["id"]]
+        if self._spec["props"]:
+            self._selected = ("prop", self._spec["props"][0]["id"])
+        elif self._spec["actors"]:
+            self._selected = ("actor", self._spec["actors"][0]["id"])
+        else:
+            self._selected = None
+        self._sync_controls_from_spec()
+        self._persist_spec()
+
+    def _on_prop_label_changed(self, text: str) -> None:
+        if self._syncing_ui:
+            return
+        prop = self._active_prop()
+        if prop is None:
+            return
+        val = text.strip()
+        if prop.get("label", "") == val:
+            return
+        self._begin_coalesced_edit("prop_label")
+        prop["label"] = val
+        self._refresh_views()
+        self._persist_spec()
+
+    def _set_prop_num(self, key: str, val: float) -> None:
+        if self._syncing_ui:
+            return
+        prop = self._active_prop()
+        if prop is None:
+            return
+        prop[key] = round(float(val), 2 if key != "yaw" else 1)
+        self._refresh_views()
+        self._persist_spec()
+
+    def _set_prop_color(self, hx: str) -> None:
+        prop = self._active_prop()
+        if prop is None or str(prop.get("color", "")).lower() == str(hx).lower():
+            return
+        self._push_undo_snapshot()
+        prop["color"] = hx
+        self._refresh_swatches(self._prop_swatches, hx)
+        self._refresh_views()
+        self._persist_spec()
+
+    # Export / Clear
     def _on_export_png(self) -> None:
-        default_name = f"composition_{self._spec['template']}.png"
+        default_name = f"composition_3d_{self._spec['template']}.png"
         path_str, _ = QFileDialog.getSaveFileName(
             self,
             tr("comp_desk.export_title"),
@@ -1654,17 +2059,9 @@ class CompositionDeskWindow(QWidget):
             lang=i18n.language,
         )
         if img.save(path_str, "PNG"):
-            StyledMessageDialog.info(
-                self,
-                tr("comp_desk.export_title"),
-                tr("comp_desk.export_done", path=path_str),
-            )
+            StyledMessageDialog.info(self, tr("comp_desk.export_title"), tr("comp_desk.export_done", path=path_str))
         else:
-            StyledMessageDialog.warning(
-                self,
-                tr("common.warning"),
-                tr("comp_desk.export_failed"),
-            )
+            StyledMessageDialog.warning(self, tr("common.warning"), tr("comp_desk.export_failed"))
 
     def _on_clear_comp(self) -> None:
         if self._block is None:
@@ -1682,6 +2079,31 @@ class CompositionDeskWindow(QWidget):
         self._block.composition_spec = None
         self.spec_cleared.emit(bid)
         self.close()
+
+    # Painting / Window events
+    def paintEvent(self, event) -> None:  # type: ignore[override]
+        if self._is_expanded:
+            return
+        base = QRectF(self._surface.geometry())
+        if not base.isValid():
+            return
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setPen(Qt.PenStyle.NoPen)
+        rad = float(theme_manager.scaled(12, 8))
+        is_dark = theme_manager.theme == "dark"
+        layers = (
+            (15.0, 8.0, 24 if is_dark else 9),
+            (11.0, 5.5, 30 if is_dark else 12),
+            (7.0, 3.5, 38 if is_dark else 15),
+            (4.0, 2.0, 46 if is_dark else 18),
+            (1.5, 0.5, 54 if is_dark else 22),
+        )
+        for spread, dy, alpha in layers:
+            rect = base.adjusted(-spread, -spread + dy, spread, spread + dy)
+            painter.setBrush(QColor(0, 0, 0, alpha))
+            painter.drawRoundedRect(rect, rad + spread * 0.65, rad + spread * 0.65)
+        painter.end()
 
     def showEvent(self, event) -> None:  # type: ignore[override]
         self._sync_close_icon(False)
@@ -1708,12 +2130,18 @@ class CompositionDeskWindow(QWidget):
             elif etype in (QEvent.Type.Leave, QEvent.Type.HoverLeave):
                 self._sync_close_icon(False)
         elif watched in (self._header, self._title_lbl):
-            if etype == QEvent.Type.MouseButtonPress and isinstance(event, QMouseEvent):
+            if etype == QEvent.Type.MouseButtonDblClick and isinstance(event, QMouseEvent):
                 if event.button() == Qt.MouseButton.LeftButton:
+                    self._toggle_expand_window()
+                    return True
+            elif etype == QEvent.Type.MouseButtonPress and isinstance(event, QMouseEvent):
+                if event.button() == Qt.MouseButton.LeftButton:
+                    if self._is_expanded:
+                        return True
                     self._drag_offset = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
                     return True
             elif etype == QEvent.Type.MouseMove and isinstance(event, QMouseEvent):
-                if self._drag_offset is not None and (event.buttons() & Qt.MouseButton.LeftButton):
+                if not self._is_expanded and self._drag_offset is not None and (event.buttons() & Qt.MouseButton.LeftButton):
                     self.move(event.globalPosition().toPoint() - self._drag_offset)
                     return True
             elif etype == QEvent.Type.MouseButtonRelease:
@@ -1724,53 +2152,119 @@ class CompositionDeskWindow(QWidget):
     def retranslate_ui(self, *_: object) -> None:
         self._refresh_header_title()
         self._autosave_badge.setText(tr("comp_desk.autosaved"))
+        self._reset_btn.setText(tr("comp_desk.reset_view"))
         self._export_btn.setText(tr("comp_desk.export_png"))
         self._clear_btn.setText(tr("comp_desk.clear"))
-        self._ar_lbl.setText(tr("comp_desk.aspect_label"))
         self._guides_chk.setText(tr("comp_desk.guides"))
-        self._hint_lbl.setText(tr("comp_desk.hint_click_anchor"))
+        self._hint_lbl.setText(tr("comp_desk.hint_3d_nav"))
         self._sum_title.setText(tr("comp_desk.summary_title"))
+        self._bm_title.setText(tr("comp_desk.blocking_title"))
+        self._bm_tip.setText(tr("comp_desk.blocking_hint"))
         self._tmpl_title.setText(tr("comp_desk.templates_title"))
-        self._params_title.setText(tr("comp_desk.params_title"))
-        for key, btn in self._tab_btns.items():
-            btn.setText(tr(f"comp_desk.tab.{key}"))
-        for tmpl, btn in self._tmpl_btns.items():
-            btn.setText(tr(f"comp_desk.tmpl.{tmpl}"))
-        for card in self._slot_cards.values():
-            card.retranslate_ui()
-        self._rebuild_params_ui()
-        self._refresh_tab_dots()
-        self._refresh_preview_and_summary()
+        self._cam_pos_lbl.setText(tr("comp_desk.cam.pos_group"))
+        self._cam_rot_lbl.setText(tr("comp_desk.cam.rot_group"))
+        self._nf_cam_x.set_label(tr("comp_desk.cam.x"))
+        self._nf_cam_y.set_label(tr("comp_desk.cam.y"))
+        self._nf_cam_z.set_label(tr("comp_desk.cam.z"))
+        self._nf_cam_pitch.set_label(tr("comp_desk.cam.pitch"))
+        self._nf_cam_yaw.set_label(tr("comp_desk.cam.yaw"))
+        self._nf_cam_roll.set_label(tr("comp_desk.cam.roll"))
+        self._nf_cam_focal.set_label(tr("comp_desk.cam.focal"))
+        self._aim_btn.setText(tr("comp_desk.aim_actor"))
+        self._gm_lbl.setText(tr("comp_desk.cam.guide_mode"))
+        self._env_lbl.setText(tr("comp_desk.env_label"))
+        self._env_edit.setPlaceholderText(tr("comp_desk.env_placeholder"))
+        self._actor_pos_lbl.setText(tr("comp_desk.actor.pos_group"))
+        self._nf_actor_x.set_label(tr("comp_desk.actor.x"))
+        self._nf_actor_z.set_label(tr("comp_desk.actor.z"))
+        self._nf_actor_yaw.set_label(tr("comp_desk.actor.yaw"))
+        self._nf_head_yaw.set_label(tr("comp_desk.actor.head_yaw"))
+        self._nf_actor_scale.set_label(tr("comp_desk.actor.scale"))
+        self._actor_pose_lbl.setText(tr("comp_desk.actor.pose"))
+        self._actor_sub_lbl.setText(tr("comp_desk.actor.sub_pose"))
+        self._actor_expr_lbl.setText(tr("comp_desk.actor.expression"))
+        for ek, eb in self._expr_btns.items():
+            eb.setText(tr(f"comp_desk.expr_short.{ek}"))
+            eb.setToolTip(tr(f"comp_desk.expr.{ek}"))
+        self._sync_undo_redo_btns()
+        self._sync_expand_icon()
+        self._actor_action_edit.setPlaceholderText(tr("comp_desk.pose_placeholder"))
+        self._remove_actor_btn.setText(tr("comp_desk.actor.remove"))
+        self._prop_add_lbl.setText(tr("comp_desk.prop.add_label"))
+        self._prop_empty_lbl.setText(tr("comp_desk.prop.empty"))
+        self._prop_name_edit.setPlaceholderText(tr("comp_desk.prop.label_placeholder"))
+        self._prop_pos_lbl.setText(tr("comp_desk.prop.pos_group"))
+        self._nf_prop_x.set_label(tr("comp_desk.actor.x"))
+        self._nf_prop_y.set_label(tr("comp_desk.cam.y"))
+        self._nf_prop_z.set_label(tr("comp_desk.actor.z"))
+        self._nf_prop_w.set_label(tr("comp_desk.prop.width"))
+        self._nf_prop_h.set_label(tr("comp_desk.prop.height"))
+        self._nf_prop_d.set_label(tr("comp_desk.prop.depth"))
+        self._nf_prop_yaw.set_label(tr("comp_desk.prop.yaw"))
+        self._remove_prop_btn.setText(tr("comp_desk.prop.remove"))
+        for k, b in self._tab_btns.items():
+            b.setText(tr(f"comp_desk.tab.{k}"))
+        for tmpl, b in self._tmpl_btns.items():
+            b.setText(tr(f"comp_desk.tmpl.{tmpl}"))
+        for gk, b in self._guide_btns.items():
+            b.setText(tr(f"comp_desk.guide.{gk}"))
+        for pk, b in self._pose_btns.items():
+            b.setText(tr(f"comp_desk.pose.{pk}"))
+        for skey, _ang, b in self._snap_btns:
+            b.setText(tr(f"comp_desk.actor.snap_{skey}"))
+        for pk, b in self._prop_add_btns.items():
+            b.setText(f"+ {tr(f'comp_desk.prop.kind.{pk}')}")
+        self._sync_controls_from_spec()
 
     def apply_theme(self, *_: object) -> None:
         p = theme_manager.palette
         s = theme_manager.scaled
-        pane_min = s(386, 354)
-        pane_max = s(492, 430)
-        self._inspector_pane.setMinimumWidth(pane_min)
-        self._inspector_pane.setMaximumWidth(pane_max)
+        rail_w = min(s(348, 316), 392)
+        self._inspector_pane.setFixedWidth(rail_w)
+        self._blocking_map.apply_scale()
+        self._gm_lbl.setFixedWidth(s(46, 38))
+        for nf in self._scrub_fields:
+            nf.apply_scale()
 
-        min_tab_h = s(28, 24)
-        min_tile_h = s(32, 26)
-        min_seg_h = s(26, 22)
+        min_tab_h = s(24, 21)
+        min_tile_h = s(26, 22)
+        min_seg_h = s(22, 18)
+        min_expr_h = s(22, 19)
+        hdr_btn_sz = s(26, 22)
         for btn in self.findChildren(QToolButton, "CompTabBtn"):
             btn.setMinimumHeight(min_tab_h)
         for btn in self.findChildren(QToolButton, "CompTemplateTile"):
             btn.setMinimumHeight(min_tile_h)
         for btn in self.findChildren(QToolButton, "CompTrackBtn"):
             btn.setMinimumHeight(min_seg_h)
+        for btn in self.findChildren(QToolButton, "CompExprPill"):
+            btn.setMinimumHeight(min_expr_h)
+        for btn in (self._undo_btn, self._redo_btn, self._expand_btn):
+            btn.setFixedSize(hdr_btn_sz, hdr_btn_sz)
+        self._aim_btn.setMinimumHeight(s(24, 21))
+
+        bar_font = max(9.5, min(11.5, 10.5 * theme_manager.scale))
+        bar_pad_x = max(3, min(6, s(5, 3)))
+        bar_pad_y = max(1, min(3, s(2, 1)))
+        for btn in list(self._ar_btns.values()) + list(self._lens_btns.values()):
+            btn.setStyleSheet(
+                f"QToolButton {{ padding: {bar_pad_y}px {bar_pad_x}px; font-size: {bar_font:.1f}px; }}"
+            )
+            btn.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+            btn.setMinimumWidth(
+                btn.fontMetrics().horizontalAdvance(btn.text())
+                + bar_pad_x * 2
+                + (8 if ":" in btn.text() and "." in btn.text() else 4)
+            )
+            btn.updateGeometry()
+        self._bm_tip.setStyleSheet(f"font-size: {min(10.5, 10.0 * theme_manager.scale):.1f}px;")
 
         self._icon_lbl.setPixmap(get_icon("composition", p.comp_tag_text, 16, self).pixmap(QSize(16, 16)))
-        hovered = self.isVisible() and self._close_btn.underMouse()
-        self._sync_close_icon(hovered)
-        for card in self._slot_cards.values():
-            card._refresh_swatches()
-            card._refresh_char_btn()
-            card._rebuild_chips()
-        self._refresh_tab_dots()
-        self._rebuild_params_ui()
+        self._sync_undo_redo_btns()
+        self._sync_expand_icon()
+        self._sync_close_icon(self.isVisible() and self._close_btn.underMouse())
+        self._sync_controls_from_spec()
         self._sync_inspector_width()
-        self._refresh_preview_and_summary()
         QTimer.singleShot(0, self._sync_inspector_width)
 
     def closeEvent(self, event) -> None:  # type: ignore[override]

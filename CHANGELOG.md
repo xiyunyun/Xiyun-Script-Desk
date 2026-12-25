@@ -2,6 +2,17 @@
 
 All notable changes to **XiyunScriptDesk（熙云剧本台）** will be documented in this file.
 
+## [1.6.0] - 2026-12-25
+
+### Added
+- **Soft-3D Clay-Studio Composition Desk (`version: 2`)**: Rebuilt the standalone Composition Desk into a pure-Python + `QPainter` 3D clay studio (zero Qt3D/OpenGL/new dependencies) with an interactive **Top-Down Blocking Map**, 1–4 articulated mannequins, simple studio props (`doorway`, `window`, `pillar`, `wall`, `table`, `chair`, `block`), and 10 physically calibrated framing templates (`~5 ms` per 1280×720 render). Legacy `version: 1` specs upgrade losslessly on open.
+- **Blender-Style Orthogonal Camera Controls & `ScrubNumberField`**: Separated pure camera translation `(X, Y, Z)` from pure in-place rotation `(Pitch, Yaw, Roll)`, added `ScrubNumberField` pills (drag to scrub, single-click to type exact values, right-click to reset, `Shift` precision, `Ctrl` snap), direct 3D floor dragging of actors/props, and collision-free actor/prop spawning.
+- **6 Base Postures × 20 Articulated Sub-Poses × 8 Expressions**: Added articulated 3D joint kinematics across `standing`, `walking`, `sitting`, `crouching`, `leaning`, and `lying` (including arms crossed, hands on hips, reaching out, touch hair, running, look-back, desk lean, legs crossed, hug knees, crouch inspect, one-knee kneel, low hide, wall/railing lean, supine, side curl, elbow prop) plus 8 expressions (`eyes_closed` renders a subtle recessed closed-eye line). Redesigned the `Actors` tab into cohesive rounded-capsule groups (no dropdown menus) with a `4×2` expression capsule grid.
+- **Composition Desk Undo/Redo & Expand-to-Main-Window Toggle**: Added internal header **Undo / Redo** buttons (`Ctrl+Z` / `Ctrl+Y` / `Ctrl+Shift+Z`) with coalesced gesture/wheel/typing history covering **Reset View** and all discrete edits (up to 60 steps), plus an **Expand / Restore** button (and header double-click) that resizes the desk to match the parent MainWindow geometry and persists `comp_desk_expanded` in `app_config.json`.
+
+### Changed
+- **Upgraded 3D Spatial AI Summary & `[构图台]` Directive Schema**: `serialize_composition_for_ai()` and `[构图台]` JSON directives now emit focal length, camera height, angle, screen zone, distance, shot size, sub-pose (when non-default), and expression (when non-`calm`), synced across `AGENTS.md`, `script.xiyun.md`, and the built-in AI assistant.
+
 ## [1.5.0] - 2026-12-25
 
 ### Added

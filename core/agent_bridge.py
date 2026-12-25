@@ -744,41 +744,29 @@ ScriptData/
 ```markdown
 [场景] 旧旅馆三楼走廊 | 雨夜
 [构图 · 前景框式] 透过虚化的湿润门框望向走廊尽头，@雾宁 半身停在 304 房门前
-[构图台] {{"template":"foreground_frame","aspect":"16:9","params":{{"frame_shape":"doorway","fg_ratio":28,"fg_blur":"soft","anchor":"center"}},"A":{{"kind":"text","visual":"hallway","text":"昏暗走廊","color":"#8B7D6B"}},"B":{{"kind":"character","character":"雾宁","framing":"half_body","facing":"back","color":"#2E8B7A"}},"C":{{"kind":"text","visual":"door_frame","text":"木门框","color":"#6E523F"}}}}
+[构图台] {{"v":2,"template":"foreground_frame","aspect":"16:9","camera":{{"x":0,"y":1.46,"z":3.55,"target_x":0,"target_y":1.26,"target_z":-0.5,"focal_mm":35,"roll_deg":0}},"actors":[{{"character":"雾宁","x":0,"z":-0.65,"yaw":180,"color":"#2E8B7A"}}],"props":[{{"kind":"doorway","label":"木门框","x":0,"y":0,"z":1.55,"yaw":0,"w":1.55,"h":2.25,"d":0.22,"color":"#6E523F"}}],"env":"昏暗走廊"}}
 [描写] 雨声顺着窗缝渗进来，黄铜门把传来一声极轻的“咔哒”响动，她指尖一顿。
 [镜头 · 推镜] 镜头越过 @雾宁 肩头缓缓推向半开的门缝。
 [正文] 暖黄灯光静静落在潮湿地毯上，像在等待谁先迈出下一步。
 ```
 
-## 4. `[构图台]` 可视化构图 JSON 规范
+## 4. `[构图台]` 3D 可视化构图 JSON 规范（v2，兼容旧版 v1）
 
-在任意 `[镜头 · ...]` 或 `[构图 · ...]` 行正下方紧跟一行 `[构图台] {{...}}`（单行 JSON），软件会自动渲染并同步可视化构图台：
+在任意 `[镜头 · ...]` 或 `[构图 · ...]` 行正下方紧跟一行 `[构图台] {{...}}`（单行 JSON），软件会自动渲染为 3D 灰模分镜并同步构图台（**旧版 v1 `A/B/C` 格式仍兼容读取并自动升级为 v2**）：
 
-- `template`（10 种模板）：`rule_of_thirds` | `center` | `symmetry` | `foreground_frame` | `over_shoulder` | `negative_space` | `low_angle` | `high_angle` | `pov` | `diagonal`
+- `v`: `2`
+- `template`（10 种预设）：`rule_of_thirds` | `center` | `symmetry` | `foreground_frame` | `over_shoulder` | `negative_space` | `low_angle` | `high_angle` | `pov` | `diagonal`
 - `aspect`（5 种画幅）：`16:9` | `9:16` | `2.39:1` | `4:3` | `1:1`
-- `show_guides`：可选布尔值（默认 `true`，仅关闭辅助线时写 `false`）
-- `params`（按模板选填）：
-  - 通用位置：`anchor` (`left_third` | `center` | `right_third`)、`vertical` / `horizon` (`upper` | `middle` | `lower`)、`fg_ratio` (`0`–`55`)
-  - `foreground_frame`：`frame_shape` (`doorway` | `window` | `arch` | `foliage` | `sides`)、`fg_blur` (`sharp` | `soft` | `heavy` | `silhouette`)
-  - `over_shoulder`：`shoulder_side` (`left` | `right`)
-  - `negative_space`：`space_side` (`left` | `right` | `top`)、`space_ratio` (`40`–`75`)
-  - `symmetry`：`sym_mode` (`vertical_axis` | `corridor` | `reflection`)
-  - `center`：`vignette` (`none` | `soft` | `strong`)
-  - `low_angle` / `high_angle`：`tilt` (`mild` | `dramatic`)
-  - `pov`：`pov_frame` (`clean` | `hands` | `viewfinder`)
-  - `diagonal`：`diag_dir` (`bl_tr` | `tl_br`)
-- 图层槽位 `A`（背景）、`B`（主体）、`C`（前景）：
-  - **文字元素槽**：`{{"kind":"text","visual":"...","text":"简述","color":"#5B7FA6"}}`
-    - `A` 背景 `visual` 预设：`auto` | `mountains` | `city_street` | `classroom` | `hallway` | `sea_horizon` | `neon_night` | `forest` | `interior`
-    - `C` 前景 `visual` 预设：`auto` | `roadside_tree` | `door_frame` | `window_frame` | `blurred_crowd` | `branches` | `table_cup` | `railing` | `rain_bokeh`
-  - **角色槽**：`{{"kind":"character","character":"角色名","framing":"full_body|knees|half_body|bust|head_closeup","facing":"front|three_quarter_left|three_quarter_right|left|right|back|over_shoulder_look","pose":"可选","color":"#2E8B7A"}}`
-  - **多人同框（`B.extras`，最多 3 名额外人物）**：数组元素含 `character`、`position` (`left|center|right|back_left|back_right`)、`framing`、`facing`、`pose`、`color`。
+- `camera`（右手坐标系，单位米，`+Z` 朝向默认机位）：`{{"x":0,"y":1.46,"z":3.55,"target_x":0,"target_y":1.26,"target_z":0,"focal_mm":35,"roll_deg":0}}`（`focal_mm`: `18`–`135`；`y`: `0.20`–`4.50`；`roll_deg`: `-30`–`30`）
+- `actors`（1–4 名人物，`yaw=0` 正朝 `+Z`，`±180` 背对镜头）：`[{{"character":"角色名","x":0,"z":0,"yaw":0,"head_yaw":0,"pose":"standing|walking|sitting|crouching|leaning|lying","sub_pose":"可选（20种细分动作）","expr":"可选（8种神态）","action":"可选","color":"#2E8B7A"}}]`
+- `props`（0–4 个参考景物）：`[{{"kind":"doorway|window|pillar|wall|table|chair|block","label":"备注","x":0,"y":0,"z":1.5,"yaw":0,"w":1.5,"h":2.2,"d":0.22,"color":"#6E523F"}}]`
+- `env`：可选环境氛围简述（如 `"昏暗走廊"`）
 
 完整示例（`[构图台]` 必须紧跟在对应 `[镜头]` / `[构图]` 行下方）：
 
 ```markdown
-[构图 · 前景框式] 透过虚化的玻璃窗框望向黄昏街道上的 @雾宁，半身侧朝左
-[构图台] {{"template":"foreground_frame","aspect":"16:9","params":{{"frame_shape":"window","fg_ratio":32,"fg_blur":"soft","anchor":"center"}},"A":{{"kind":"text","visual":"city_street","text":"黄昏街道","color":"#64748B"}},"B":{{"kind":"character","character":"雾宁","framing":"half_body","facing":"left","color":"#2E8B7A"}},"C":{{"kind":"text","visual":"window_frame","text":"玻璃窗框","color":"#4F6478"}}}}
+[构图 · 前景框式] 透过窗框望向黄昏街道上的 @雾宁，半身侧朝左
+[构图台] {{"v":2,"template":"foreground_frame","aspect":"16:9","camera":{{"x":0,"y":1.46,"z":3.55,"target_x":0,"target_y":1.26,"target_z":-0.5,"focal_mm":35,"roll_deg":0}},"actors":[{{"character":"雾宁","x":0,"z":-0.65,"yaw":-88,"color":"#2E8B7A"}}],"props":[{{"kind":"window","label":"窗框","x":0,"y":0.72,"z":1.55,"yaw":0,"w":1.75,"h":1.45,"d":0.2,"color":"#4F6478"}}],"env":"黄昏街道"}}
 ```
 
 ## 5. 编写生图 / 生视频提示词的硬性规则
@@ -1050,16 +1038,17 @@ def _build_web_system_rules(
             "   - `[正文] 叙述段落`\n"
             "   正文中提及角色时写 `@角色名`；简短改动说明放在 ` ```script ` 代码块之外。\n"
             "   **编排节奏建议**：充分发挥 6 类块的各自优势交替排布（即便是纯视觉/无台词戏，也可省略 `[台词]` 后自然穿插 `[镜头]` 交代运镜、`[构图]` 锚定关键空间、`[描写]` 刻画微动作/光影与声效、`[正文]` 做情绪留白），`[构图台]` 优先配在关键调度画面下，使节奏有主次和呼吸感。\n"
-            "7. **`[构图台]` 同步规则**：每当新增或改写 `[镜头 · ...]` / `[构图 · ...]` 行且涉及可视化构图、人物站位、入镜占比、多人同框或前景/背景设计时，请紧跟在该行正下方输出一行单行 JSON `[构图台] {...}`：\n"
+            "7. **`[构图台]` 同步规则（v2 3D，兼容旧版 v1）**：每当新增或改写 `[镜头 · ...]` / `[构图 · ...]` 行且涉及空间站位、机位焦段、多人同框或前景/背景景物时，请紧跟在该行正下方输出一行单行 JSON `[构图台] {...}`：\n"
+            "   - `v`: `2`\n"
             "   - `template`: `rule_of_thirds | center | symmetry | foreground_frame | over_shoulder | negative_space | low_angle | high_angle | pov | diagonal`\n"
             "   - `aspect`: `16:9 | 9:16 | 2.39:1 | 4:3 | 1:1`\n"
-            "   - `params`: 选填 `anchor`(`left_third|center|right_third`), `vertical`/`horizon`(`upper|middle|lower`), `fg_ratio`(0-55), `frame_shape`(`doorway|window|arch|foliage|sides`), `fg_blur`(`sharp|soft|heavy|silhouette`), `shoulder_side`(`left|right`), `space_side`(`left|right|top`), `space_ratio`(40-75), `sym_mode`(`vertical_axis|corridor|reflection`), `vignette`(`none|soft|strong`), `tilt`(`mild|dramatic`), `pov_frame`(`clean|hands|viewfinder`), `diag_dir`(`bl_tr|tl_br`)\n"
-            "   - `A`(背景): `{\"visual\":\"mountains|city_street|classroom|hallway|sea_horizon|neon_night|forest|interior\",\"text\":\"简述\"}`\n"
-            "   - `B`(主体): `{\"character\":\"角色名\",\"framing\":\"full_body|knees|half_body|bust|head_closeup\",\"facing\":\"front|three_quarter_left|three_quarter_right|left|right|back|over_shoulder_look\",\"pose\":\"可选\",\"extras\":[{\"character\":\"角色2\",\"position\":\"left|center|right|back_left|back_right\",\"framing\":\"...\",\"facing\":\"...\"}]}`\n"
-            "   - `C`(前景): `{\"visual\":\"roadside_tree|door_frame|window_frame|blurred_crowd|branches|table_cup|railing|rain_bokeh\",\"text\":\"简述\"}` 或过肩人物 `{\"character\":\"角色名\",\"framing\":\"bust\",\"facing\":\"back\"}`\n"
+            "   - `camera`: `{\"x\":0,\"y\":1.46,\"z\":3.55,\"target_x\":0,\"target_y\":1.26,\"target_z\":0,\"focal_mm\":35,\"roll_deg\":0}`（单位米，`y` 为机高）\n"
+            "   - `actors`（1-4人，`yaw=0` 正朝 `+Z`，`180` 背对镜头）: `[{\"character\":\"角色名\",\"x\":0,\"z\":0,\"yaw\":0,\"head_yaw\":0,\"pose\":\"standing|walking|sitting|crouching|leaning|lying\",\"sub_pose\":\"可选\",\"expr\":\"可选\",\"action\":\"可选\"}]`\n"
+            "   - `props`（0-4件）: `[{\"kind\":\"doorway|window|pillar|wall|table|chair|block\",\"label\":\"备注\",\"x\":0,\"y\":0,\"z\":1.5,\"yaw\":0,\"w\":1.5,\"h\":2.2,\"d\":0.22}]`\n"
+            "   - `env`: 可选环境氛围简述\n"
             "   示例：\n"
-            "   `[构图 · 前景框式] 透过虚化的玻璃窗框望向黄昏街道上的 @雾宁，半身侧朝左`\n"
-            "   `[构图台] {\"template\":\"foreground_frame\",\"aspect\":\"16:9\",\"params\":{\"frame_shape\":\"window\",\"fg_ratio\":32,\"fg_blur\":\"soft\",\"anchor\":\"center\"},\"A\":{\"visual\":\"city_street\",\"text\":\"黄昏街道\"},\"B\":{\"character\":\"雾宁\",\"framing\":\"half_body\",\"facing\":\"left\"},\"C\":{\"visual\":\"window_frame\",\"text\":\"玻璃窗框\"}}`"
+            "   `[构图 · 前景框式] 透过窗框望向黄昏街道上的 @雾宁，半身侧朝左`\n"
+            "   `[构图台] {\"v\":2,\"template\":\"foreground_frame\",\"aspect\":\"16:9\",\"camera\":{\"x\":0,\"y\":1.46,\"z\":3.55,\"target_x\":0,\"target_y\":1.26,\"target_z\":-0.5,\"focal_mm\":35,\"roll_deg\":0},\"actors\":[{\"character\":\"雾宁\",\"x\":0,\"z\":-0.65,\"yaw\":-88}],\"props\":[{\"kind\":\"window\",\"label\":\"窗框\",\"x\":0,\"y\":0.72,\"z\":1.55,\"yaw\":0,\"w\":1.75,\"h\":1.45,\"d\":0.2}],\"env\":\"黄昏街道\"}`"
         )
     director_text = (director_prompt or "").strip()
     if director_text:

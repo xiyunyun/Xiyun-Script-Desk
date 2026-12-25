@@ -54,6 +54,7 @@ class AppConfig:
     agent_mirror_hot_reload: bool = True
     director_preset_id: str = "default"
     director_custom_prompt: str = ""
+    comp_desk_expanded: bool = False
 
     @classmethod
     def from_dict(cls, data: dict) -> "AppConfig":
@@ -150,6 +151,7 @@ class AppConfig:
             agent_mirror_hot_reload=bool(data.get("agent_mirror_hot_reload", True)),
             director_preset_id=director_preset,
             director_custom_prompt=director_custom,
+            comp_desk_expanded=bool(data.get("comp_desk_expanded", False)),
         )
 
 

@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from core.composition import format_composition_summary, normalize_spec
+from core.composition import extract_spec_character_ids, format_composition_summary, normalize_spec
 from core.i18n import i18n, tr
 from core.models import CharacterAsset, ScriptProject
 from ui.theme import theme_manager
@@ -46,20 +46,7 @@ def _spec_character_signature(
     resolve_image_path: Callable[[CharacterAsset], Optional[Path]],
 ) -> tuple:
     norm = normalize_spec(spec)
-    cids: List[str] = []
-    slots = norm.get("slots", {})
-    if isinstance(slots, dict):
-        for slot_key in ("background", "subject", "foreground"):
-            slot = slots.get(slot_key)
-            if isinstance(slot, dict):
-                cid = str(slot.get("character_id", "") or "")
-                if cid and cid not in cids:
-                    cids.append(cid)
-                for ex in slot.get("extras", []) or []:
-                    if isinstance(ex, dict):
-                        ecid = str(ex.get("character_id", "") or "")
-                        if ecid and ecid not in cids:
-                            cids.append(ecid)
+    cids = extract_spec_character_ids(norm)
     sig_parts = []
     for cid in cids:
         ch = characters_map.get(cid)

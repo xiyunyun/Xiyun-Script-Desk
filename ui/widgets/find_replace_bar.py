@@ -137,8 +137,14 @@ def resolve_replacement_for_text_mode(
 
 
 def composition_spec_uses_char(spec: Optional[dict], char_id: str) -> bool:
-    """Return True if *char_id* appears in any slot or extra character in *spec*."""
+    """Return True if *char_id* appears in a v2 actor list or legacy v1 slot/extra."""
     if not isinstance(spec, dict) or not char_id:
+        return False
+    actors = spec.get("actors")
+    if isinstance(actors, list):
+        for actor in actors:
+            if isinstance(actor, dict) and actor.get("character_id") == char_id:
+                return True
         return False
     slots = spec.get("slots")
     if not isinstance(slots, dict):
@@ -149,9 +155,10 @@ def composition_spec_uses_char(spec: Optional[dict], char_id: str) -> bool:
             continue
         if slot.get("character_id") == char_id:
             return True
-        for ex in slot.get("extras", []) or []:
-            if isinstance(ex, dict) and ex.get("character_id") == char_id:
-                return True
+        for list_key in ("extra_characters", "extras"):
+            for ex in slot.get(list_key, []) or []:
+                if isinstance(ex, dict) and ex.get("character_id") == char_id:
+                    return True
     return False
 
 
@@ -160,14 +167,21 @@ def replace_char_in_composition_spec(
     src_id: str,
     dst_id: str,
 ) -> Tuple[Optional[dict], bool]:
-    """Return a deep-copied spec with *src_id* replaced by *dst_id* across all slots."""
+    """Return a deep-copied spec with *src_id* replaced by *dst_id* (v2 or v1)."""
     if not isinstance(spec, dict) or not src_id or not dst_id or src_id == dst_id:
         return (spec, False)
     updated = copy.deepcopy(spec)
+    changed = False
+    actors = updated.get("actors")
+    if isinstance(actors, list):
+        for actor in actors:
+            if isinstance(actor, dict) and actor.get("character_id") == src_id:
+                actor["character_id"] = dst_id
+                changed = True
+        return (updated if changed else spec, changed)
     slots = updated.get("slots")
     if not isinstance(slots, dict):
         return (spec, False)
-    changed = False
     for key in _COMP_SLOT_KEYS:
         slot = slots.get(key)
         if not isinstance(slot, dict):
@@ -175,10 +189,11 @@ def replace_char_in_composition_spec(
         if slot.get("character_id") == src_id:
             slot["character_id"] = dst_id
             changed = True
-        for ex in slot.get("extras", []) or []:
-            if isinstance(ex, dict) and ex.get("character_id") == src_id:
-                ex["character_id"] = dst_id
-                changed = True
+        for list_key in ("extra_characters", "extras"):
+            for ex in slot.get(list_key, []) or []:
+                if isinstance(ex, dict) and ex.get("character_id") == src_id:
+                    ex["character_id"] = dst_id
+                    changed = True
     return (updated if changed else spec, changed)
 
 

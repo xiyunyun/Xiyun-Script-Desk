@@ -414,6 +414,18 @@ SVG_ICONS: Dict[str, str] = {
         '<circle cx="11" cy="11" r="7"/>'
         '<line x1="20" y1="20" x2="16.2" y2="16.2"/></svg>'
     ),
+    "undo": (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" '
+        'stroke="{color}" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">'
+        '<polyline points="9 14 4 9 9 4"/>'
+        '<path d="M20 20v-7a4 4 0 0 0-4-4H4"/></svg>'
+    ),
+    "redo": (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" '
+        'stroke="{color}" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">'
+        '<polyline points="15 14 20 9 15 4"/>'
+        '<path d="M4 20v-7a4 4 0 0 1 4-4h12"/></svg>'
+    ),
 }
 
 _MAX_PIXMAP_CACHE_ENTRIES = 512

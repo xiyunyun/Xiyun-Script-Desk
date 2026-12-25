@@ -872,8 +872,14 @@ class MainWindow(QMainWindow):
             self._comp_desk.spec_updated.connect(self._on_comp_spec_updated)
             self._comp_desk.spec_cleared.connect(self._on_comp_spec_cleared)
             self._comp_desk.backdrop_focus_changed.connect(self.set_backdrop_blur)
+            self._comp_desk.expanded_changed.connect(self._on_comp_desk_expanded_changed)
+            self._comp_desk.set_expanded(self.cfg.comp_desk_expanded, emit_signal=False)
         self._comp_desk.open_for_block(self.project, blk, idx + 1)
         self._sync_comp_desk_btn(bid)
+
+    def _on_comp_desk_expanded_changed(self, expanded: bool) -> None:
+        self.cfg.comp_desk_expanded = bool(expanded)
+        self.config_manager.save()
 
     def _on_comp_spec_updated(self, block_id: str) -> None:
         self.editor_canvas.refresh_block_composition(block_id)

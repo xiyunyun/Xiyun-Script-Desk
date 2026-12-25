@@ -32,9 +32,58 @@ class ChangelogEntry:
 
 _RAW_CHANGELOG: Tuple[Dict[str, object], ...] = (
     {
-        "version": "1.5.0",
+        "version": "1.6.0",
         "date": "2026-12-25",
         "is_latest": True,
+        "headline": {
+            "zh": "全新 3D 灰模构图台、20 种细分动作与神态、窗内撤回与一键放大",
+            "en": "3D Clay Composition Desk, 20 Poses & Moods, Desk Undo & Expand",
+            "ja": "新 3D 構図デスク、20 種のポーズと表情、個別アンドゥ・拡大表示",
+        },
+        "groups": (
+            (
+                "added",
+                {
+                    "zh": (
+                        "全新 3D 灰模构图台：立体摄影棚视图搭配右侧俯视调度图，支持 1–4 人同框、自定义简单景物与 10 套物理机位模板，旧版构图打开自动无损升级",
+                        "更顺手的机位与参数调节：机位位置与角度彼此独立互不干扰，参数栏按住左右拖动、单击输入精确数值、右键一键复原；支持在 3D 画面直接拖动人物与景物站位，新增人物自动避开重叠",
+                        "6 大基础体态 × 20 种细分动作 × 8 种神态（涵盖站立、行进、坐姿、蹲姿、侧倚、躺姿，含抱胸、奔跑、抱膝、单膝跪地、仰卧、侧卧、半躺撑肘与闭目等），采用胶囊分组卡片与神态网格，点选直达",
+                        "构图台新增独立撤回 / 重做（含重置视角与单次拖拽合并），标题栏支持一键放大至主窗口大小并记住偏好",
+                    ),
+                    "en": (
+                        "New 3D Clay Composition Desk pairing a studio viewfinder with a top-down blocking map, supporting 1–4 mannequins, simple studio props, 10 framing presets, and lossless automatic upgrade for legacy compositions",
+                        "Cleaner camera and parameter controls: camera position and rotation stay independent, fields scrub horizontally on drag, accept typed values on click, and reset on right-click; drag actors and props directly in 3D view with overlap-free spawning",
+                        "6 base postures × 20 articulated poses × 8 expressions (standing, walking, sitting, crouching, leaning, lying — including crossed arms, running, hugging knees, kneeling, supine, side curl, elbow prop, and closed eyes) presented in clean capsule cards without dropdown clutter",
+                        "Added internal Undo / Redo inside the Composition Desk (including Reset View and coalesced drags) plus a one-click Expand/Restore toggle matching the main window size and remembering your preference",
+                    ),
+                    "ja": (
+                        "立体スタジオ画面と俯瞰マップを備えた新 3D 構図デスク：1〜4 人の配置、シンプルな小物、10 種の物理プリセットに対応し、旧版の構図も自動で引き継ぎ",
+                        "位置と向きを独立操作できるカメラ制御と、ドラッグ調整・クリック数値入力・右クリック復元に対応した数値欄；3D 画面上で人物や小物を直接動かせ、追加時は自動で重なりを回避",
+                        "6 つの基本姿勢 × 20 種の詳細ポーズ × 8 種の表情（立ち・歩行・座り・しゃがみ・寄り・横臥、腕組み・走り・体育座り・片膝立ち・仰向け・横向き寝・肘つき・閉目など）をドロップダウン不要の整理されたボタンカードで直感的に選択",
+                        "構図デスク専用の元に戻す・やり直す（視点リセットや連続ドラッグまとめ対応）と、メイン画面サイズへ拡大・記憶できるボタンを追加",
+                    ),
+                },
+            ),
+            (
+                "improved",
+                {
+                    "zh": (
+                        "实时空间摘要与外接指令同步升级，更清晰传达机高、焦段、景别、站位、细微动作与神态，兼容旧工程与镜像台本双向同步",
+                    ),
+                    "en": (
+                        "Upgraded live spatial summaries and external instructions to convey height, lens, shot size, blocking, detailed poses, and moods clearly while staying compatible with older projects and mirror scripts",
+                    ),
+                    "ja": (
+                        "空間サマリーと外部連携の内容を強化し、カメラ高・焦点距離・サイズ・立ち位置・詳細ポーズ・表情を正確に伝達（旧プロジェクト・ミラー台本とも互換）",
+                    ),
+                },
+            ),
+        ),
+    },
+    {
+        "version": "1.5.0",
+        "date": "2026-12-25",
+        "is_latest": False,
         "headline": {
             "zh": "查找与角色一键替换、可分享剧本、历史快照与全面提速",
             "en": "Find & Character Swap, Shareable Scripts, Snapshots & Polish",

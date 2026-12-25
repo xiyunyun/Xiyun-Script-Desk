@@ -1,0 +1,451 @@
+"""Interactive 2D top-down stage blocking map linked to the 3D Composition Desk."""
+
+from __future__ import annotations
+
+import math
+from typing import Any, Dict, List, Optional, Tuple
+
+from PySide6.QtCore import QPointF, QRectF, Qt, Signal
+from PySide6.QtGui import (
+    QColor,
+    QFont,
+    QMouseEvent,
+    QPainter,
+    QPen,
+    QPolygonF,
+)
+from PySide6.QtWidgets import QSizePolicy, QWidget
+
+from core.composition import camera_horizontal_fov_deg, create_default_spec
+from core.models import CharacterAsset
+from ui.theme import theme_manager
+
+
+class BlockingMapWidget(QWidget):
+    """Top-down metric blueprint for dragging camera, aim target, actors, facing & props."""
+
+    stage_changed = Signal()
+    entity_selected = Signal(str, str)  # ("actor"|"prop", entity_id)
+    interaction_started = Signal()
+    interaction_finished = Signal()
+
+    def __init__(self, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self._spec: Dict[str, Any] = create_default_spec()
+        self._characters_map: Dict[str, CharacterAsset] = {}
+        self._selected: Optional[Tuple[str, str]] = None
+        self._drag_mode: Optional[str] = None  # "camera"|"target"|"actor"|"actor_yaw"|"prop"|"prop_yaw"
+        self._drag_id: Optional[str] = None
+        self._drag_offset = (0.0, 0.0)
+        self._hover_kind: Optional[str] = None
+        self._hover_id: Optional[str] = None
+
+        # Cached mapping transform (updated in paintEvent & _compute_view)
+        self._scale = 26.0
+        self._cx = 0.0
+        self._cz = -0.35
+
+        self.setMouseTracking(True)
+        self.setMinimumHeight(theme_manager.scaled(148, 134))
+        self.setMaximumHeight(theme_manager.scaled(174, 154))
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+
+    def set_state(
+        self,
+        spec: Dict[str, Any],
+        characters_map: Dict[str, CharacterAsset],
+        selected: Optional[Tuple[str, str]] = None,
+    ) -> None:
+        self._spec = spec
+        self._characters_map = characters_map
+        self._selected = selected
+        self.update()
+
+    def apply_scale(self) -> None:
+        self.setMinimumHeight(theme_manager.scaled(148, 134))
+        self.setMaximumHeight(theme_manager.scaled(174, 154))
+        self.update()
+
+    def _compute_view(self) -> Tuple[float, float, float]:
+        # Keep 1:1 metric scale encompassing stage center + camera/actors/props comfortably
+        xs = [-3.6, 3.6]
+        zs = [-3.6, 4.2]
+        cam = self._spec.get("camera", {})
+        xs.extend([float(cam.get("x", 0.0)), float(cam.get("target_x", 0.0))])
+        zs.extend([float(cam.get("z", 3.0)), float(cam.get("target_z", 0.0))])
+        for a in self._spec.get("actors", []):
+            xs.append(float(a.get("x", 0.0)))
+            zs.append(float(a.get("z", 0.0)))
+        for p in self._spec.get("props", []):
+            xs.append(float(p.get("x", 0.0)))
+            zs.append(float(p.get("z", 0.0)))
+
+        span_x = (max(xs) - min(xs)) + 1.6
+        span_z = (max(zs) - min(zs)) + 1.6
+        cx = (max(xs) + min(xs)) * 0.5
+        cz = (max(zs) + min(zs)) * 0.5
+        avail_w = max(80.0, float(self.width()) - 18.0)
+        avail_h = max(80.0, float(self.height()) - 18.0)
+        scale = min(avail_w / max(4.0, span_x), avail_h / max(4.0, span_z))
+        scale = max(12.0, min(42.0, scale))
+        return (scale, cx, cz)
+
+    def _w2s(self, wx: float, wz: float) -> QPointF:
+        sx = self.width() * 0.5 + (wx - self._cx) * self._scale
+        sy = self.height() * 0.5 + (wz - self._cz) * self._scale
+        return QPointF(sx, sy)
+
+    def _s2w(self, pt: QPointF) -> Tuple[float, float]:
+        wx = self._cx + (float(pt.x()) - self.width() * 0.5) / self._scale
+        wz = self._cz + (float(pt.y()) - self.height() * 0.5) / self._scale
+        return (wx, wz)
+
+    def _actor_handle_pos(self, actor: Dict[str, Any]) -> QPointF:
+        c = self._w2s(float(actor["x"]), float(actor["z"]))
+        rad = math.radians(float(actor.get("yaw", 0.0)))
+        r_px = 26.0
+        return QPointF(c.x() + math.sin(rad) * r_px, c.y() + math.cos(rad) * r_px)
+
+    def _hit_test(self, pos: QPointF) -> Tuple[Optional[str], Optional[str]]:
+        actors = self._spec.get("actors", [])
+
+        # 1. Selected actor body first so dragging the active actor is effortless
+        if self._selected and self._selected[0] == "actor":
+            sel_act = next((a for a in actors if a["id"] == self._selected[1]), None)
+            if sel_act is not None:
+                ap = self._w2s(float(sel_act["x"]), float(sel_act["z"]))
+                if math.hypot(pos.x() - ap.x(), pos.y() - ap.y()) <= 12.5:
+                    return ("actor", sel_act["id"])
+
+        # 2. Any other actor body (NEVER hijacked by another actor's yaw handle!)
+        for act in reversed(actors):
+            ap = self._w2s(float(act["x"]), float(act["z"]))
+            if math.hypot(pos.x() - ap.x(), pos.y() - ap.y()) <= 12.5:
+                return ("actor", act["id"])
+
+        # 3. Camera icon
+        cam = self._spec.get("camera", {})
+        cp = self._w2s(float(cam.get("x", 0.0)), float(cam.get("z", 3.0)))
+        if math.hypot(pos.x() - cp.x(), pos.y() - cp.y()) <= 13.5:
+            return ("camera", None)
+
+        # 4. Selected actor's outer rotation handle
+        if self._selected and self._selected[0] == "actor":
+            act = next((a for a in actors if a["id"] == self._selected[1]), None)
+            if act is not None:
+                hp = self._actor_handle_pos(act)
+                if math.hypot(pos.x() - hp.x(), pos.y() - hp.y()) <= 9.5:
+                    return ("actor_yaw", act["id"])
+
+        # 5. Target crosshair
+        tp = self._w2s(float(cam.get("target_x", 0.0)), float(cam.get("target_z", 0.0)))
+        if math.hypot(pos.x() - tp.x(), pos.y() - tp.y()) <= 11.0:
+            return ("target", None)
+
+        # 6. Props (rotated local-space hit check)
+        wx, wz = self._s2w(pos)
+        for prop in reversed(self._spec.get("props", [])):
+            dx = wx - float(prop["x"])
+            dz = wz - float(prop["z"])
+            yr = -math.radians(float(prop.get("yaw", 0.0)))
+            lx = dx * math.cos(yr) + dz * math.sin(yr)
+            lz = -dx * math.sin(yr) + dz * math.cos(yr)
+            hw = max(0.28, float(prop["w"]) * 0.5 + 0.14)
+            hd = max(0.24, float(prop["d"]) * 0.5 + 0.14)
+            if abs(lx) <= hw and abs(lz) <= hd:
+                return ("prop", prop["id"])
+
+        return (None, None)
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:  # type: ignore[override]
+        pos = event.position()
+        hit_kind, hit_id = self._hit_test(pos)
+        if hit_kind is None:
+            super().mousePressEvent(event)
+            return
+
+        if event.button() == Qt.MouseButton.RightButton:
+            if hit_kind in ("actor", "actor_yaw") and hit_id:
+                self._drag_mode = "actor_yaw"
+                self._drag_id = hit_id
+                self._selected = ("actor", hit_id)
+                self.interaction_started.emit()
+                self.entity_selected.emit("actor", hit_id)
+                event.accept()
+                return
+            if hit_kind == "prop" and hit_id:
+                self._drag_mode = "prop_yaw"
+                self._drag_id = hit_id
+                self._selected = ("prop", hit_id)
+                self.interaction_started.emit()
+                self.entity_selected.emit("prop", hit_id)
+                event.accept()
+                return
+
+        if event.button() == Qt.MouseButton.LeftButton:
+            wx, wz = self._s2w(pos)
+            self._drag_mode = hit_kind
+            self._drag_id = hit_id
+            self.interaction_started.emit()
+            if hit_kind == "camera":
+                cam = self._spec["camera"]
+                self._drag_offset = (cam["x"] - wx, cam["z"] - wz)
+            elif hit_kind == "target":
+                cam = self._spec["camera"]
+                self._drag_offset = (cam["target_x"] - wx, cam["target_z"] - wz)
+            elif hit_kind in ("actor", "actor_yaw") and hit_id:
+                act = next((a for a in self._spec["actors"] if a["id"] == hit_id), None)
+                if act is not None:
+                    self._drag_offset = (act["x"] - wx, act["z"] - wz)
+                    self._selected = ("actor", hit_id)
+                    self.entity_selected.emit("actor", hit_id)
+            elif hit_kind == "prop" and hit_id:
+                prop = next((p for p in self._spec["props"] if p["id"] == hit_id), None)
+                if prop is not None:
+                    self._drag_offset = (prop["x"] - wx, prop["z"] - wz)
+                    self._selected = ("prop", hit_id)
+                    self.entity_selected.emit("prop", hit_id)
+            self.update()
+            event.accept()
+            return
+
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event: QMouseEvent) -> None:  # type: ignore[override]
+        pos = event.position()
+        if self._drag_mode is None:
+            hk, hid = self._hit_test(pos)
+            if hk != self._hover_kind or hid != self._hover_id:
+                self._hover_kind = hk
+                self._hover_id = hid
+                self.setCursor(Qt.CursorShape.OpenHandCursor if hk else Qt.CursorShape.ArrowCursor)
+                self.update()
+            super().mouseMoveEvent(event)
+            return
+
+        self.setCursor(Qt.CursorShape.ClosedHandCursor)
+        wx, wz = self._s2w(pos)
+        snap = bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier)
+
+        if self._drag_mode == "camera":
+            cam = self._spec["camera"]
+            nx = max(-7.5, min(7.5, wx + self._drag_offset[0]))
+            nz = max(-7.5, min(8.5, wz + self._drag_offset[1]))
+            cam["x"] = round(nx, 2)
+            cam["z"] = round(nz, 2)
+            self.stage_changed.emit()
+        elif self._drag_mode == "target":
+            cam = self._spec["camera"]
+            nx = max(-5.5, min(5.5, wx + self._drag_offset[0]))
+            nz = max(-7.5, min(5.5, wz + self._drag_offset[1]))
+            cam["target_x"] = round(nx, 2)
+            cam["target_z"] = round(nz, 2)
+            self.stage_changed.emit()
+        elif self._drag_mode == "actor" and self._drag_id:
+            act = next((a for a in self._spec["actors"] if a["id"] == self._drag_id), None)
+            if act is not None:
+                act["x"] = round(max(-5.5, min(5.5, wx + self._drag_offset[0])), 2)
+                act["z"] = round(max(-6.5, min(5.5, wz + self._drag_offset[1])), 2)
+                self.stage_changed.emit()
+        elif self._drag_mode == "actor_yaw" and self._drag_id:
+            act = next((a for a in self._spec["actors"] if a["id"] == self._drag_id), None)
+            if act is not None:
+                ang = math.degrees(math.atan2(wx - act["x"], wz - act["z"]))
+                if snap:
+                    ang = round(ang / 15.0) * 15.0
+                act["yaw"] = round(ang, 1)
+                self.stage_changed.emit()
+        elif self._drag_mode == "prop" and self._drag_id:
+            prop = next((p for p in self._spec["props"] if p["id"] == self._drag_id), None)
+            if prop is not None:
+                prop["x"] = round(max(-5.8, min(5.8, wx + self._drag_offset[0])), 2)
+                prop["z"] = round(max(-7.0, min(6.0, wz + self._drag_offset[1])), 2)
+                self.stage_changed.emit()
+        elif self._drag_mode == "prop_yaw" and self._drag_id:
+            prop = next((p for p in self._spec["props"] if p["id"] == self._drag_id), None)
+            if prop is not None:
+                ang = math.degrees(math.atan2(wx - prop["x"], wz - prop["z"]))
+                if snap:
+                    ang = round(ang / 15.0) * 15.0
+                prop["yaw"] = round(ang, 1)
+                self.stage_changed.emit()
+        self.update()
+        event.accept()
+
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:  # type: ignore[override]
+        if self._drag_mode is not None:
+            self._drag_mode = None
+            self._drag_id = None
+            self.interaction_finished.emit()
+            self.setCursor(Qt.CursorShape.OpenHandCursor if self._hover_kind else Qt.CursorShape.ArrowCursor)
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+    def paintEvent(self, event) -> None:  # type: ignore[override]
+        self._scale, self._cx, self._cz = self._compute_view()
+        is_dark = (theme_manager.theme == "dark")
+
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+
+        bg = QColor("#171B22" if is_dark else "#F2F4F7")
+        border = QColor(255, 255, 255, 28) if is_dark else QColor(31, 35, 41, 34)
+        painter.setPen(QPen(border, 1.0))
+        painter.setBrush(bg)
+        painter.drawRoundedRect(QRectF(0.5, 0.5, self.width() - 1.0, self.height() - 1.0), 8.0, 8.0)
+
+        # Clip content inside rounded frame
+        painter.setClipRect(QRectF(2.0, 2.0, self.width() - 4.0, self.height() - 4.0))
+
+        # 1. Metric grid
+        grid_col = QColor(255, 255, 255, 22) if is_dark else QColor(30, 41, 59, 24)
+        axis_col = QColor(255, 255, 255, 52) if is_dark else QColor(30, 41, 59, 54)
+        for g in range(-8, 9):
+            p0 = self._w2s(float(g), -9.0)
+            p1 = self._w2s(float(g), 9.0)
+            painter.setPen(QPen(axis_col if g == 0 else grid_col, 1.1 if g == 0 else 0.75))
+            painter.drawLine(p0, p1)
+            q0 = self._w2s(-9.0, float(g))
+            q1 = self._w2s(9.0, float(g))
+            painter.setPen(QPen(axis_col if g == 0 else grid_col, 1.1 if g == 0 else 0.75))
+            painter.drawLine(q0, q1)
+
+        # 2. Camera FOV Frustum Cone
+        cam = self._spec.get("camera", {})
+        cam_x, cam_z = float(cam.get("x", 0.0)), float(cam.get("z", 3.0))
+        tgt_x, tgt_z = float(cam.get("target_x", 0.0)), float(cam.get("target_z", 0.0))
+        dx, dz = tgt_x - cam_x, tgt_z - cam_z
+        aim_ang = math.atan2(dx, dz) if math.hypot(dx, dz) > 1e-4 else math.pi
+        fov_h = math.radians(camera_horizontal_fov_deg(float(cam.get("focal_mm", 35)), self._spec.get("aspect_ratio", "16:9")))
+        half_fov = fov_h * 0.5
+        cone_len = max(2.2, min(7.0, math.hypot(dx, dz) * 1.65 + 1.8))
+
+        p_cam = self._w2s(cam_x, cam_z)
+        p_tgt = self._w2s(tgt_x, tgt_z)
+        p_l = self._w2s(cam_x + math.sin(aim_ang - half_fov) * cone_len, cam_z + math.cos(aim_ang - half_fov) * cone_len)
+        p_r = self._w2s(cam_x + math.sin(aim_ang + half_fov) * cone_len, cam_z + math.cos(aim_ang + half_fov) * cone_len)
+
+        frustum_fill = QColor(46, 139, 122, 34 if is_dark else 26)
+        frustum_edge = QColor(62, 184, 158, 120 if is_dark else 115)
+        painter.setBrush(frustum_fill)
+        painter.setPen(QPen(frustum_edge, 1.0))
+        painter.drawPolygon(QPolygonF([p_cam, p_l, p_r]))
+
+        # Optical axis dashed line
+        painter.setPen(QPen(QColor(62, 184, 158, 155), 1.1, Qt.PenStyle.DashLine))
+        painter.drawLine(p_cam, p_tgt)
+
+        # 3. Props architectural footprints
+        for prop in self._spec.get("props", []):
+            is_sel = (self._selected == ("prop", prop["id"]))
+            px, pz = float(prop["x"]), float(prop["z"])
+            pw, pd = float(prop["w"]), float(prop["d"])
+            yr = math.radians(float(prop.get("yaw", 0.0)))
+            col = QColor(prop.get("color", "#64748B"))
+            col.setAlpha(215 if is_sel else 165)
+
+            def _rot_rect(lx0: float, lx1: float, lz0: float, lz1: float) -> QPolygonF:
+                corners = [(lx0, lz0), (lx1, lz0), (lx1, lz1), (lx0, lz1)]
+                pts: List[QPointF] = []
+                for cx_l, cz_l in corners:
+                    rx = px + cx_l * math.cos(yr) + cz_l * math.sin(yr)
+                    rz = pz - cx_l * math.sin(yr) + cz_l * math.cos(yr)
+                    pts.append(self._w2s(rx, rz))
+                return QPolygonF(pts)
+
+            painter.setBrush(col)
+            painter.setPen(QPen(QColor("#3CC9AE") if is_sel else QColor(0, 0, 0, 75), 1.6 if is_sel else 0.9))
+            if prop.get("kind") == "doorway":
+                jw = max(0.11, min(pw * 0.18, 0.22))
+                painter.drawPolygon(_rot_rect(-pw * 0.5, -pw * 0.5 + jw, -pd * 0.5, pd * 0.5))
+                painter.drawPolygon(_rot_rect(pw * 0.5 - jw, pw * 0.5, -pd * 0.5, pd * 0.5))
+                # Thin opening dash
+                painter.setPen(QPen(QColor(255, 255, 255, 110) if is_dark else QColor(40, 50, 65, 110), 0.9, Qt.PenStyle.DotLine))
+                a0 = self._w2s(px - (pw * 0.5 - jw) * math.cos(yr), pz + (pw * 0.5 - jw) * math.sin(yr))
+                a1 = self._w2s(px + (pw * 0.5 - jw) * math.cos(yr), pz - (pw * 0.5 - jw) * math.sin(yr))
+                painter.drawLine(a0, a1)
+            else:
+                painter.drawPolygon(_rot_rect(-pw * 0.5, pw * 0.5, -pd * 0.5, pd * 0.5))
+
+        # 4. Target Aim Crosshair
+        tr_r = 5.5
+        tgt_col = QColor("#3CC9AE" if is_dark else "#237868")
+        painter.setPen(QPen(tgt_col, 1.4))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawEllipse(p_tgt, tr_r, tr_r)
+        painter.drawLine(QPointF(p_tgt.x() - 8, p_tgt.y()), QPointF(p_tgt.x() + 8, p_tgt.y()))
+        painter.drawLine(QPointF(p_tgt.x(), p_tgt.y() - 8), QPointF(p_tgt.x(), p_tgt.y() + 8))
+
+        # 5. Actors (circle + facing nose wedge + orbit handle when selected)
+        font = QFont()
+        font.setFamilies(["Microsoft YaHei UI", "Segoe UI"])
+        font.setPixelSize(9)
+        font.setWeight(QFont.Weight.Bold)
+        painter.setFont(font)
+        for idx, actor in enumerate(self._spec.get("actors", [])):
+            is_sel = (self._selected == ("actor", actor["id"]))
+            ap = self._w2s(float(actor["x"]), float(actor["z"]))
+            yaw_rad = math.radians(float(actor.get("yaw", 0.0)))
+            gaze_rad = math.radians(float(actor.get("yaw", 0.0)) + float(actor.get("head_yaw", 0.0)))
+            base_col = QColor(actor.get("color", "#2E8B7A"))
+
+            # Short gaze indicator line
+            g_end = QPointF(ap.x() + math.sin(gaze_rad) * 20.0, ap.y() + math.cos(gaze_rad) * 20.0)
+            g_col = QColor(base_col)
+            g_col.setAlpha(200)
+            painter.setPen(QPen(g_col, 1.4))
+            painter.drawLine(ap, g_end)
+
+            # Orbiting yaw handle for selected actor
+            if is_sel:
+                hp = self._actor_handle_pos(actor)
+                painter.setPen(QPen(QColor("#3CC9AE" if is_dark else "#1F6F5F"), 1.0, Qt.PenStyle.DashLine))
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.drawEllipse(ap, 26.0, 26.0)
+                painter.setBrush(QColor("#3CC9AE"))
+                painter.setPen(QPen(QColor("#11161E"), 1.0))
+                painter.drawEllipse(hp, 4.5, 4.5)
+            elif self._hover_kind == "actor" and self._hover_id == actor["id"]:
+                painter.setPen(QPen(QColor(62, 184, 158, 175), 1.4))
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.drawEllipse(ap, 13.5, 13.5)
+
+            # Actor directional nose triangle
+            nose = QPointF(ap.x() + math.sin(yaw_rad) * 14.0, ap.y() + math.cos(yaw_rad) * 14.0)
+            side_l = QPointF(ap.x() + math.sin(yaw_rad - 2.3) * 8.0, ap.y() + math.cos(yaw_rad - 2.3) * 8.0)
+            side_r = QPointF(ap.x() + math.sin(yaw_rad + 2.3) * 8.0, ap.y() + math.cos(yaw_rad + 2.3) * 8.0)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(base_col)
+            painter.drawPolygon(QPolygonF([nose, side_l, side_r]))
+
+            # Actor body dot
+            painter.setPen(QPen(QColor("#FFFFFF") if is_sel else QColor(15, 20, 28, 175), 1.8 if is_sel else 1.0))
+            painter.setBrush(base_col)
+            painter.drawEllipse(ap, 9.0, 9.0)
+            painter.setPen(QColor("#FFFFFF"))
+            painter.drawText(QRectF(ap.x() - 9.0, ap.y() - 9.0, 18.0, 18.0), Qt.AlignmentFlag.AlignCenter, f"{idx + 1}")
+
+        # 6. Camera icon (oriented toward target)
+        painter.save()
+        painter.translate(p_cam)
+        # Qt rotate is CW from +X; aim_ang=0 means +Z (screen +Y down)
+        painter.rotate(-math.degrees(aim_ang))
+        painter.setBrush(QColor("#2E8B7A"))
+        painter.setPen(QPen(QColor("#FFFFFF") if is_dark else QColor("#11161E"), 1.2))
+        painter.drawRoundedRect(QRectF(-7.0, -7.0, 14.0, 11.0), 2.5, 2.5)
+        painter.drawPolygon(QPolygonF([QPointF(-3.5, 4.0), QPointF(3.5, 4.0), QPointF(5.5, 9.0), QPointF(-5.5, 9.0)]))
+        painter.restore()
+
+        # 7. Subtle 1m scale bar (bottom-left)
+        bar_px = self._scale
+        bx, by = 10.0, self.height() - 10.0
+        sc_col = QColor(220, 228, 240, 150) if is_dark else QColor(45, 55, 72, 145)
+        painter.setPen(QPen(sc_col, 1.3))
+        painter.drawLine(QPointF(bx, by), QPointF(bx + bar_px, by))
+        painter.drawLine(QPointF(bx, by - 3), QPointF(bx, by + 2))
+        painter.drawLine(QPointF(bx + bar_px, by - 3), QPointF(bx + bar_px, by + 2))
+        painter.setFont(font)
+        painter.drawText(QPointF(bx + bar_px + 4.0, by + 2.0), "1m")
+
+        painter.end()

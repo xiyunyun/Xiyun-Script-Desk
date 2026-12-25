@@ -35,11 +35,34 @@ def build_panels_qss(
         border: 1px solid {"rgba(255, 255, 255, 0.14)" if is_dark else "rgba(31, 35, 41, 0.18)"};
         border-radius: {s(12, 8)}px;
     }}
+    #CompDeskSurface[expanded="true"] {{
+        border-radius: 0px;
+    }}
     #CompDeskHeader {{
         background-color: {"#1B1D24" if is_dark else "#F7F5EF"};
         border-bottom: 1px solid {p.divider};
         border-top-left-radius: {s(11, 7)}px;
         border-top-right-radius: {s(11, 7)}px;
+    }}
+    #CompDeskHeader[expanded="true"] {{
+        border-radius: 0px;
+    }}
+    QToolButton#CompHeaderIconBtn {{
+        background-color: transparent;
+        border: 1px solid transparent;
+        border-radius: {s(6, 4)}px;
+        padding: {s(4, 3)}px;
+    }}
+    QToolButton#CompHeaderIconBtn:hover {{
+        background-color: {p.surface_hover};
+        border-color: {p.divider};
+    }}
+    QToolButton#CompHeaderIconBtn:pressed {{
+        background-color: {p.comp_bg};
+    }}
+    QToolButton#CompHeaderIconBtn:disabled {{
+        background-color: transparent;
+        border-color: transparent;
     }}
     #CompSavedBadge {{
         background-color: {p.comp_bg};
@@ -110,11 +133,11 @@ def build_panels_qss(
         background-color: {p.surface_bg};
         color: {p.text_secondary};
         border: 1px solid {p.divider};
-        border-radius: {s(8, 5)}px;
-        padding: {s(6, 4)}px {s(9, 6)}px;
-        font-size: {sf(11.5)};
+        border-radius: {s(7, 5)}px;
+        padding: {s(2, 1)}px {s(7, 5)}px;
+        font-size: {sf(11)};
         font-weight: 600;
-        text-align: left;
+        text-align: center;
     }}
     QToolButton#CompTemplateTile:hover {{
         border-color: {p.comp_border};
@@ -252,6 +275,75 @@ def build_panels_qss(
     }}
     QPushButton#CompCharPickBtn:hover {{
         border-color: {p.comp_tag_text};
+    }}
+    #CompBlockingFrame {{
+        background-color: transparent;
+        border: none;
+    }}
+    QToolButton#CompActorPill {{
+        background-color: {p.surface_bg};
+        color: {p.text_secondary};
+        border: 1px solid {p.divider};
+        border-radius: {s(6, 4)}px;
+        padding: {s(2)}px {s(7, 5)}px;
+        font-size: {sf(10.5)};
+        font-weight: 600;
+    }}
+    QToolButton#CompActorPill:hover {{
+        border-color: {p.comp_border};
+        color: {p.comp_tag_text};
+    }}
+    QToolButton#CompActorPill:checked {{
+        background-color: {p.comp_tag_bg};
+        border-color: {p.comp_tag_text};
+        color: {p.comp_tag_text};
+        font-weight: 700;
+    }}
+    QToolButton#CompExprPill {{
+        background-color: {p.surface_bg};
+        color: {p.text_secondary};
+        border: 1px solid {p.divider};
+        border-radius: {s(6, 4)}px;
+        padding: {s(2)}px {s(3, 2)}px;
+        font-size: {sf(10.5)};
+        font-weight: 600;
+    }}
+    QToolButton#CompExprPill:hover {{
+        border-color: {p.comp_border};
+        color: {p.comp_tag_text};
+    }}
+    QToolButton#CompExprPill:checked {{
+        background-color: {p.comp_tag_bg};
+        border-color: {p.comp_tag_text};
+        color: {p.comp_tag_text};
+        font-weight: 700;
+    }}
+    QToolButton#CompMiniBtn {{
+        background-color: {p.surface_bg};
+        color: {p.text_secondary};
+        border: 1px solid {p.divider};
+        border-radius: {s(5, 3)}px;
+        padding: {s(2)}px {s(5, 3)}px;
+        font-size: {sf(10.5)};
+        font-weight: 600;
+    }}
+    QToolButton#CompMiniBtn:hover {{
+        background-color: {p.comp_bg};
+        border-color: {p.comp_border};
+        color: {p.comp_tag_text};
+    }}
+    QToolButton#CompMiniBtn:disabled {{
+        color: {p.text_muted};
+        background-color: {p.surface_hover};
+    }}
+    QLineEdit#CompScrubEdit {{
+        background-color: {p.surface_bg};
+        color: {p.text_primary};
+        border: 1.5px solid {p.comp_tag_text};
+        border-radius: {s(5, 3)}px;
+        padding: 0 {s(4, 2)}px;
+        font-size: {sf(11)};
+        font-weight: 600;
     }}
     #SaveStatusLabel {{
         color: {p.text_secondary};

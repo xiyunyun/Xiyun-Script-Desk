@@ -39,7 +39,7 @@ Designed for short-drama, animation storyboard, game dialogue, and AI video scri
   - **Scene (`scene`)**: Auto-numbered `S01 / S02 / ...` headers with inline location and time fields.
 - **Inline `[Avatar + Name]` Reference Pills & Top Asset Strip**: Type `@` / `＠` anywhere in a line, click `+` in the character sidebar, or click a thumbnail in the top asset strip to insert a crisp high-DPI reference pill. Stored as `[[ref:<id>]]` and resolved to `@Name` on export.
 - **Social-Media-Style 1:1 Avatar Cropper**: Right-click any character to pan (with 3×3 rule-of-thirds grid while dragging), zoom (`1.0x–5.0x` via slider or mouse wheel), and preview the cropped avatar at `72×72`, `32×32`, and inline pill sizes. The full original image is preserved for future re-cropping.
-- **Visual Composition Desk (`构图台`)**: Standalone floating window with frosted-glass backdrop blur, accessible when selecting any camera/composition row. Features a **4-tab studio inspector** (`Framing | A Bg | B Subject | C Fg`) with fill dots, recessed segmented tracks, `2×5` template tiles, `2×4` color-dot visual preset tiles, **5 character shot framings**, **multi-character blocking (`B1~B4`) + over-the-shoulder foreground**, **8+8 vector presets**, hover-zoom conditional card thumbnails with lightbox preview, live dynamic saving, and 1280px PNG export.
+- **Soft-3D Visual Composition Desk (`构图台`)**: Standalone floating window (with **Expand to main window size** persisted in config and **internal coalesced Undo/Redo** covering Reset View, drags, wheel, and typing) accessible from any camera/composition row. Built purely with Python + `QPainter` (zero Qt3D/OpenGL), featuring a **Top-Down Blocking Map**, **10 physically calibrated presets**, **1–4 articulated mannequins + studio props**, Blender-style scrub/click parameter pills, direct 3D floor dragging with collision-free spawning, **6 base postures × 20 sub-poses × 8 expressions** capsule UI (no dropdown clutter), 1280px PNG export, and 100% lossless `version: 1` compatibility.
 - **Live Global UI Scale (`80%`–`160%`)**: Drag the status bar slider, use Settings, or press `Ctrl+=` / `Ctrl+-` / `Ctrl+0`. Fonts, icons, spacing, pills, and responsive breakpoints rescale live and persist in `app_config.json`.
 - **Progressive Disclosure & Clean Reading Flow**: Row drag handles and right-hand action icons stay hidden until hovered or selected (retaining layout space with zero horizontal shift). Clicking blank canvas space or pressing `Esc` exits editing cleanly; adding from the bottom bar or scene quick-add bar inserts directly below the selected row.
 - **True Win32 Frameless Title Bar**: Keeps native Windows Aero Snap, double-click maximize, 8-way edge resizing, taskbar-safe maximize, and Qt 6 `PassThrough` High-DPI sharpness.
@@ -73,8 +73,8 @@ Designed for short-drama, animation storyboard, game dialogue, and AI video scri
 
 Grab the latest build from [GitHub Releases](https://github.com/xiyunyun/Xiyun-Script-Desk/releases/latest):
 
-- **`XiyunScriptDesk-v1.5.0-win64-setup.exe`** (Installer): Per-user install without admin rights, adds Start Menu & Desktop shortcuts under `熙云剧本台`, clean uninstall that **preserves your `ScriptData/` scripts**.
-- **`XiyunScriptDesk-v1.5.0-win64-portable.zip`** (Portable): Extract and run, zero registry writes, keeps all projects and config inside the folder.
+- **`XiyunScriptDesk-v1.6.0-win64-setup.exe`** (Installer): Per-user install without admin rights, adds Start Menu & Desktop shortcuts under `熙云剧本台`, clean uninstall that **preserves your `ScriptData/` scripts**.
+- **`XiyunScriptDesk-v1.6.0-win64-portable.zip`** (Portable): Extract and run, zero registry writes, keeps all projects and config inside the folder.
 
 ### Requirements (From Source)
 - Windows 10 / 11 (64-bit)
