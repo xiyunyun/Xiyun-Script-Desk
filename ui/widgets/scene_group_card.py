@@ -42,6 +42,8 @@ class _SceneGroupCard(QFrame):
         self.scene_card = scene_card
         self.child_cards: List[BlockCard] = []
         self._collapsed = not bool(collapsed)
+        self._children_mounted = not bool(collapsed)
+        self.needs_reflow = bool(collapsed)
         self._hovered = False
         self._scene_active = False
         self._dialogue_only = False
@@ -174,14 +176,50 @@ class _SceneGroupCard(QFrame):
                 self.blank_clicked.emit()
         super().mousePressEvent(event)
 
+    def ensure_children_mounted(self) -> bool:
+        """Mount deferred child cards into _cards_col on first expand (zero overhead while collapsed)."""
+        if self._children_mounted:
+            return False
+        self._children_mounted = True
+        self.body_widget.setUpdatesEnabled(False)
+        try:
+            for idx, card in enumerate(self.child_cards):
+                cur = (
+                    self._cards_col.itemAt(idx).widget()
+                    if idx < self._cards_col.count()
+                    else None
+                )
+                if cur is not card:
+                    self._cards_col.insertWidget(idx, card)
+        finally:
+            self.body_widget.setUpdatesEnabled(True)
+        return True
+
     def add_child_card(self, card: BlockCard) -> None:
         self.child_cards.append(card)
-        self._cards_col.addWidget(card)
+        if self._children_mounted:
+            self._cards_col.addWidget(card)
+        else:
+            card.hide()
 
     def sync_children(self, target_cards: List[BlockCard]) -> None:
-        """Incrementally align _cards_col with target_cards without touching unchanged siblings."""
-        if self.child_cards == target_cards:
+        """Incrementally align _cards_col with target_cards, deferring layout mount while collapsed."""
+        if self._collapsed and not self._children_mounted:
+            target_set = set(target_cards)
+            for i in range(self._cards_col.count() - 1, -1, -1):
+                item = self._cards_col.itemAt(i)
+                w = item.widget() if item is not None else None
+                if w is not None and w not in target_set:
+                    self._cards_col.removeWidget(w)
+            for card in target_cards:
+                if card.isVisible():
+                    card.hide()
+            self.child_cards = list(target_cards)
+            self.needs_reflow = True
             return
+        if self.child_cards == target_cards and self._children_mounted:
+            return
+        self._children_mounted = True
         target_set = set(target_cards)
         for i in range(self._cards_col.count() - 1, -1, -1):
             item = self._cards_col.itemAt(i)
@@ -203,9 +241,12 @@ class _SceneGroupCard(QFrame):
             self._cards_col.removeWidget(child)
             child.setParent(target_parent)
         self.child_cards.clear()
+        self._children_mounted = False
 
     def set_collapsed(self, collapsed: bool) -> None:
         collapsed = bool(collapsed)
+        if not collapsed:
+            self.ensure_children_mounted()
         if self._collapsed == collapsed:
             return
         self._collapsed = collapsed

@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import csv
 import math
+import os
+import re
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -36,6 +39,7 @@ from PySide6.QtWidgets import (
 from core.composition import (
     analyze_shot_metrics,
     camera_motion_label,
+    extract_spec_character_ids,
     lighting_label,
     normalize_spec,
     shot_size_label,
@@ -43,9 +47,10 @@ from core.composition import (
 from core.exporter import resolve_inline_refs
 from core.i18n import camera_tag_label, composition_tag_label, i18n, tr
 from core.models import CharacterAsset, ScriptBlock, ScriptProject
+from core.storage import sanitize_filename_stem
 from ui.icons import get_icon
 from ui.theme import theme_manager
-from ui.widgets.composition_renderer import paint_composition
+from ui.widgets.composition_renderer import paint_composition, render_composition_qimage
 from ui.widgets.custom_dialogs import (
     BaseStyledDialog,
     StyledChoiceDialog,
@@ -115,24 +120,37 @@ def _group_shots_by_scene(project: ScriptProject, lang: str) -> List[Dict[str, A
             shot_idx = len(cur_group["shots"]) + 1
             shot_code = f"{cur_group['scene_code']}-{shot_idx:02d}"
             caption_lines: List[str] = []
+            attached_notes: List[str] = []
+            attached_char_ids: List[str] = []
             own_txt = resolve_inline_refs((blk.content or "").strip(), project, lang)
             if own_txt:
                 caption_lines.append(own_txt)
+            for ref_id in re.findall(r"\[\[ref:([A-Za-z0-9_-]+)\]\]", blk.content or ""):
+                if ref_id not in attached_char_ids:
+                    attached_char_ids.append(ref_id)
             # Collect immediate following dialogue/action/body until next shot/scene (max 2 lines)
             j = i + 1
-            while j < len(blocks) and len(caption_lines) < 3:
+            while j < len(blocks):
                 nb = blocks[j]
                 if nb.type in ("scene", "camera", "composition"):
                     break
+                if nb.type == "dialogue" and nb.character_id and nb.character_id not in attached_char_ids:
+                    attached_char_ids.append(nb.character_id)
+                for ref_id in re.findall(r"\[\[ref:([A-Za-z0-9_-]+)\]\]", nb.content or ""):
+                    if ref_id not in attached_char_ids:
+                        attached_char_ids.append(ref_id)
                 nt = resolve_inline_refs((nb.content or "").strip(), project, lang)
                 if nt:
                     if nb.type == "dialogue":
                         ch = cmap.get(nb.character_id) if nb.character_id else None
                         sp = ch.name if ch is not None else tr("block.unassigned")
                         emo = f"（{nb.emotion.strip()}）" if (nb.emotion or "").strip() else ""
-                        caption_lines.append(f"{sp}{emo}：{nt}")
+                        line_txt = f"{sp}{emo}：{nt}"
                     else:
-                        caption_lines.append(nt)
+                        line_txt = nt
+                    attached_notes.append(line_txt)
+                    if len(caption_lines) < 3:
+                        caption_lines.append(line_txt)
                 j += 1
             dur = float(blk.duration_sec or 0.0)
             cur_group["shots"].append(
@@ -142,6 +160,9 @@ def _group_shots_by_scene(project: ScriptProject, lang: str) -> List[Dict[str, A
                     "shot_code": shot_code,
                     "block": blk,
                     "caption": "\n".join(caption_lines),
+                    "own_text": own_txt,
+                    "attached_notes": " | ".join(attached_notes),
+                    "attached_char_ids": attached_char_ids,
                     "duration_sec": dur,
                 }
             )
@@ -410,6 +431,181 @@ def render_storyboard_sheet_qimage(
     return sheet
 
 
+def _shot_sequence_filename(shot: Dict[str, Any], lang: str) -> str:
+    blk: ScriptBlock = shot["block"]
+    parts: List[str] = [str(shot["shot_code"])]
+    if blk.composition_spec:
+        spec = normalize_spec(blk.composition_spec, blk.composition_tag)
+        m = analyze_shot_metrics(spec)
+        parts.append(shot_size_label(m["primary_shot_size"], lang))
+        if spec["camera_motion"] != "static":
+            parts.append(camera_motion_label(spec["camera_motion"], lang))
+    else:
+        tag_lbl = (
+            camera_tag_label(blk.camera_tag)
+            if blk.type == "camera"
+            else composition_tag_label(blk.composition_tag)
+        )
+        if tag_lbl:
+            parts.append(tag_lbl)
+    raw_stem = "_".join(p for p in parts if p)
+    return f"{sanitize_filename_stem(raw_stem)}.png"
+
+
+def _render_shot_frame_qimage(
+    shot: Dict[str, Any],
+    characters_map: Dict[str, CharacterAsset],
+    resolve_image_path: Callable[[CharacterAsset], Optional[Path]],
+    width: int = 1280,
+    lang: str = "zh",
+    is_dark: bool = False,
+) -> QImage:
+    blk: ScriptBlock = shot["block"]
+    if blk.composition_spec:
+        norm = normalize_spec(blk.composition_spec, blk.composition_tag)
+        return render_composition_qimage(
+            norm,
+            characters_map,
+            resolve_image_path,
+            width=width,
+            show_labels=False,
+            lang=lang,
+        )
+    w = max(320, int(width))
+    h = max(180, int(round(w * 9.0 / 16.0)))
+    img = QImage(w, h, QImage.Format.Format_ARGB32_Premultiplied)
+    img.fill(QColor("#1D222B" if is_dark else "#E8ECF1"))
+    painter = QPainter(img)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    tag_lbl = _shot_meta_text(blk, lang)
+    placeholder_txt = f"{shot['shot_code']} · {tag_lbl}" if tag_lbl else str(shot["shot_code"])
+    _render_no_3d_placeholder(painter, QRectF(0, 0, w, h), placeholder_txt, is_dark)
+    painter.end()
+    return img
+
+
+def export_storyboard_sequence_pngs(
+    project: ScriptProject,
+    resolve_image_path: Callable[[CharacterAsset], Optional[Path]],
+    out_dir: Path,
+    scene_block_id: str = "__all__",
+    width: int = 1280,
+    lang: str = "zh",
+    is_dark: bool = False,
+) -> Tuple[int, Path]:
+    groups = [
+        g for g in _group_shots_by_scene(project, lang)
+        if scene_block_id == "__all__" or g["scene_id"] == scene_block_id
+    ]
+    target_dir = Path(out_dir)
+    target_dir.mkdir(parents=True, exist_ok=True)
+    cmap = {c.id: c for c in project.characters}
+    count = 0
+    for grp in groups:
+        for shot in grp["shots"]:
+            img = _render_shot_frame_qimage(
+                shot, cmap, resolve_image_path, width=width, lang=lang, is_dark=is_dark
+            )
+            fname = _shot_sequence_filename(shot, lang)
+            out_file = target_dir / fname
+            if not img.save(str(out_file), "PNG"):
+                raise OSError(f"Failed to save frame PNG: {out_file}")
+            count += 1
+    return (count, target_dir)
+
+
+def export_storyboard_csv(
+    project: ScriptProject,
+    out_path: Path,
+    scene_block_id: str = "__all__",
+    lang: str = "zh",
+) -> int:
+    groups = [
+        g for g in _group_shots_by_scene(project, lang)
+        if scene_block_id == "__all__" or g["scene_id"] == scene_block_id
+    ]
+    cmap = {c.id: c for c in project.characters}
+    headers = [
+        tr("storyboard.csv_col_scene_code"),
+        tr("storyboard.csv_col_scene_title"),
+        tr("storyboard.csv_col_shot_code"),
+        tr("storyboard.csv_col_type"),
+        tr("storyboard.csv_col_shot_size"),
+        tr("storyboard.csv_col_focal"),
+        tr("storyboard.csv_col_motion"),
+        tr("storyboard.csv_col_lighting"),
+        tr("storyboard.csv_col_duration"),
+        tr("storyboard.csv_col_chars"),
+        tr("storyboard.csv_col_desc"),
+        tr("storyboard.csv_col_notes"),
+        tr("storyboard.csv_col_file"),
+    ]
+    rows: List[List[str]] = []
+    for grp in groups:
+        for shot in grp["shots"]:
+            blk: ScriptBlock = shot["block"]
+            char_ids: List[str] = []
+            if blk.composition_spec:
+                spec = normalize_spec(blk.composition_spec, blk.composition_tag)
+                m = analyze_shot_metrics(spec)
+                ss_txt = shot_size_label(m["primary_shot_size"], lang)
+                focal_txt = f"{m['focal_mm']}mm"
+                motion_txt = camera_motion_label(spec["camera_motion"], lang)
+                light_txt = lighting_label(spec["lighting"], lang)
+                for cid in extract_spec_character_ids(spec):
+                    if cid not in char_ids:
+                        char_ids.append(cid)
+            else:
+                ss_txt = (
+                    camera_tag_label(blk.camera_tag)
+                    if blk.type == "camera"
+                    else composition_tag_label(blk.composition_tag)
+                )
+                focal_txt = ""
+                motion_txt = ""
+                light_txt = ""
+            for cid in shot.get("attached_char_ids", []):
+                if cid not in char_ids:
+                    char_ids.append(cid)
+            char_names = ", ".join(
+                cmap[cid].name for cid in char_ids if cid in cmap and cmap[cid].name
+            )
+            dur_val = float(shot["duration_sec"] or 0.0)
+            dur_txt = (
+                f"{int(round(dur_val))}"
+                if dur_val > 0.0 and abs(dur_val - round(dur_val)) < 1e-4
+                else (f"{dur_val:.1f}" if dur_val > 0.0 else "")
+            )
+            type_lbl = tr(f"block.{blk.type}")
+            rows.append(
+                [
+                    str(grp["scene_code"]),
+                    str(grp["scene_title"]),
+                    str(shot["shot_code"]),
+                    type_lbl,
+                    ss_txt,
+                    focal_txt,
+                    motion_txt,
+                    light_txt,
+                    dur_txt,
+                    char_names,
+                    str(shot.get("own_text", "")),
+                    str(shot.get("attached_notes", "")),
+                    _shot_sequence_filename(shot, lang),
+                ]
+            )
+
+    dest = Path(out_path)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = dest.with_name(f"{dest.name}.tmp")
+    with open(tmp_path, "w", encoding="utf-8-sig", newline="") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(headers)
+        writer.writerows(rows)
+    os.replace(tmp_path, dest)
+    return len(rows)
+
+
 class _StoryboardPreviewCanvas(QWidget):
     """Paints a single crisp 16:9 shot preview inside a Storyboard card."""
 
@@ -600,6 +796,21 @@ class StoryboardDialog(BaseStyledDialog):
 
         bar.addStretch(1)
 
+        p = theme_manager.palette
+        self._export_seq_btn = QPushButton(tr("storyboard.export_seq"), self._body_widget)
+        self._export_seq_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._export_seq_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._export_seq_btn.setIcon(get_icon("image", p.text_primary, 14, self))
+        self._export_seq_btn.clicked.connect(self._on_export_seq)
+        bar.addWidget(self._export_seq_btn, 0)
+
+        self._export_csv_btn = QPushButton(tr("storyboard.export_csv"), self._body_widget)
+        self._export_csv_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._export_csv_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._export_csv_btn.setIcon(get_icon("file_text", p.text_primary, 14, self))
+        self._export_csv_btn.clicked.connect(self._on_export_csv)
+        bar.addWidget(self._export_csv_btn, 0)
+
         self._export_btn = QPushButton(tr("storyboard.export_png"), self._body_widget)
         self._export_btn.setObjectName("ExportButton")
         self._export_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -652,6 +863,10 @@ class StoryboardDialog(BaseStyledDialog):
             g for g in _group_shots_by_scene(self._project, i18n.language)
             if self._scene_filter == "__all__" or g["scene_id"] == self._scene_filter
         ]
+        has_shots = bool(groups)
+        self._export_btn.setEnabled(has_shots)
+        self._export_seq_btn.setEnabled(has_shots)
+        self._export_csv_btn.setEnabled(has_shots)
         if not groups:
             empty = QLabel(tr("storyboard.empty"), self._host)
             empty.setObjectName("CompHintLabel")
@@ -711,9 +926,80 @@ class StoryboardDialog(BaseStyledDialog):
         self.open_comp_desk_requested.emit(block_id)
         self.accept()
 
+    def _safe_export_stem(self) -> str:
+        return sanitize_filename_stem(self._project.title or "storyboard") or "storyboard"
+
+    def _on_export_seq(self) -> None:
+        chosen_dir = QFileDialog.getExistingDirectory(
+            self,
+            tr("storyboard.export_seq_title"),
+        )
+        if not chosen_dir:
+            return
+        out_dir = Path(chosen_dir) / f"{self._safe_export_stem()}_shots"
+        try:
+            count, saved_dir = export_storyboard_sequence_pngs(
+                self._project,
+                self._resolve_image_path,
+                out_dir,
+                scene_block_id=self._scene_filter,
+                width=1280,
+                lang=i18n.language,
+                is_dark=(theme_manager.theme == "dark"),
+            )
+        except OSError:
+            StyledMessageDialog.warning(self, tr("common.warning"), tr("storyboard.export_failed"))
+            return
+        choice = StyledChoiceDialog.choose(
+            self,
+            tr("storyboard.export_seq_title"),
+            tr("storyboard.export_seq_done", count=count, path=str(saved_dir)),
+            [
+                ("open_folder", tr("export.open_folder_btn"), "normal"),
+                ("ok", tr("common.ok"), "primary"),
+            ],
+        )
+        if choice == "open_folder":
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(saved_dir.resolve())))
+
+    def _on_export_csv(self) -> None:
+        default_name = f"{self._safe_export_stem()}_storyboard.csv"
+        path_str, _ = QFileDialog.getSaveFileName(
+            self,
+            tr("storyboard.export_csv_title"),
+            default_name,
+            "CSV (*.csv)",
+        )
+        if not path_str:
+            return
+        if not path_str.lower().endswith(".csv"):
+            path_str += ".csv"
+        try:
+            count = export_storyboard_csv(
+                self._project,
+                Path(path_str),
+                scene_block_id=self._scene_filter,
+                lang=i18n.language,
+            )
+        except OSError:
+            StyledMessageDialog.warning(self, tr("common.warning"), tr("storyboard.export_failed"))
+            return
+        choice = StyledChoiceDialog.choose(
+            self,
+            tr("storyboard.export_csv_title"),
+            tr("storyboard.export_csv_done", count=count, path=path_str),
+            [
+                ("open_folder", tr("export.open_folder_btn"), "normal"),
+                ("ok", tr("common.ok"), "primary"),
+            ],
+        )
+        if choice == "open_folder":
+            QDesktopServices.openUrl(
+                QUrl.fromLocalFile(str(Path(path_str).resolve().parent))
+            )
+
     def _on_export_png(self) -> None:
-        safe_title = "".join(ch for ch in (self._project.title or "storyboard") if ch not in r'\/:*?"<>|').strip() or "storyboard"
-        default_name = f"{safe_title}_storyboard.png"
+        default_name = f"{self._safe_export_stem()}_storyboard.png"
         path_str, _ = QFileDialog.getSaveFileName(
             self,
             tr("storyboard.export_title"),

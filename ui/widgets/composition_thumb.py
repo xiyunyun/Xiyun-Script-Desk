@@ -7,8 +7,9 @@ import json
 import os
 from pathlib import Path
 from typing import Callable, Dict, List, OrderedDict as OrderedDictType, Optional
+import weakref
 
-from PySide6.QtCore import QEasingCurve, QRectF, Qt, QVariantAnimation, Signal
+from PySide6.QtCore import QEasingCurve, QRectF, Qt, QTimer, QVariantAnimation, Signal
 from PySide6.QtGui import QColor, QMouseEvent, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QFileDialog,
@@ -33,10 +34,79 @@ from ui.widgets.custom_dialogs import BaseStyledDialog, StyledMessageDialog
 
 _MAX_THUMB_CACHE_ENTRIES = 256
 _THUMB_PIXMAP_CACHE: OrderedDictType[tuple, QPixmap] = OrderedDict()
+_THUMB_CACHE_EPOCH = 0
+_THUMBS_PER_TICK = 3
+
+
+class _ThumbRenderScheduler:
+    """Viewport-prioritized budgeted thumbnail renderer (max 3 renders per event-loop tick)."""
+
+    def __init__(self) -> None:
+        self._queue: List[weakref.ref[CompositionThumbWidget]] = []
+        self._timer: Optional[QTimer] = None
+
+    def _ensure_timer(self) -> QTimer:
+        if self._timer is None:
+            self._timer = QTimer()
+            self._timer.setSingleShot(True)
+            self._timer.setInterval(0)
+            self._timer.timeout.connect(self._flush_tick)
+        return self._timer
+
+    def enqueue(self, widget: CompositionThumbWidget) -> None:
+        if widget._render_queued:
+            return
+        widget._render_queued = True
+        self._queue.append(weakref.ref(widget))
+        timer = self._ensure_timer()
+        if not timer.isActive():
+            timer.start()
+
+    def _flush_tick(self) -> None:
+        if not self._queue:
+            return
+        alive: List[CompositionThumbWidget] = []
+        for ref in self._queue:
+            w = ref()
+            if w is None or w._spec is None:
+                continue
+            try:
+                if not w.isVisible() or w.visibleRegion().isEmpty():
+                    w._render_queued = False
+                    continue
+            except RuntimeError:
+                continue
+            alive.append(w)
+
+        rendered = 0
+        remaining: List[weakref.ref[CompositionThumbWidget]] = []
+        for w in alive:
+            if rendered >= _THUMBS_PER_TICK:
+                remaining.append(weakref.ref(w))
+                continue
+            w._render_queued = False
+            try:
+                dpr = max(1.0, float(w.devicePixelRatioF()))
+                w._ensure_pixmap(dpr)
+                w.update()
+                rendered += 1
+            except RuntimeError:
+                continue
+
+        self._queue = remaining
+        if self._queue:
+            timer = self._ensure_timer()
+            if not timer.isActive():
+                timer.start()
+
+
+_THUMB_SCHEDULER = _ThumbRenderScheduler()
 
 
 def clear_composition_thumb_cache() -> None:
     """Clear the shared module-level LRU cache for composition thumbnails."""
+    global _THUMB_CACHE_EPOCH
+    _THUMB_CACHE_EPOCH += 1
     _THUMB_PIXMAP_CACHE.clear()
 
 
@@ -78,6 +148,10 @@ class CompositionThumbWidget(QWidget):
         self._resolve_image_path: Callable[[CharacterAsset], Optional[Path]] = lambda _c: None
         self._cached_pm: Optional[QPixmap] = None
         self._cached_key: Optional[tuple] = None
+        self._cached_env_key: Optional[tuple] = None
+        self._spec_json_cache: Optional[str] = None
+        self._char_sig_cache: Optional[tuple] = None
+        self._render_queued = False
         self._hovered = False
         self._pressed = False
         self._hover_scale = 0.86
@@ -104,6 +178,8 @@ class CompositionThumbWidget(QWidget):
         self.setToolTip(tr("comp_desk.thumb_tip"))
         self._cached_pm = None
         self._cached_key = None
+        self._cached_env_key = None
+        self._render_queued = False
         self.update()
 
     def set_data(
@@ -117,33 +193,61 @@ class CompositionThumbWidget(QWidget):
         self._resolve_image_path = resolve_image_path
         self._cached_pm = None
         self._cached_key = None
+        self._cached_env_key = None
+        self._spec_json_cache = None
+        self._char_sig_cache = None
+        self._render_queued = False
         self.update()
 
-    def _ensure_pixmap(self, dpr: float) -> Optional[QPixmap]:
-        if self._spec is None:
-            return None
-        spec_json = json.dumps(normalize_spec(self._spec), sort_keys=True, ensure_ascii=False)
-        char_sig = _spec_character_signature(
-            self._spec, self._characters_map, self._resolve_image_path
-        )
-        key = (
-            spec_json,
+    def _env_key(self, dpr: float) -> tuple:
+        return (
             self.width(),
             self.height(),
             round(dpr, 2),
             theme_manager.theme,
             i18n.language,
-            char_sig,
+            _THUMB_CACHE_EPOCH,
         )
-        if self._cached_pm is not None and self._cached_key == key:
-            if key in _THUMB_PIXMAP_CACHE:
-                _THUMB_PIXMAP_CACHE.move_to_end(key)
+
+    def _fast_cached_pixmap(self, dpr: float) -> Optional[QPixmap]:
+        if self._cached_pm is not None and self._cached_env_key == self._env_key(dpr):
             return self._cached_pm
+        return None
+
+    def _compute_cache_key(self, dpr: float) -> tuple:
+        assert self._spec is not None
+        if self._spec_json_cache is None:
+            self._spec_json_cache = json.dumps(
+                normalize_spec(self._spec), sort_keys=True, ensure_ascii=False
+            )
+        if self._char_sig_cache is None:
+            self._char_sig_cache = _spec_character_signature(
+                self._spec, self._characters_map, self._resolve_image_path
+            )
+        return (
+            self._spec_json_cache,
+            self.width(),
+            self.height(),
+            round(dpr, 2),
+            theme_manager.theme,
+            i18n.language,
+            self._char_sig_cache,
+        )
+
+    def _ensure_pixmap(self, dpr: float) -> Optional[QPixmap]:
+        if self._spec is None:
+            return None
+        fast = self._fast_cached_pixmap(dpr)
+        if fast is not None:
+            return fast
+        key = self._compute_cache_key(dpr)
+        env_key = self._env_key(dpr)
         shared = _THUMB_PIXMAP_CACHE.get(key)
         if shared is not None:
             _THUMB_PIXMAP_CACHE.move_to_end(key)
             self._cached_pm = shared
             self._cached_key = key
+            self._cached_env_key = env_key
             return shared
 
         pw = max(1, int(round(self.width() * dpr)))
@@ -168,15 +272,23 @@ class CompositionThumbWidget(QWidget):
         _THUMB_PIXMAP_CACHE[key] = pm
         self._cached_pm = pm
         self._cached_key = key
+        self._cached_env_key = env_key
         return pm
 
     def paintEvent(self, event) -> None:  # type: ignore[override]
         if self._spec is None:
             return
         dpr = max(1.0, float(self.devicePixelRatioF()))
-        pm = self._ensure_pixmap(dpr)
+        pm = self._fast_cached_pixmap(dpr)
         if pm is None:
-            return
+            key = self._compute_cache_key(dpr)
+            shared = _THUMB_PIXMAP_CACHE.get(key)
+            if shared is not None:
+                _THUMB_PIXMAP_CACHE.move_to_end(key)
+                self._cached_pm = shared
+                self._cached_key = key
+                self._cached_env_key = self._env_key(dpr)
+                pm = shared
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
@@ -185,6 +297,17 @@ class CompositionThumbWidget(QWidget):
         sw = w * self._hover_scale
         sh = h * self._hover_scale
         target = QRectF((w - sw) * 0.5, (h - sh) * 0.5, sw, sh)
+        if pm is None:
+            p = theme_manager.palette
+            norm = normalize_spec(self._spec)
+            frame = fit_frame_rect(target.adjusted(1.5, 1.5, -1.5, -1.5), norm["aspect_ratio"])
+            painter.setPen(QPen(QColor(p.surface_border), 1.0))
+            painter.setBrush(QColor(p.surface_hover))
+            painter.drawRoundedRect(frame, 4.0, 4.0)
+            painter.end()
+            _THUMB_SCHEDULER.enqueue(self)
+            return
+
         painter.drawPixmap(target, pm, QRectF(0, 0, pm.width(), pm.height()))
 
         if self._hovered:

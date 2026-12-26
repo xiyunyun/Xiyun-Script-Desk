@@ -808,16 +808,47 @@ ScriptData/
 - `motion`（可选运镜轨迹）：`static` | `dolly_in` | `dolly_out` | `truck_left` | `truck_right` | `tilt_up` | `tilt_down` | `orbit`
 - `light`（可选主光方向）：`front` | `side_left` | `side_right` | `backlight` | `top` | `soft`
 - `camera`（底层存储 Y-up 米制坐标，UI 面板显示为 Blender Z-Up：`X` 左右 / `Y` 前后 / `Z` 高度）：`{{"x":0,"y":1.46,"z":3.55,"target_x":0,"target_y":1.26,"target_z":0,"focal_mm":35,"roll_deg":0}}`（`focal_mm`: `18`–`135`；`y`: `0.20`–`4.50`；`roll_deg`: `-30`–`30`）
-- `actors`（1–4 名人物，`yaw=0` 正朝默认机位，`±180` 背对镜头；`y` 为可选离地高度，默认 `0` 时省略）：`[{{"character":"角色名","x":0,"y":0,"z":0,"yaw":0,"head_yaw":0,"pose":"standing|walking|sitting|crouching|leaning|lying","sub_pose":"可选（20种细分动作）","expr":"可选（8种神态）","action":"可选","color":"#2E8B7A"}}]`
-- `props`（0–4 个参考景物）：`[{{"kind":"doorway|window|pillar|wall|table|chair|block","label":"备注","x":0,"y":0,"z":1.5,"yaw":0,"w":1.5,"h":2.2,"d":0.22,"color":"#6E523F"}}]`
+- `actors`（1–4 名人物；`y` 为可选离地高度，默认 `0` 时省略；**`scale` 为可选身高缩放，范围 `0.50`–`1.35`，默认 `1.0` 时省略——Q 版/儿童/高大体型差请用 `scale`，切勿用 `actor.y` 垫高！**）：`[{{"character":"角色名","x":0,"y":0,"z":0,"yaw":0,"head_yaw":0,"pose":"standing|walking|sitting|crouching|leaning|lying","sub_pose":"可选（20种细分动作）","expr":"可选（8种神态）","scale":1.0,"action":"可选","color":"#2E8B7A"}}]`
+- `props`（0–4 个参考景物；**`y` 是底面离地高度，不是中心高度**，窗户默认 `0.75`）：`[{{"kind":"doorway|window|pillar|wall|table|chair|block","label":"备注","x":0,"y":0,"z":1.5,"yaw":0,"w":1.5,"h":2.2,"d":0.22,"color":"#6E523F"}}]`
 - `env`：可选环境氛围简述（如 `"昏暗走廊"`）
-- **只读景别/空间摘要注释**：每条 `[构图台] {{...}}` 正下方会自动生成一行 `<!-- 3D构图[...] -->` 注释，直接给出精确物理**景别**（远景 / 全身 / 七分身 / 半身 / 胸像近景 / 特写）、画面落位、机高、仰俯角与相对镜头朝向，写提示词时请直接参考该注释；如需修改构图参数，只需编辑 `[构图台] {{...}}` 本身（注释会在下次保存时自动刷新）。
+
+### AI 盲写 3D 机位必查物理与光学基准
+
+1. **3D 灰模实测尺度表（`scale=1.0`，实际高度按 `scale` 等比缩放）**：
+   - `standing`：头顶 `1.70m` / 眼高 `1.58m` / 肩高 `1.38m` / 肩宽 `~0.48m`
+   - `walking`：头顶 `1.70m` / 眼高 `1.58m`
+   - `leaning`：头顶 `1.66m` / 眼高 `1.55m`
+   - `sitting`：头顶 `1.25m` / 眼高 `1.13m`
+   - `crouching`：头顶 `1.15m` / 眼高 `1.02m`
+   - `lying`：顶高 `0.27m–0.48m` / 眼高 `0.24m`
+2. **相机真实光学公式与景别物距速查表（非 36×24！按画幅裁切）**：
+   - 横屏固定水平传感器宽 `sw = 36mm`，竖向高度 `sh = 36 × 高 / 宽`：
+     - **`16:9`：`sw = 36.0mm, sh = 20.25mm`** → 可见高度 `H = D × 20.25 / focal_mm`，可见宽度 `W = D × 36 / focal_mm`
+     - `2.39:1`：`sw = 36.0mm, sh = 15.06mm`；`4:3`：`sw = 36.0mm, sh = 27.0mm`；竖屏 `9:16`：`sw = 20.25mm, sh = 36.0mm`
+   - `16:9` 站姿（`scale=1.0`）安全参考组合（头顶留呼吸空间不削头）：
+     - 特写：`focal_mm=85`, `D≈2.2m`, `target_y≈1.48`（`H≈0.52m`）
+     - 胸像近景：`focal_mm=50`, `D≈2.2m`, `target_y≈1.36`（`H≈0.89m`）
+     - 半身中景：`focal_mm=50`, `D≈3.1m`（或 `35mm`, `D≈2.2m`）, `target_y≈1.24`（`H≈1.26m`）
+     - 双人对称中景（`x=±0.55m`）：`focal_mm=35`, `D≈3.3m`, `target_y≈1.15`（`W≈3.39m, H≈1.91m`）
+3. **朝向矢量与反打左右镜像公式**：
+   - 人物正朝向矢量 `forward = (sin(yaw), 0, cos(yaw))`：`yaw=0° → +Z`（朝默认相机）、`+90° → +X`、`-90° → -X`、`±180° → -Z`（背对默认相机）。
+   - 镜头朝 `-Z` 拍时（默认正向）世界 `+X` 在画面右侧；**反打镜头朝 `+Z` 拍时世界 `+X` 变成画面左侧**，正反打切换时请注意左右镜像。
+4. **只读景别/空间摘要与穿帮告警自检闭环**：
+   - 每条 `[构图台] {{...}}` 正下方会自动生成一行 `<!-- 3D构图[...] -->` 注释，给出物理**景别**、画面落位、机高、仰俯角与相对镜头朝向，以及自动 NDC 检测的 **`⚠️ 告警`**（`头顶裁切(y=...)` / `肩部出框` / `过近(仅露局部头部)` / `画外` / `前景角色画外`）。
+   - **强烈建议自检流程**：写完保存 `script.xiyun.md` 后等待约 **0.5 秒**再读回，若发现任何 `⚠️ 告警` 请立即调整 `camera` / `focal_mm` / `target_y` / 站位并再次保存，直到消除非刻意裁切；注释本身会在下次保存时自动刷新，无需手改。
 
 完整示例（`[构图台]` 必须紧跟在对应 `[镜头]` / `[构图]` 行下方）：
 
 ```markdown
 [构图 · 前景框式] 透过窗框望向黄昏街道上的 @雾宁，半身侧朝左
 [构图台] {{"v":2,"template":"foreground_frame","aspect":"16:9","camera":{{"x":0,"y":1.46,"z":3.55,"target_x":0,"target_y":1.26,"target_z":-0.5,"focal_mm":35,"roll_deg":0}},"actors":[{{"character":"雾宁","x":0,"z":-0.65,"yaw":-88,"color":"#2E8B7A"}}],"props":[{{"kind":"window","label":"窗框","x":0,"y":0.72,"z":1.55,"yaw":0,"w":1.75,"h":1.45,"d":0.2,"color":"#4F6478"}}],"env":"黄昏街道"}}
+```
+
+`over_shoulder`（过肩镜头）经验证黄金参考示例（前景 B2 位于左下虚化带肩入框，主体 B1 清晰落右三分）：
+
+```markdown
+[构图 · 过肩镜头] 越过前景肩背望向面前的 @雾宁，50mm 胸像近景对话机位
+[构图台] {{"v":2,"template":"over_shoulder","aspect":"16:9","camera":{{"x":-1.02,"y":1.48,"z":3.05,"target_x":0.24,"target_y":1.32,"target_z":-0.55,"focal_mm":50,"roll_deg":0}},"actors":[{{"character":"雾宁","x":0.38,"z":-0.55,"yaw":-26,"color":"#2E8B7A"}},{{"character":"对手","x":-0.72,"z":1.45,"yaw":146,"color":"#B07D62"}}]}}
 ```
 
 ## 5. 编写生图 / 生视频提示词的硬性规则
@@ -1096,8 +1127,8 @@ def _build_web_system_rules(
             "   - `motion`（可选运镜）: `static | dolly_in | dolly_out | truck_left | truck_right | tilt_up | tilt_down | orbit`\n"
             "   - `light`（可选主光）: `front | side_left | side_right | backlight | top | soft`\n"
             "   - `camera`: `{\"x\":0,\"y\":1.46,\"z\":3.55,\"target_x\":0,\"target_y\":1.26,\"target_z\":0,\"focal_mm\":35,\"roll_deg\":0}`（单位米，`y` 为机高）\n"
-            "   - `actors`（1-4人，`yaw=0` 正朝 `+Z`，`180` 背对镜头）: `[{\"character\":\"角色名\",\"x\":0,\"z\":0,\"yaw\":0,\"head_yaw\":0,\"pose\":\"standing|walking|sitting|crouching|leaning|lying\",\"sub_pose\":\"可选\",\"expr\":\"可选\",\"action\":\"可选\"}]`\n"
-            "   - `props`（0-4件）: `[{\"kind\":\"doorway|window|pillar|wall|table|chair|block\",\"label\":\"备注\",\"x\":0,\"y\":0,\"z\":1.5,\"yaw\":0,\"w\":1.5,\"h\":2.2,\"d\":0.22}]`\n"
+            "   - `actors`（1-4人，`yaw=0` 正朝 `+Z`，`180` 背对镜头，`scale` `0.50-1.35` 表示身高差勿用 `y` 垫高）: `[{\"character\":\"角色名\",\"x\":0,\"z\":0,\"yaw\":0,\"head_yaw\":0,\"pose\":\"standing|walking|sitting|crouching|leaning|lying\",\"sub_pose\":\"可选\",\"expr\":\"可选\",\"scale\":1.0,\"action\":\"可选\"}]`\n"
+            "   - `props`（0-4件，`y` 为底面离地高度）: `[{\"kind\":\"doorway|window|pillar|wall|table|chair|block\",\"label\":\"备注\",\"x\":0,\"y\":0,\"z\":1.5,\"yaw\":0,\"w\":1.5,\"h\":2.2,\"d\":0.22}]`\n"
             "   - `env`: 可选环境氛围简述\n"
             "   示例：\n"
             "   `[构图 · 前景框式] 透过窗框望向黄昏街道上的 @雾宁，半身侧朝左`\n"

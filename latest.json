@@ -1,10 +1,10 @@
 {
-  "version": "1.8.0",
-  "tagName": "v1.8.0",
-  "name": "XiyunScriptDesk v1.8.0",
-  "publishedAt": "2026-12-26T10:33:04.040439Z",
-  "htmlUrl": "https://github.com/xiyunyun/Xiyun-Script-Desk/releases/tag/v1.8.0",
-  "notes": "### 更新亮点 / Highlights\n\n**简体中文**\n- **Blender 式 3D 构图台工作流升级**：UI 统一为更直观的 Blender Z-Up 坐标系（`X` 左右红 / `Y` 前后绿 / `Z` 高度蓝，底层 Y-up 透明映射 100% 兼容旧工程），补齐人物完整 `X/Y/Z` 三轴与离地垂线；顶栏升级为动态状态胶囊 `#CompModeBadge`（`视图 / 移动 / 旋转 / 缩放`）。\n- **Blender 模态快捷键与精准控制**：移除 `R` 重置视角；支持 `G` 默认 XY 平面移动（`X/Y/Z` 锁轴、`Shift+轴` 锁面、贯穿视口的彩色延长线）、`R` 旋转、`S` 缩放人物身高或景物单轴/等比、`F` 聚焦、数字直输、`Shift` 微调、`Ctrl` 吸附、左键/`Enter` 确认、右键/`Esc` 取消；底部 AI 空间语义预览与状态栏改为固定三行排版，零抖动。\n- **可折叠检查器、6 档景别胶囊与镜像注释**：右侧检查器升级为 Blender 式可折叠板块卡片（默认仅展开「常用构图模板」，其余 9 个板块带实时摘要徽章并持久化展开状态）；「镜头」页新增 6 档物理推拉景别快捷胶囊（`远景 / 全身 / 七分 / 半身 / 近景 / 特写`）；`script.xiyun.md` 在 `[构图台]` 下方自动附带只读 `<!-- 3D构图[...] -->` 物理景别摘要注释。\n- **更新缓存自动清理 + 设置页一键清缓存**：软件启动时自动清理当前/更旧版本残留安装包、便携包与超过 24 小时未完成的 `.part`（含安装向导退出占用重试），并自动删除空 `updates/` 目录；「设置 → 通用 → 软件更新」新增缓存占用实时提示与一键「清理缓存」按钮（`zh`/`en`/`ja` + 浅/深主题）。\n- **安装包与便携包体积几乎减半（-49%）**：改用受版本控制的 `XiyunScriptDesk.spec` 精确裁剪未使用的 Qt/Pillow 冗余二进制与无关语言包（关闭 UPX，零功能损失），下载与解压速度显著提升。\n\n**English**\n- **Blender-Style 3D Composition Desk Workflow**: Unified the UI to Blender Z-Up coordinates (`X` red left/right, `Y` green depth, `Z` blue height; transparent Y-up mapping preserves 100% legacy compatibility) with 3-axis floor markers and vertical drop lines, plus a dynamic `#CompModeBadge` (`View / Move / Rotate / Scale`).\n- **Blender Modal Shortcuts & Stable Status Bar**: Removed `R` view reset; added `G` XY-plane grab (`X/Y/Z` axis lock, `Shift+axis` plane lock, viewport-spanning colored guide lines), `R` rotate, `S` scale, `F` focus, direct numeric input, `Shift` precision, `Ctrl` snap, LMB/`Enter` confirm, and RMB/`Esc` cancel. Redesigned the bottom spatial preview & shortcut bar to a fixed 3-line layout with zero jitter.\n- **Collapsible Inspector, 6 Shot-Size Pills & Mirror Comment**: Upgraded the right inspector to collapsible section cards with live summary badges (persisted to `comp_desk_sections`), added 6 physical shot-size quick pills in the Camera tab, and appended read-only `<!-- 3D构图[...] -->` framing summary comments in `script.xiyun.md`.\n- **Automatic & Manual Update Cache Cleanup**: Automatically removes obsolete installers, portable ZIPs, stale (>24h) `.part` files (with Windows file-lock retry), and empty `updates/` directories on startup and when up-to-date; added a live cache readout and one-click **Clear Cache** button in **Settings → Software Updates**.\n- **~50% Smaller Installer & Portable Package**: Switched `build_exe.bat` to a tracked `XiyunScriptDesk.spec` (`upx=False`) pruning unused Qt/Pillow binaries, plugins, and 97 unused `.qm` locales with zero feature loss.\n\n### 安装包说明 / Assets\n- **`XiyunScriptDesk-v1.8.0-win64-setup.exe`** — Windows 64 位安装版（免管理员权限，显示中文名「熙云剧本台」，卸载保留 `ScriptData/`）\n- **`XiyunScriptDesk-v1.8.0-win64-portable.zip`** — Windows 64 位绿色便携版（解压即用，零注册表）",
+  "version": "1.9.0",
+  "tagName": "v1.9.0",
+  "name": "XiyunScriptDesk v1.9.0",
+  "publishedAt": "2026-12-26T16:56:03.246677Z",
+  "htmlUrl": "https://github.com/xiyunyun/Xiyun-Script-Desk/releases/tag/v1.9.0",
+  "notes": "### 更新亮点 / Highlights\n\n**简体中文**\n- **绿色便携版一键自动升级**：在可写的便携版目录下，更新弹窗支持「立即退出并自动升级」——退出后自动校验 ZIP（防路径穿越）、备份替换 `_internal/`（失败回滚）并覆盖程序文件（严格保留 `ScriptData/`、`app_config.json`、`updates/`），完成后清理临时文件与压缩包并自动重启新版本；同时保留「打开更新包目录」作为备选。\n- **分镜批量导出单镜 PNG 序列 + 13 列 CSV 制片表**：`分镜表` 新增「导出序列 PNG」（1280px，按 `S01-01_近景_推镜.png` 命名，无 3D 构图自动生成占位图）与「导出 CSV」（原子写入 UTF-8 BOM，Excel 打开中文不乱码），支持按当前场次筛选并在完成后一键打开文件夹。\n- **构图台「我的布景预设」跨剧本复用**：镜头页新增可折叠「我的布景预设」板块（带数量徽章并记忆展开状态），支持保存当前布景（自动剥离项目角色 ID 以便跨剧本通用）、一键套用（保留当前镜头角色槽位并纳入撤回/重做）、覆盖、重命名与删除。\n- **3D 构图穿帮/出画告警 & `AGENTS.md` 精确光学基准**：\n  - 自动投影头顶/眼部/左右肩至 NDC 空间，对 `头顶裁切(y=...)` / `肩部出框` / `过近(仅露局部头部)` / `画外` / `前景角色画外` 生成告警（10 个内置默认模板零误报），同时写入 `<!-- 3D构图[...] -->` 注释供 AI 读回自检修正，并在构图台摘要栏实时标红提示。\n  - `AGENTS.md` 第 4 节补全 6 种姿态灰模实测高度、按画幅裁切的真实相机光学公式（`16:9` 下 `sw=36mm, sh=20.25mm`）、4 档安全景别物距表、显式朝向与反打左右镜像公式、`props.y` 底面离地说明及经验证的 `over_shoulder` 示例。\n  - 人物身高缩放 `actors.scale` 范围放宽至 `0.50–1.35`（同步更新构图台滑块与 `S` 键缩放），避免误用 `actor.y` 模拟 Q 版/儿童体型。\n- **长剧本性能优化 & 构图台模块化**：折叠场次改为展开时懒挂载与延迟重排，构图缩略图启用 O(1) 缓存快路径与每 tick 最多 3 张的可见区域分帧调度；`ui/composition_desk.py` 从 3,782 行精简拆分为 4 个职责清晰模块。\n\n**English**\n- **One-Click Auto-Upgrade for Portable ZIP**: Writable portable installs now support seamless quit-and-auto-upgrade with Zip-Slip checks, rollback-safe `_internal/` replacement, strict preservation of `ScriptData/` and `app_config.json`, automatic cleanup, and relaunch (while keeping **Open Folder** as an alternative).\n- **Storyboard Batch PNG Sequence & CSV Export**: Added **Export PNG Seq** (1280px frames with placeholders for non-3D shots) and **Export CSV** (atomic UTF-8 BOM 13-column production sheet) to the Storyboard Overview dialog, honoring scene filters with **Open Folder**.\n- **Saved Stage & Camera Presets**: Added cross-project custom presets in the Composition Desk (strips `character_id` on save, preserves active cast slots on apply, undoable), supporting Save, Apply, Overwrite, Rename, and Delete.\n- **3D AI Framing Warnings, Exact `AGENTS.md` Benchmarks & Widened `scale`**: Added NDC clipping/offscreen warnings (zero false positives across all 10 templates) to both `<!-- 3D构图[...] -->` mirror notes and the Composition Desk summary bar; added exact mannequin heights, true cropped cinema sensor math (`16:9` `sh=20.25mm`), safe shot-size distances, facing/reverse-shot mirror rules, and a verified `over_shoulder` example to `AGENTS.md`; widened `actors.scale` to `0.50–1.35`.\n- **Long-Script Performance & Modularization**: Added lazy mounting/reflow skipping for collapsed scenes, O(1) thumbnail cache fast path with viewport-prioritized budgeted rendering (3/tick), and split `ui/composition_desk.py` cleanly into focused modules.\n\n### 安装包说明 / Assets\n- **`XiyunScriptDesk-v1.9.0-win64-setup.exe`** — Windows 64 位安装版（免管理员权限，显示中文名「熙云剧本台」，卸载保留 `ScriptData/`）\n- **`XiyunScriptDesk-v1.9.0-win64-portable.zip`** — Windows 64 位绿色便携版（解压即用，零注册表，支持一键自动升级）",
   "mirrors": [
     "https://ghfast.top/",
     "https://gh-proxy.com/",
@@ -13,16 +13,16 @@
   ],
   "assets": {
     "installer": {
-      "name": "XiyunScriptDesk-v1.8.0-win64-setup.exe",
-      "size": 20597536,
-      "sha256": "04d98a8206d73c790564ace3edc0bac3195758783aed9368185a1e845e942c5f",
-      "downloadUrl": "https://github.com/xiyunyun/Xiyun-Script-Desk/releases/download/v1.8.0/XiyunScriptDesk-v1.8.0-win64-setup.exe"
+      "name": "XiyunScriptDesk-v1.9.0-win64-setup.exe",
+      "size": 20633498,
+      "sha256": "256c27482333f57fa402263dda8928776c3b83ef1de1af63f2145da9bb958932",
+      "downloadUrl": "https://github.com/xiyunyun/Xiyun-Script-Desk/releases/download/v1.9.0/XiyunScriptDesk-v1.9.0-win64-setup.exe"
     },
     "portable": {
-      "name": "XiyunScriptDesk-v1.8.0-win64-portable.zip",
-      "size": 26565612,
-      "sha256": "8614992e834464fd1e8ce4c8e1ef0fae22ee555d19c666be6123bff6c14dcff0",
-      "downloadUrl": "https://github.com/xiyunyun/Xiyun-Script-Desk/releases/download/v1.8.0/XiyunScriptDesk-v1.8.0-win64-portable.zip"
+      "name": "XiyunScriptDesk-v1.9.0-win64-portable.zip",
+      "size": 26593687,
+      "sha256": "73588a3bd3720366b0744a48f124ff7dc546da2c852c49a99aa1e6b258f205df",
+      "downloadUrl": "https://github.com/xiyunyun/Xiyun-Script-Desk/releases/download/v1.9.0/XiyunScriptDesk-v1.9.0-win64-portable.zip"
     }
   }
 }

@@ -153,6 +153,15 @@ ACTOR_HEIGHT_M: Dict[str, float] = {
     "leaning": 1.64,
     "lying": 0.48,
 }
+# Measured unscaled eye center height by pose (from composition_3d_geom)
+ACTOR_EYE_Y: Dict[str, float] = {
+    "standing": 1.58,
+    "walking": 1.58,
+    "sitting": 1.13,
+    "crouching": 1.02,
+    "leaning": 1.55,
+    "lying": 0.24,
+}
 
 
 # ---------------------------------------------------------------------------
@@ -793,7 +802,7 @@ def _normalize_actor(raw: Any, idx: int) -> Dict[str, Any]:
         "pose": pose,
         "sub_pose": sub_pose,
         "expression": expr,
-        "scale": _clamp_float(src.get("scale"), 0.75, 1.20, 1.0),
+        "scale": _clamp_float(src.get("scale"), 0.50, 1.35, 1.0),
         "action": str(src.get("action") or "").strip(),
         "color": _normalize_color(src.get("color"), default_color),
     }
@@ -1368,7 +1377,9 @@ def analyze_shot_metrics(raw_spec: Dict[str, Any]) -> Dict[str, Any]:
     sw, sh = sensor_size_mm(spec["aspect_ratio"])
 
     actor_metrics: List[Dict[str, Any]] = []
-    for actor in spec["actors"]:
+    shot_warnings: List[Dict[str, Any]] = []
+    is_ots = spec.get("template") == "over_shoulder"
+    for idx, actor in enumerate(spec["actors"]):
         ax = float(actor["x"])
         ay = float(actor.get("y", 0.0))
         az = float(actor["z"])
@@ -1376,13 +1387,21 @@ def analyze_shot_metrics(raw_spec: Dict[str, Any]) -> Dict[str, Any]:
         pose = actor["pose"]
         total_h = ACTOR_HEIGHT_M.get(pose, 1.70) * sc
         focus_y = ay + ACTOR_FOCUS_Y.get(pose, 1.38) * sc
+        eye_y = ay + ACTOR_EYE_Y.get(pose, 1.58) * sc
+        shoulder_y = ay + total_h * (0.81 if pose in ("standing", "walking", "leaning") else 0.72)
+        yaw_rad = math.radians(float(actor.get("yaw", 0.0)))
+        sh_rx = 0.21 * sc * math.cos(yaw_rad)
+        sh_rz = -0.21 * sc * math.sin(yaw_rad)
 
         dist_m = math.sqrt(
             (ax - cam["x"]) ** 2 + (focus_y - cam["y"]) ** 2 + (az - cam["z"]) ** 2
         )
         proj_c = project_point_3d((ax, focus_y, az), basis, sw, sh)
         proj_top = project_point_3d((ax, ay + total_h, az), basis, sw, sh)
+        proj_eye = project_point_3d((ax, eye_y, az), basis, sw, sh)
         proj_bot = project_point_3d((ax, ay, az), basis, sw, sh)
+        proj_sl = project_point_3d((ax - sh_rx, shoulder_y, az - sh_rz), basis, sw, sh)
+        proj_sr = project_point_3d((ax + sh_rx, shoulder_y, az + sh_rz), basis, sw, sh)
 
         if proj_c is not None:
             ndc_x, ndc_y, cz = proj_c
@@ -1399,6 +1418,74 @@ def analyze_shot_metrics(raw_spec: Dict[str, Any]) -> Dict[str, Any]:
         else:
             height_frac = 0.0
 
+        head_top_pct: Optional[int] = (
+            int(round((proj_top[1] * 0.5 + 0.5) * 100.0)) if proj_top is not None else None
+        )
+        actor_warns: List[str] = []
+        is_ots_fg = is_ots and idx == 1
+
+        any_shoulder_in_x = any(
+            sp is not None and abs(sp[0]) <= 1.02 for sp in (proj_sl, proj_sr)
+        )
+        eye_in_y = proj_eye is not None and abs(proj_eye[1]) <= 1.02
+        offscreen = (
+            cz <= 0.15
+            or (abs(ndc_x) > 1.08 and not any_shoulder_in_x)
+            or (abs(ndc_y) > 1.10 and not eye_in_y)
+        )
+
+        if offscreen:
+            code = "fg_offscreen" if is_ots_fg else "offscreen"
+            actor_warns.append(code)
+            shot_warnings.append(
+                {
+                    "actor_idx": idx,
+                    "actor_id": actor["id"],
+                    "character_id": actor["character_id"],
+                    "code": code,
+                    "head_top_pct": head_top_pct,
+                }
+            )
+        elif not is_ots_fg:
+            if (proj_top is None or proj_top[1] > 0.99) and proj_eye is not None:
+                actor_warns.append("head_clipped")
+                shot_warnings.append(
+                    {
+                        "actor_idx": idx,
+                        "actor_id": actor["id"],
+                        "character_id": actor["character_id"],
+                        "code": "head_clipped",
+                        "head_top_pct": head_top_pct,
+                    }
+                )
+            if height_frac >= 3.60:
+                actor_warns.append("too_close")
+                shot_warnings.append(
+                    {
+                        "actor_idx": idx,
+                        "actor_id": actor["id"],
+                        "character_id": actor["character_id"],
+                        "code": "too_close",
+                        "head_top_pct": head_top_pct,
+                    }
+                )
+            if pose != "lying" and abs(ndc_x) <= 1.0:
+                sh_clip = any(
+                    sp is not None and abs(sp[1]) <= 0.98 and abs(sp[0]) > 1.03
+                    for sp in (proj_sl, proj_sr)
+                )
+                if sh_clip:
+                    actor_warns.append("shoulder_clipped")
+                    shot_warnings.append(
+                        {
+                            "actor_idx": idx,
+                            "actor_id": actor["id"],
+                            "character_id": actor["character_id"],
+                            "code": "shoulder_clipped",
+                            "head_top_pct": head_top_pct,
+                        }
+                    )
+
         shot_size = _classify_shot_size(height_frac) if cz > 0.15 else "wide"
         rel_facing = _classify_relative_facing(
             ax, az, float(actor["yaw"]), float(actor["head_yaw"]), cam["x"], cam["z"]
@@ -1411,6 +1498,9 @@ def analyze_shot_metrics(raw_spec: Dict[str, Any]) -> Dict[str, Any]:
             "screen_x_ndc": ndc_x,
             "screen_y_ndc": ndc_y,
             "screen_zone": zone,
+            "height_frac": height_frac,
+            "head_top_pct": head_top_pct,
+            "warnings": actor_warns,
             "shot_size": shot_size,
             "relative_facing": rel_facing,
         })
@@ -1430,6 +1520,7 @@ def analyze_shot_metrics(raw_spec: Dict[str, Any]) -> Dict[str, Any]:
         "angle_key": _classify_angle(basis["pitch_deg"]),
         "primary_shot_size": primary["shot_size"] if primary else "wide",
         "actors": actor_metrics,
+        "warnings": shot_warnings,
     }
 
 
@@ -1696,12 +1787,59 @@ def build_composition_summary_parts(
         e_hdr = "环境：" if lang == "zh" else ("環境：" if lang == "ja" else "Env: ")
         stage_bits.append(e_hdr + spec["environment"])
 
+    warn_line = format_framing_warnings(spec, m, project, lang=lang)
     return {
         "meta": " · ".join(meta_bits),
         "actors_line": "  ｜  ".join(actor_items),
         "stage_line": "  ｜  ".join(stage_bits),
+        "warnings_line": warn_line,
         "full": serialize_composition_for_ai(spec, project, lang=lang),
     }
+
+
+_WARN_LABELS: Dict[str, Dict[str, str]] = {
+    "offscreen": {"zh": "画外", "en": "offscreen", "ja": "画外"},
+    "fg_offscreen": {"zh": "前景角色画外", "en": "foreground offscreen", "ja": "前景キャラ画外"},
+    "head_clipped": {"zh": "头顶裁切", "en": "head clipped", "ja": "頭頂切れ"},
+    "too_close": {"zh": "过近(仅露局部头部)", "en": "too close (partial head only)", "ja": "近すぎ(頭部一部のみ)"},
+    "shoulder_clipped": {"zh": "肩部出框", "en": "shoulder clipped", "ja": "肩が画枠外"},
+}
+
+
+def format_framing_warnings(
+    spec: Dict[str, Any],
+    metrics: Dict[str, Any],
+    project: Optional[ScriptProject] = None,
+    lang: str = "zh",
+) -> str:
+    """Format concise framing/clipping warnings for mirror comments and Composition Desk UI."""
+    warnings = metrics.get("warnings") or []
+    if not warnings:
+        return ""
+    cmap = {c.id: c for c in project.characters} if project is not None else {}
+    parts: List[str] = []
+    for w in warnings:
+        idx = int(w.get("actor_idx", 0))
+        code = str(w.get("code") or "")
+        lbl = _WARN_LABELS.get(code, {}).get(lang, code)
+        if code == "fg_offscreen":
+            parts.append(f"B{idx + 1}{lbl}" if lang != "en" else f"B{idx + 1} {lbl}")
+            continue
+        cid = w.get("character_id")
+        ch = cmap.get(cid) if cid else None
+        if ch is not None and (ch.name or ch.alias):
+            nm = ch.name or ch.alias
+            who = f"B{idx + 1}「{nm}」" if lang != "en" else f"B{idx + 1} '{nm}' "
+        else:
+            who = f"B{idx + 1}" if lang != "en" else f"B{idx + 1} "
+        if code == "head_clipped" and w.get("head_top_pct") is not None:
+            lbl = f"{lbl}(y={int(w['head_top_pct'])}%)"
+        parts.append(f"{who}{lbl}")
+    if lang == "zh":
+        return "⚠️ 告警：" + "、".join(parts)
+    if lang == "ja":
+        return "⚠️ 警告：" + "、".join(parts)
+    return "⚠️ Warning: " + ", ".join(parts)
 
 
 def serialize_composition_for_ai(
@@ -1787,6 +1925,9 @@ def serialize_composition_for_ai(
 
     hdr_word = "3D构图" if lang == "zh" else ("3D構図" if lang == "ja" else "3D Framing")
     sep_main = "；" if lang != "en" else "; "
+    warn_txt = format_framing_warnings(spec, m, project, lang=lang)
+    if warn_txt:
+        clauses.append(warn_txt)
     return f"{hdr_word}[{template_label(spec['template'], lang)} | {' · '.join(lens_bits)}]：" + sep_main.join(clauses)
 
 
@@ -1983,7 +2124,7 @@ def _parse_v2_directive(data: Dict[str, Any], project: ScriptProject) -> Dict[st
                     pose=pose,
                     sub_pose=sub_pose,
                     expression=expr,
-                    scale=_clamp_float(item.get("scale"), 0.75, 1.20, 1.0),
+                    scale=_clamp_float(item.get("scale"), 0.50, 1.35, 1.0),
                     action=str(item.get("action") or "").strip(),
                     color=str(item.get("color") or preset_a["color"]),
                 )

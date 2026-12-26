@@ -229,6 +229,21 @@ class UpdateDialog(BaseStyledDialog):
         QDesktopServices.openUrl(QUrl(url))
 
     def _on_download_alt(self) -> None:
+        if (
+            self._state.status == "downloaded"
+            and self._state.download is not None
+            and self._state.download.kind == "portable"
+            and self._updater.can_auto_apply_portable()
+        ):
+            ok, action, msg = self._updater.install_downloaded_update(reveal_only=True)
+            if ok and action == "revealed-portable":
+                self._err_card.hide()
+                self._portable_tip_lbl.setText(tr("updater.portable_revealed"))
+                self._portable_tip_lbl.show()
+            else:
+                self._err_lbl.setText(msg)
+                self._err_card.show()
+            return
         rel = self._state.release
         if rel is None or rel.recommended_asset is None:
             return
@@ -245,6 +260,11 @@ class UpdateDialog(BaseStyledDialog):
             if ok and action == "launched-installer":
                 self._err_card.hide()
                 self._portable_tip_lbl.setText(tr("updater.install_launched"))
+                self._portable_tip_lbl.show()
+                self.quit_for_install_requested.emit()
+            elif ok and action == "launched-portable-updater":
+                self._err_card.hide()
+                self._portable_tip_lbl.setText(tr("updater.portable_install_launched"))
                 self._portable_tip_lbl.show()
                 self.quit_for_install_requested.emit()
             elif ok and action == "revealed-portable":
@@ -344,7 +364,10 @@ class UpdateDialog(BaseStyledDialog):
                 tr("updater.ready_banner", name=dl.file_name, size=format_file_size(dl.total_bytes))
             )
             self._sha_badge.setVisible(dl.verified_sha256)
-            self._portable_tip_lbl.setText(tr("updater.portable_tip"))
+            can_auto_portable = dl.kind == "portable" and self._updater.can_auto_apply_portable()
+            self._portable_tip_lbl.setText(
+                tr("updater.portable_auto_tip" if can_auto_portable else "updater.portable_tip")
+            )
             self._portable_tip_lbl.setStyleSheet(f"font-size: 11.5px; color: {p.text_secondary};")
             self._portable_tip_lbl.setVisible(dl.kind == "portable")
 
@@ -362,6 +385,11 @@ class UpdateDialog(BaseStyledDialog):
             if state.download.kind == "installer":
                 self._primary_btn.setText(tr("updater.install_now"))
                 self._primary_btn.setIcon(get_icon("arrow_up_circle", "#FFFFFF", 14, self))
+            elif self._updater.can_auto_apply_portable():
+                self._primary_btn.setText(tr("updater.portable_install_now"))
+                self._primary_btn.setIcon(get_icon("arrow_up_circle", "#FFFFFF", 14, self))
+                self._alt_btn.setText(tr("updater.open_folder"))
+                self._alt_btn.show()
             else:
                 self._primary_btn.setText(tr("updater.open_folder"))
                 self._primary_btn.setIcon(get_icon("folder", "#FFFFFF", 14, self))

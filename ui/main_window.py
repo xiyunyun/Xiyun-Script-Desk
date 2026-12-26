@@ -889,7 +889,11 @@ class MainWindow(QMainWindow):
             return
         self.editor_canvas.set_active_block(bid)
         if self._comp_desk is None:
-            self._comp_desk = CompositionDeskWindow(self._resolve_character_image, parent=self)
+            self._comp_desk = CompositionDeskWindow(
+                self._resolve_character_image,
+                parent=self,
+                presets_path_provider=lambda: self.storage.storage_root / "comp_presets.json",
+            )
             self._comp_desk.before_first_edit_for_block.connect(
                 lambda _b: self._record_structural_before()
             )

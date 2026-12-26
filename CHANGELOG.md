@@ -2,6 +2,20 @@
 
 All notable changes to **XiyunScriptDesk（熙云剧本台）** will be documented in this file.
 
+## [1.9.0] - 2026-12-27
+
+### Added
+- **Portable ZIP One-Click Auto-Upgrade**: Writable Windows portable installs now support seamless quit-and-auto-upgrade via a Zip-Slip-checked UTF-8 BOM PowerShell 5.1 script that safely replaces `_internal/` (with rollback on error) and program files while strictly preserving `ScriptData/`, `app_config.json`, and `updates/`, cleans up the ZIP/empty folder/script, and relaunches automatically.
+- **Storyboard Batch PNG Sequence & CSV Export**: Added **Export PNG Seq** (1280px frames named like `S01-01_近景_推镜.png`, with placeholders for non-3D shots) and **Export CSV** (atomic UTF-8 BOM 13-column production sheet with scene/shot codes, shot size, focal length, motion, lighting, duration, cast, descriptions, notes, and frame filename) to `StoryboardDialog`, respecting scene filters with **Open Folder**.
+- **Custom Stage & Camera Presets**: Added `core/composition_presets.py` and a collapsible **Saved Stage Presets** section in the Composition Desk (stored atomically in `<storage_root>/comp_presets.json`). Saving strips `character_id` for cross-project reuse; applying preserves current cast slots and integrates with Undo/Redo. Supports Save, Apply, Overwrite, Rename, and Delete.
+- **3D AI Framing Feedback Loop & Diagnostics**: Added NDC projection diagnostics to `analyze_shot_metrics()` detecting `offscreen`, `fg_offscreen`, `head_clipped` (with `y=...%`), `too_close`, and `shoulder_clipped` warnings (zero false positives across all 10 built-in templates). Warnings are automatically appended to `<!-- 3D构图[...] -->` mirror comments for AI self-checking and shown inline in the Composition Desk summary bar.
+- **Physical & Optical Benchmarks in `AGENTS.md`**: Added exact measured mannequin heights across all 6 poses, true cropped cinema sensor formulas (`16:9` uses `sw=36mm, sh=20.25mm`), 4 safe shot-size/distance recommendations, explicit `forward = (sin(yaw), 0, cos(yaw))` & reverse-shot mirror guidance, `props.y` floor-base clarification, `scale` guidance, and a verified `over_shoulder` JSON reference.
+
+### Improved
+- **Long-Script Rendering & Scrolling Performance**: Implemented lazy mounting and deferred reflow/filter updates for collapsed scenes in `EditorCanvas` / `_SceneGroupCard`, plus an O(1) environment-key cache fast path and viewport-prioritized budgeted thumbnail scheduler (3 renders/tick) in `CompositionThumbWidget`.
+- **Widened Character Scale Range (`0.50–1.35`)**: Expanded `actors.scale` clamping across normalization, AI parsing, the Composition Desk scrub field, and `S` modal scaling (from `0.75–1.20` to `0.50–1.35`) to accurately represent chibi/child/tall height differences without misusing `actor.y`.
+- **Modular Composition Desk Architecture**: Split `ui/composition_desk.py` from 3,782 lines down to ~2,480 lines by extracting `composition_desk_widgets.py`, `composition_viewfinder.py`, and `composition_inspector.py` while keeping backward-compatible re-exports.
+
 ## [1.8.0] - 2026-12-26
 
 ### Added

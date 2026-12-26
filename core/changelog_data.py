@@ -32,9 +32,64 @@ class ChangelogEntry:
 
 _RAW_CHANGELOG: Tuple[Dict[str, object], ...] = (
     {
+        "version": "1.9.0",
+        "date": "2026-12-27",
+        "is_latest": True,
+        "headline": {
+            "zh": "便携版一键自动升级、分镜序列图/表格导出、自定义布景预设、长剧本加速与 3D 构图穿帮自检",
+            "en": "Portable Auto-Upgrade, Storyboard Batch/CSV Export, Custom Presets, Faster Long Scripts & 3D Framing Warnings",
+            "ja": "ポータブル版自動更新、絵コンテ連番/CSV 出力、マイ配置保存、長編高速化と構図切れ警告",
+        },
+        "groups": (
+            (
+                "added",
+                {
+                    "zh": (
+                        "绿色便携版现已支持一键自动升级：点击「立即退出并自动升级」后会自动解压覆盖程序文件并重启新版本，同时完整保留你的剧本与设置，同时仍保留手动打开文件夹入口",
+                        "分镜表新增「导出序列 PNG」与「导出 CSV」：可按当前场次一键批量输出单镜参考图序列，以及用表格软件直接打开不乱码的 13 列分镜制片表",
+                        "构图台新增「我的布景预设」：可把常用的机位、站位、景物、环境与主光保存下来跨剧本复用，套用时自动保留当前镜头角色绑定，并支持覆盖、重命名与删除",
+                        "新增 3D 构图穿帮/出画自动告警：自动检测头顶裁切、肩部出框、镜头过近、人物画外或过肩前景丢失，实时提示在构图台摘要栏并写入外接剧本参考注释，方便外部助手写完后自己检查修正",
+                    ),
+                    "en": (
+                        "Portable builds now support one-click auto-upgrade: exits, safely replaces program files, preserves all scripts and settings, cleans up the archive, and relaunches automatically (with Open Folder still available)",
+                        "Added Export PNG Seq and Export CSV to Storyboard Overview for batch single-shot reference frames and Excel-friendly 13-column production sheets matching the active scene filter",
+                        "Added Saved Stage Presets in the Composition Desk to store and reuse camera, actor blocking, prop, environment, and lighting setups across projects while keeping current cast slots intact (save, apply, overwrite, rename, delete)",
+                        "Added automatic 3D framing warnings for clipped heads, clipped shoulders, overly tight close-ups, and offscreen/missing foreground actors—shown live in the Composition Desk and in mirror script notes for AI self-checking",
+                    ),
+                    "ja": (
+                        "ポータブル版でもワンクリック自動更新に対応：終了後にプログラムだけを上書きして自動再起動し、台本や設定はそのまま保持（フォルダを開く操作も継続利用可）",
+                        "絵コンテ一覧に「連番 PNG 出力」と「CSV 出力」を追加：選択シーンのカット連番画像と、表計算ソフトで文字化けしない 13 列制作表を一括出力",
+                        "構図デスクに「マイステージ保存」を追加：カメラ・人物配置・小物・環境・照明を作品間で再利用でき、適用時も現在の配役を維持（保存・適用・上書き・改名・削除に対応）",
+                        "頭頂切れ・肩の見切れ・近すぎ・画外・肩越し前景の消失を自動検出し、構図デスク下部と外部連携メモに警告を表示して AI の自己修正をサポート",
+                    ),
+                },
+            ),
+            (
+                "improved",
+                {
+                    "zh": (
+                        "长剧本打开与滚动更流畅：折叠场次改为展开时再加载与排版，构图缩略图启用快速缓存与分帧绘制，几十场戏也能顺畅操作",
+                        "人物身高缩放范围放宽至 0.50–1.35，方便准确呈现 Q 版、儿童与高大角色的体型差，并在协作说明文档中补全了灰模尺寸、真实视角换算、过肩示例与朝向提示",
+                        "拆分整理构图台内部模块，界面交互与快捷键完全保持不变，后续维护更清爽稳定",
+                    ),
+                    "en": (
+                        "Long scripts load and scroll noticeably smoother thanks to lazy mounting for collapsed scenes and viewport-prioritized cached thumbnail rendering",
+                        "Expanded character height scale to 0.50–1.35 for chibi, child, and tall proportions, and enriched the collaboration guide with mannequin dimensions, exact lens math, facing rules, and a verified over-the-shoulder example",
+                        "Modularized the Composition Desk internals cleanly with identical controls and shortcuts for easier future updates",
+                    ),
+                    "ja": (
+                        "折りたたみシーンの遅延読み込みとサムネイルのキャッシュ・分割描画により、長編台本の読み込みとスクロールを高速化",
+                        "キャラクターの身長倍率を 0.50–1.35 に拡大してデフォルメ・子ども・長身キャラを表現しやすくなり、連携ガイドに人体寸法・正確な画角計算・向きルール・肩越し例を追記",
+                        "構図デスク内部を整理・分割し、操作性をそのままに今後の保守性を向上",
+                    ),
+                },
+            ),
+        ),
+    },
+    {
         "version": "1.8.0",
         "date": "2026-12-26",
-        "is_latest": True,
+        "is_latest": False,
         "headline": {
             "zh": "Blender 式 3D 构图操作、体积减半、更新安装包自动清理与手动清缓存",
             "en": "Blender-Style 3D Desk Controls, ~50% Smaller Package & Update Cache Cleanup",

@@ -19,11 +19,13 @@ import re
 import ssl
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import zipfile
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -412,6 +414,227 @@ def clear_all_update_cache() -> Tuple[int, int, int]:
         _remove_empty_dir(updates_dir)
 
     return (deleted_count, freed_bytes, failed_count)
+
+
+def _ps_quote(value: str) -> str:
+    return "'" + str(value).replace("'", "''") + "'"
+
+
+def validate_portable_zip(zip_path: Path) -> Tuple[bool, str, str]:
+    """Validate a downloaded portable ZIP for Zip-Slip safety and executable layout.
+
+    Returns (ok, payload_subdir, error_message).
+    """
+    if not zip_path.is_file():
+        return (False, "", "更新压缩包不存在。")
+    try:
+        with zipfile.ZipFile(zip_path, "r") as zf:
+            exe_parents: set[str] = set()
+            for info in zf.infolist():
+                raw = info.filename.replace("\\", "/")
+                if raw.startswith("/") or re.match(r"^[A-Za-z]:", raw):
+                    return (False, "", "更新压缩包包含非法绝对路径，已拦截。")
+                parts = [seg for seg in raw.split("/") if seg and seg != "."]
+                if ".." in parts:
+                    return (False, "", "更新压缩包包含危险上级路径（..），已拦截。")
+                if not parts or info.is_dir():
+                    continue
+                if parts[-1].lower() == "xiyunscriptdesk.exe":
+                    if len(parts) == 1:
+                        exe_parents.add("")
+                    elif len(parts) == 2:
+                        exe_parents.add(parts[0])
+                    else:
+                        return (False, "", "更新压缩包目录层级异常，已取消自动覆盖。")
+            if not exe_parents:
+                return (False, "", "更新压缩包中未找到 XiyunScriptDesk.exe。")
+            if "" in exe_parents:
+                return (True, "", "")
+            if len(exe_parents) != 1:
+                return (False, "", "更新压缩包中包含多个程序目录，已取消自动覆盖。")
+            return (True, next(iter(exe_parents)), "")
+    except (zipfile.BadZipFile, OSError) as exc:
+        return (False, "", f"更新压缩包已损坏或无法读取：{exc}")
+
+
+def build_portable_upgrade_script(
+    parent_pid: int,
+    app_dir: Path,
+    zip_path: Path,
+    payload_subdir: str = "",
+    relaunch: bool = True,
+) -> str:
+    """Build a PowerShell 5.1 self-updating script that preserves ScriptData & config."""
+    pid_val = max(0, int(parent_pid))
+    app_lit = _ps_quote(str(app_dir.resolve()))
+    zip_lit = _ps_quote(str(zip_path.resolve()))
+    sub_lit = _ps_quote(payload_subdir.strip("/\\"))
+    relaunch_lit = "$true" if relaunch else "$false"
+    return "\n".join(
+        [
+            "$ErrorActionPreference = 'Stop'",
+            f"$ParentPid = {pid_val}",
+            f"$AppDir = {app_lit}",
+            f"$ZipPath = {zip_lit}",
+            f"$PayloadSubdir = {sub_lit}",
+            f"$Relaunch = {relaunch_lit}",
+            "$StageDir = Join-Path $env:TEMP ('xiyun_stage_' + [string]$PID + '_' + [string]$ParentPid)",
+            "$OldInternal = Join-Path $AppDir '_internal.old_upgrade'",
+            "$Protected = @('scriptdata', 'app_config.json', 'updates')",
+            "$SelfPath = $MyInvocation.MyCommand.Path",
+            "",
+            "function Remove-DirWithRetry([string]$Target) {",
+            "    if (-not (Test-Path -LiteralPath $Target)) { return }",
+            "    for ($i = 0; $i -lt 6; $i++) {",
+            "        try {",
+            "            Remove-Item -LiteralPath $Target -Recurse -Force -ErrorAction Stop",
+            "            return",
+            "        } catch {",
+            "            Start-Sleep -Milliseconds 400",
+            "        }",
+            "    }",
+            "}",
+            "",
+            "function Copy-ItemWithRetry([string]$Src, [string]$Dst) {",
+            "    $lastErr = $null",
+            "    for ($i = 0; $i -lt 6; $i++) {",
+            "        try {",
+            "            Copy-Item -LiteralPath $Src -Destination $Dst -Recurse -Force -ErrorAction Stop",
+            "            return",
+            "        } catch {",
+            "            $lastErr = $_",
+            "            Start-Sleep -Milliseconds 400",
+            "        }",
+            "    }",
+            "    throw $lastErr",
+            "}",
+            "",
+            "try {",
+            "    if ($ParentPid -gt 0) {",
+            "        for ($i = 0; $i -lt 120; $i++) {",
+            "            if (-not (Get-Process -Id $ParentPid -ErrorAction SilentlyContinue)) { break }",
+            "            Start-Sleep -Milliseconds 250",
+            "        }",
+            "    }",
+            "    Start-Sleep -Milliseconds 500",
+            "",
+            "    if (-not (Test-Path -LiteralPath $ZipPath)) { exit 1 }",
+            "    Remove-DirWithRetry $StageDir",
+            "    New-Item -ItemType Directory -Path $StageDir -Force | Out-Null",
+            "",
+            "    Add-Type -AssemblyName System.IO.Compression.FileSystem",
+            "    [System.IO.Compression.ZipFile]::ExtractToDirectory($ZipPath, $StageDir)",
+            "",
+            "    $PayloadDir = if ($PayloadSubdir) { Join-Path $StageDir $PayloadSubdir } else { $StageDir }",
+            "    $NewExe = Join-Path $PayloadDir 'XiyunScriptDesk.exe'",
+            "    if (-not (Test-Path -LiteralPath $NewExe)) { exit 2 }",
+            "",
+            "    $NewInternal = Join-Path $PayloadDir '_internal'",
+            "    $CurInternal = Join-Path $AppDir '_internal'",
+            "    if (Test-Path -LiteralPath $NewInternal) {",
+            "        Remove-DirWithRetry $OldInternal",
+            "        $MovedOld = $false",
+            "        if (Test-Path -LiteralPath $CurInternal) {",
+            "            for ($i = 0; $i -lt 8; $i++) {",
+            "                try {",
+            "                    Move-Item -LiteralPath $CurInternal -Destination $OldInternal -Force -ErrorAction Stop",
+            "                    $MovedOld = $true",
+            "                    break",
+            "                } catch {",
+            "                    Start-Sleep -Milliseconds 400",
+            "                }",
+            "            }",
+            "            if (-not $MovedOld) {",
+            "                throw 'Failed to move existing _internal directory.'",
+            "            }",
+            "        }",
+            "        try {",
+            "            Copy-ItemWithRetry $NewInternal $CurInternal",
+            "        } catch {",
+            "            if ($MovedOld -and (Test-Path -LiteralPath $OldInternal)) {",
+            "                Remove-DirWithRetry $CurInternal",
+            "                Move-Item -LiteralPath $OldInternal -Destination $CurInternal -Force -ErrorAction SilentlyContinue",
+            "            }",
+            "            throw",
+            "        }",
+            "        if ($MovedOld) { Remove-DirWithRetry $OldInternal }",
+            "    }",
+            "",
+            "    $Children = Get-ChildItem -LiteralPath $PayloadDir -Force",
+            "    foreach ($Item in $Children) {",
+            "        $LowName = $Item.Name.ToLowerInvariant()",
+            "        if ($Protected -contains $LowName -or $LowName -eq '_internal') { continue }",
+            "        $Dest = Join-Path $AppDir $Item.Name",
+            "        Copy-ItemWithRetry $Item.FullName $Dest",
+            "    }",
+            "",
+            "    Remove-Item -LiteralPath $ZipPath -Force -ErrorAction SilentlyContinue",
+            "    $UpdatesDir = Split-Path -Path $ZipPath -Parent",
+            "    if (Test-Path -LiteralPath $UpdatesDir) {",
+            "        $Left = Get-ChildItem -LiteralPath $UpdatesDir -Force -ErrorAction SilentlyContinue",
+            "        if (-not $Left) { Remove-Item -LiteralPath $UpdatesDir -Force -ErrorAction SilentlyContinue }",
+            "    }",
+            "",
+            "    if ($Relaunch) {",
+            "        $TargetExe = Join-Path $AppDir 'XiyunScriptDesk.exe'",
+            "        if (Test-Path -LiteralPath $TargetExe) {",
+            "            Start-Process -FilePath $TargetExe -WorkingDirectory $AppDir",
+            "        }",
+            "    }",
+            "} finally {",
+            "    Remove-DirWithRetry $StageDir",
+            "    if ($SelfPath -and (Test-Path -LiteralPath $SelfPath)) {",
+            "        Remove-Item -LiteralPath $SelfPath -Force -ErrorAction SilentlyContinue",
+            "    }",
+            "}",
+            "",
+        ]
+    )
+
+
+def install_portable_zip_self_update(zip_path: Path, app_dir: Path) -> Tuple[bool, str]:
+    ok, payload_subdir, err = validate_portable_zip(zip_path)
+    if not ok:
+        return (False, err)
+    script_text = build_portable_upgrade_script(
+        parent_pid=os.getpid(),
+        app_dir=app_dir,
+        zip_path=zip_path,
+        payload_subdir=payload_subdir,
+        relaunch=True,
+    )
+    script_path = Path(tempfile.gettempdir()) / f"xiyun_portable_upgrade_{os.getpid()}.ps1"
+    try:
+        script_path.write_text(script_text, encoding="utf-8-sig")
+    except OSError as exc:
+        return (False, f"无法创建自动更新脚本：{exc}")
+    creation_flags = 0
+    if sys.platform == "win32":
+        creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(
+            subprocess, "DETACHED_PROCESS", 0
+        )
+    try:
+        subprocess.Popen(
+            [
+                "powershell.exe",
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-WindowStyle",
+                "Hidden",
+                "-File",
+                str(script_path),
+            ],
+            close_fds=True,
+            creationflags=creation_flags,
+        )
+        return (True, str(script_path))
+    except OSError as exc:
+        try:
+            script_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        return (False, f"无法启动便携版自动更新脚本：{exc}")
 
 
 def _cleanup_old_update_files(keep_name: str) -> None:
@@ -1198,7 +1421,14 @@ class CloudUpdater(QObject):
                 error=None,
             )
 
-    def install_downloaded_update(self) -> Tuple[bool, str, str]:
+    def can_auto_apply_portable(self) -> bool:
+        return bool(
+            getattr(sys, "frozen", False)
+            and self.get_state().install_type == "portable"
+            and is_dir_writable(get_app_dir())
+        )
+
+    def install_downloaded_update(self, reveal_only: bool = False) -> Tuple[bool, str, str]:
         state = self.get_state()
         dl = state.download
         if state.status != "downloaded" or dl is None or not Path(dl.file_path).is_file():
@@ -1214,6 +1444,12 @@ class CloudUpdater(QObject):
                 return (True, "launched-installer", file_path)
             except OSError as exc:
                 return (False, "error", f"无法启动安装程序：{exc}")
+
+        if dl.kind == "portable" and not reveal_only and self.can_auto_apply_portable():
+            ok, msg = install_portable_zip_self_update(Path(file_path), get_app_dir())
+            if ok:
+                return (True, "launched-portable-updater", file_path)
+            return (False, "error", msg)
 
         try:
             if sys.platform == "win32":

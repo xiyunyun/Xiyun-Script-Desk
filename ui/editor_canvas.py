@@ -930,11 +930,34 @@ class EditorCanvas(QWidget):
         self._update_flow_width()
         self._reflow_timer.start()
 
+    def _reflow_group_if_needed(self, grp: _SceneGroupCard) -> None:
+        if not grp.needs_reflow or grp.is_collapsed:
+            return
+        grp.ensure_children_mounted()
+        grp.body_widget.setUpdatesEnabled(False)
+        try:
+            for card in grp.child_cards:
+                card.recalculate_height()
+        finally:
+            grp.body_widget.setUpdatesEnabled(True)
+        grp.needs_reflow = False
+
     def _perform_reflow(self) -> None:
         self._last_reflow_width = self._flow_container.width()
+        collapsed_card_ids: set[str] = set()
+        if not self._dialogue_only:
+            for grp in self._scene_groups:
+                if grp.is_collapsed:
+                    grp.needs_reflow = True
+                    for c in grp.child_cards:
+                        collapsed_card_ids.add(c.block.id)
+                else:
+                    grp.needs_reflow = False
         self._flow_container.setUpdatesEnabled(False)
         try:
             for card in self._cards:
+                if card.block.id in collapsed_card_ids:
+                    continue
                 card.recalculate_height()
         finally:
             self._flow_container.setUpdatesEnabled(True)
@@ -2066,13 +2089,17 @@ class EditorCanvas(QWidget):
             if focus_char is None:
                 focus_id = None
 
+            # Track cards inside collapsed, unmounted scenes so we skip Qt mutations until expanded.
+            deferred_card_ids: set[str] = set()
+            if not self._dialogue_only:
+                for grp in self._scene_groups:
+                    if grp.scene_block_id in self._collapsed_scenes and not grp._children_mounted:
+                        for c in grp.child_cards:
+                            deferred_card_ids.add(c.block.id)
+
             match_count = 0
             for card in self._cards:
-                if self._dialogue_only:
-                    card.setVisible(card.block.type == "dialogue")
-                else:
-                    card.setVisible(True)
-
+                is_match = False
                 if focus_id is not None:
                     is_match = (
                         (card.block.type == "dialogue" and card.block.character_id == focus_id)
@@ -2080,6 +2107,16 @@ class EditorCanvas(QWidget):
                     )
                     if is_match:
                         match_count += 1
+
+                if card.block.id in deferred_card_ids:
+                    continue
+
+                if self._dialogue_only:
+                    card.setVisible(card.block.type == "dialogue")
+                else:
+                    card.setVisible(True)
+
+                if focus_id is not None:
                     card.set_speaker_highlighted(is_match)
                     card.set_dimmed(not is_match)
                 else:
@@ -2096,10 +2133,9 @@ class EditorCanvas(QWidget):
                         pre_visible += 1
             self._pre_scene_host.setVisible(pre_visible > 0)
 
-            # Update floating scene group cards (collapse state, counts, empty dialogue hiding)
+            # Update floating scene group cards (collapse state, lazy mount/reflow, counts)
             for grp in self._scene_groups:
                 is_collapsed = grp.scene_block_id in self._collapsed_scenes
-                grp.set_collapsed(is_collapsed)
                 total_children = len(grp.child_cards)
                 vis_children = sum(
                     1
@@ -2112,15 +2148,22 @@ class EditorCanvas(QWidget):
                     for c in grp.child_cards
                     if c.block.type in ("camera", "composition")
                 )
-                grp.update_meta(vis_children, total_children, self._dialogue_only, shot_count, total_dur)
                 if self._dialogue_only:
+                    if vis_children > 0:
+                        grp.ensure_children_mounted()
+                        grp.set_collapsed(False)
+                        self._reflow_group_if_needed(grp)
                     grp.header_frame.setVisible(False)
                     grp.setVisible(vis_children > 0)
                     grp.body_widget.setVisible(vis_children > 0)
                 else:
+                    grp.set_collapsed(is_collapsed)
+                    if not is_collapsed:
+                        self._reflow_group_if_needed(grp)
                     grp.header_frame.setVisible(True)
                     grp.setVisible(True)
                     grp.body_widget.setVisible(not is_collapsed)
+                grp.update_meta(vis_children, total_children, self._dialogue_only, shot_count, total_dur)
 
             parts: List[str] = []
             if self._dialogue_only:
