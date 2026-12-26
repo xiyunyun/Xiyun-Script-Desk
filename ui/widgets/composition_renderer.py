@@ -26,15 +26,19 @@ from core.composition import (
     angle_label,
     aspect_ratio_wh,
     camera_motion_label,
+    compute_camera_basis,
     expression_label,
     lighting_label,
     normalize_spec,
+    project_camera_point,
     prop_kind_label,
+    sensor_size_mm,
     shot_size_label,
     sub_pose_label,
     template_label,
+    world_to_camera,
 )
-from core.composition_3d_geom import Pt2, project_3d_scene
+from core.composition_3d_geom import Pt2, _NEAR_Z, _clip_seg_near, _to_screen, project_3d_scene
 from core.models import CharacterAsset
 from ui.theme import get_character_color, theme_manager
 from ui.widgets.avatar_label import render_avatar_pixmap
@@ -360,6 +364,134 @@ def _draw_selection_hud(
     painter.restore()
 
 
+_MODAL_AXIS_DIRS: Dict[str, Tuple[float, float, float]] = {
+    "x": (1.0, 0.0, 0.0),
+    "y": (0.0, 0.0, -1.0),
+    "z": (0.0, 1.0, 0.0),
+}
+_MODAL_AXIS_COLORS: Dict[str, str] = {
+    "x": "#EF4444",
+    "y": "#22C55E",
+    "z": "#3B82F6",
+}
+
+
+def _draw_modal_overlay(
+    painter: QPainter,
+    frame: QRectF,
+    spec: Dict[str, Any],
+    modal_overlay: Dict[str, Any],
+    is_dark: bool,
+) -> None:
+    mode = str(modal_overlay.get("mode") or "")
+    constraint = str(modal_overlay.get("constraint") or "")
+    pivot = modal_overlay.get("pivot_world")
+    if not mode or not pivot:
+        return
+
+    basis = compute_camera_basis(spec["camera"])
+    sw, sh = sensor_size_mm(spec["aspect_ratio"])
+    focal = basis["focal_mm"]
+    px, py, pz = float(pivot[0]), float(pivot[1]), float(pivot[2])
+
+    painter.save()
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+
+    # Project infinite axis extension lines through pivot
+    axes_to_draw: List[str] = []
+    is_single = False
+    if constraint in ("x", "y", "z"):
+        axes_to_draw = [constraint]
+        is_single = True
+    elif constraint in ("xy", "xz", "yz"):
+        axes_to_draw = list(constraint)
+    elif mode == "rotate":
+        axes_to_draw = ["z"]
+        is_single = True
+
+    ext = max(frame.width(), frame.height()) * 2.5
+    for ax_k in axes_to_draw:
+        dx, dy, dz = _MODAL_AXIS_DIRS[ax_k]
+        c0 = world_to_camera((px - dx * 28.0, py - dy * 28.0, pz - dz * 28.0), basis)
+        c1 = world_to_camera((px + dx * 28.0, py + dy * 28.0, pz + dz * 28.0), basis)
+        clipped = _clip_seg_near(c0, c1, _NEAR_Z)
+        if clipped is None:
+            continue
+        pr0 = project_camera_point(clipped[0], focal, sw, sh, _NEAR_Z)
+        pr1 = project_camera_point(clipped[1], focal, sw, sh, _NEAR_Z)
+        if pr0 is None or pr1 is None:
+            continue
+        s0 = _to_screen(pr0[0], pr0[1], frame.x(), frame.y(), frame.width(), frame.height())
+        s1 = _to_screen(pr1[0], pr1[1], frame.x(), frame.y(), frame.width(), frame.height())
+        vx, vy = s1[0] - s0[0], s1[1] - s0[1]
+        ln = math.hypot(vx, vy)
+        if ln < 1e-2:
+            continue
+        ux, uy = vx / ln, vy / ln
+        mx, my = (s0[0] + s1[0]) * 0.5, (s0[1] + s1[1]) * 0.5
+        p_a = QPointF(mx - ux * ext, my - uy * ext)
+        p_b = QPointF(mx + ux * ext, my + uy * ext)
+        col = QColor(_MODAL_AXIS_COLORS[ax_k])
+        if is_single:
+            glow = QColor(col)
+            glow.setAlpha(75 if is_dark else 65)
+            painter.setPen(QPen(glow, 4.6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            painter.drawLine(p_a, p_b)
+            core = QColor(col)
+            core.setAlpha(235)
+            painter.setPen(QPen(core, 2.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            painter.drawLine(p_a, p_b)
+        else:
+            plane_c = QColor(col)
+            plane_c.setAlpha(145 if is_dark else 130)
+            painter.setPen(QPen(plane_c, 1.35, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            painter.drawLine(p_a, p_b)
+
+    # Dashed connector from pivot to cursor for rotate / scale
+    piv_pr = project_camera_point(world_to_camera((px, py, pz), basis), focal, sw, sh, _NEAR_Z)
+    mouse_pos = modal_overlay.get("mouse_pos")
+    if piv_pr is not None:
+        piv_2d = _to_screen(piv_pr[0], piv_pr[1], frame.x(), frame.y(), frame.width(), frame.height())
+        if mode in ("rotate", "scale") and mouse_pos is not None:
+            dash_col = QColor("#F59E0B" if not is_dark else "#FFB020")
+            dash_col.setAlpha(210)
+            painter.setPen(QPen(dash_col, 1.4, Qt.PenStyle.DashLine))
+            painter.drawLine(QPointF(piv_2d[0], piv_2d[1]), QPointF(float(mouse_pos[0]), float(mouse_pos[1])))
+        painter.setPen(QPen(QColor("#111827"), 1.0))
+        painter.setBrush(QColor("#FFB020" if is_dark else "#F59E0B"))
+        painter.drawEllipse(QPointF(piv_2d[0], piv_2d[1]), 3.5, 3.5)
+
+    # Floating top-center readout pill
+    readout = str(modal_overlay.get("readout") or "").strip()
+    if readout:
+        dot_hex = _MODAL_AXIS_COLORS.get(constraint, "#F59E0B")
+        painter.setFont(_font(11.5, bold=True))
+        fm = painter.fontMetrics()
+        tw = fm.horizontalAdvance(readout)
+        bw = min(frame.width() - 24.0, tw + 28.0)
+        bh = 25.0
+        bx = frame.center().x() - bw * 0.5
+        bar_h_est = max(22.0, min(30.0, frame.height() * 0.078))
+        by = frame.bottom() - bar_h_est - bh - 8.0
+        rect = QRectF(bx, by, bw, bh)
+        bg = QColor(18, 22, 30, 224) if is_dark else QColor(255, 255, 255, 240)
+        border = QColor(dot_hex)
+        border.setAlpha(220)
+        painter.setBrush(bg)
+        painter.setPen(QPen(border, 1.3))
+        painter.drawRoundedRect(rect, bh * 0.5, bh * 0.5)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(dot_hex))
+        painter.drawEllipse(QPointF(bx + 11.0, by + bh * 0.5), 3.6, 3.6)
+        painter.setPen(QColor("#F3F6FA") if is_dark else QColor("#1F2329"))
+        painter.drawText(
+            QRectF(bx + 19.0, by, max(16.0, bw - 26.0), bh),
+            Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+            fm.elidedText(readout, Qt.TextElideMode.ElideRight, max(16, int(bw - 26.0))),
+        )
+    painter.restore()
+
+
 def paint_composition(
     painter: QPainter,
     target_rect: QRectF,
@@ -375,6 +507,7 @@ def paint_composition(
     selected_entity: Optional[Tuple[str, str]] = None,
     is_dark: Optional[bool] = None,
     show_selection_hud: bool = False,
+    modal_overlay: Optional[Dict[str, Any]] = None,
 ) -> QRectF:
     """Paint the Soft-3D clay studio composition fitted inside target_rect."""
     del show_anchors, hovered_anchor  # Kept for signature backward compatibility
@@ -397,10 +530,15 @@ def paint_composition(
     # 1. Studio cyclorama & true 3D horizon
     _draw_cyclorama_and_floor(painter, frame, scene.horizon_seg, dark)
 
-    # 2. Perspective 1m metric floor grid
+    # 2. Perspective 1m metric floor grid (Blender X red, Y green center axes)
     grid_rgb = (255, 255, 255) if dark else (52, 64, 80)
     for ln in scene.grid_lines:
-        col = QColor(grid_rgb[0], grid_rgb[1], grid_rgb[2], int(round(ln.alpha * 255)))
+        if ln.axis_kind == "x":
+            col = QColor(224, 82, 82, 145 if dark else 125)
+        elif ln.axis_kind == "y":
+            col = QColor(69, 176, 107, 145 if dark else 125)
+        else:
+            col = QColor(grid_rgb[0], grid_rgb[1], grid_rgb[2], int(round(ln.alpha * 255)))
         painter.setPen(QPen(col, ln.width))
         painter.drawLine(QPointF(ln.p0[0], ln.p0[1]), QPointF(ln.p1[0], ln.p1[1]))
 
@@ -410,6 +548,20 @@ def paint_composition(
     painter.setBrush(sh_col)
     for sp in scene.shadows:
         painter.drawPolygon(QPolygonF([QPointF(x, y) for x, y in sp]))
+
+    # 3b. Elevation plumb lines for actors off the ground plane
+    for ai in scene.actors:
+        if ai.plumb_seg is None:
+            continue
+        (bx0, by0), (bx1, by1) = ai.plumb_seg
+        pb_col = QColor(59, 130, 246, 165 if dark else 150)
+        painter.save()
+        painter.setPen(QPen(pb_col, 1.15, Qt.PenStyle.DashLine))
+        painter.drawLine(QPointF(bx0, by0), QPointF(bx1, by1))
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(pb_col)
+        painter.drawEllipse(QPointF(bx0, by0), 2.5, 2.5)
+        painter.restore()
 
     # 4. Ground selection ring (drawn cleanly beneath mannequin feet)
     if selected_entity is not None:
@@ -484,14 +636,47 @@ def paint_composition(
     if guides_on:
         _draw_guides_overlay(painter, frame, spec["guide_mode"], dark)
 
-    # 7b. Top-left Selection / Character Card HUD (interactive desk only)
+    # 8. Compact actor/prop floating tags (drawn before HUD overlays so HUD cards stay crisp on top)
+    if show_labels and frame.width() >= 220:
+        font_px = max(9.5, min(12.5, frame.height() * 0.032))
+        for idx, ai in enumerate(scene.actors):
+            if ai.head_anchor is None:
+                continue
+            ch = characters_map.get(ai.character_id) if ai.character_id else None
+            av_pm = None
+            if ch is not None:
+                lbl = ch.name or ch.alias or f"B{idx + 1}"
+                av_pm = render_avatar_pixmap(
+                    resolve_image_path(ch),
+                    size=int(round(max(14.0, font_px * 1.5))),
+                    radius=int(round(max(7.0, font_px * 0.75))),
+                    dpr=dpr,
+                    fallback_color=get_character_color(ch.color_key),
+                    fallback_char=lbl,
+                )
+            else:
+                lbl = f"B{idx + 1}"
+            is_sel = (selected_entity == ("actor", ai.actor_id))
+            _draw_tag_pill(painter, ai.head_anchor, frame, lbl, ai.color_hex, font_px, avatar_pm=av_pm, selected=is_sel)
+
+        for pi in scene.props:
+            if pi.label_anchor is None or not pi.label:
+                continue
+            is_sel = (selected_entity == ("prop", pi.prop_id))
+            _draw_tag_pill(painter, pi.label_anchor, frame, pi.label, pi.color_hex, max(9.0, font_px - 1.0), selected=is_sel)
+
+    # 8a. Blender modal transform axis lines & bottom-center readout pill
+    if modal_overlay:
+        _draw_modal_overlay(painter, frame, spec, modal_overlay, dark)
+
+    # 8b. Top-left Selection / Character Card HUD (interactive desk only, always above tags)
     if show_selection_hud and selected_entity is not None and frame.width() >= 220:
         _draw_selection_hud(
             painter, frame, spec, selected_entity,
             characters_map, resolve_image_path, dpr, lang, dark,
         )
 
-    # 7c. Compact Motion / Lighting HUD badge (top-right when selection HUD is active, else top-left)
+    # 8c. Compact Motion / Lighting HUD badge (anchored right when selection HUD is active)
     motion_key = spec.get("camera_motion", "static")
     light_key = spec.get("lighting", "front")
     if frame.width() >= 180 and (motion_key != "static" or light_key != "front"):
@@ -524,35 +709,6 @@ def paint_composition(
         painter.drawRoundedRect(b_rect, bh * 0.45, bh * 0.45)
         painter.setPen(QColor("#E8EDF4"))
         painter.drawText(b_rect, Qt.AlignmentFlag.AlignCenter, badge_txt)
-
-    # 8. Compact actor/prop floating tags
-    if show_labels and frame.width() >= 220:
-        font_px = max(9.5, min(12.5, frame.height() * 0.032))
-        for idx, ai in enumerate(scene.actors):
-            if ai.head_anchor is None:
-                continue
-            ch = characters_map.get(ai.character_id) if ai.character_id else None
-            av_pm = None
-            if ch is not None:
-                lbl = ch.name or ch.alias or f"B{idx + 1}"
-                av_pm = render_avatar_pixmap(
-                    resolve_image_path(ch),
-                    size=int(round(max(14.0, font_px * 1.5))),
-                    radius=int(round(max(7.0, font_px * 0.75))),
-                    dpr=dpr,
-                    fallback_color=get_character_color(ch.color_key),
-                    fallback_char=lbl,
-                )
-            else:
-                lbl = f"B{idx + 1}"
-            is_sel = (selected_entity == ("actor", ai.actor_id))
-            _draw_tag_pill(painter, ai.head_anchor, frame, lbl, ai.color_hex, font_px, avatar_pm=av_pm, selected=is_sel)
-
-        for pi in scene.props:
-            if pi.label_anchor is None or not pi.label:
-                continue
-            is_sel = (selected_entity == ("prop", pi.prop_id))
-            _draw_tag_pill(painter, pi.label_anchor, frame, pi.label, pi.color_hex, max(9.0, font_px - 1.0), selected=is_sel)
 
     # 9. Slim Cinema Monitor Telemetry HUD
     if show_labels and frame.width() >= 240:

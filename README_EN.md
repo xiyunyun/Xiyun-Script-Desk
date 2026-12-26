@@ -74,8 +74,8 @@ Designed for short-drama, animation storyboard, game dialogue, and AI video scri
 
 Grab the latest build from [GitHub Releases](https://github.com/xiyunyun/Xiyun-Script-Desk/releases/latest):
 
-- **`XiyunScriptDesk-v1.7.0-win64-setup.exe`** (Installer): Per-user install without admin rights, adds Start Menu & Desktop shortcuts under `熙云剧本台`, clean uninstall that **preserves your `ScriptData/` scripts**.
-- **`XiyunScriptDesk-v1.7.0-win64-portable.zip`** (Portable): Extract and run, zero registry writes, keeps all projects and config inside the folder.
+- **`XiyunScriptDesk-v1.8.0-win64-setup.exe`** (Installer): Per-user install without admin rights, adds Start Menu & Desktop shortcuts under `熙云剧本台`, clean uninstall that **preserves your `ScriptData/` scripts**.
+- **`XiyunScriptDesk-v1.8.0-win64-portable.zip`** (Portable): Extract and run, zero registry writes, keeps all projects and config inside the folder.
 
 ### Requirements (From Source)
 - Windows 10 / 11 (64-bit)

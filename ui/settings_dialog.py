@@ -44,7 +44,14 @@ from core.director_prompts import (
 from core.i18n import i18n, tr
 from core.paths import get_resource_path
 from core.storage import StorageManager
-from core.updater import CloudUpdater, UpdateState
+from core.updater import (
+    CloudUpdater,
+    UpdateState,
+    clear_all_update_cache,
+    format_file_size,
+    get_update_cache_summary,
+    get_updates_dir,
+)
 from core.version import (
     APP_VERSION,
     AUTHOR_BILIBILI_URL,
@@ -448,6 +455,18 @@ class SettingsDialog(BaseStyledDialog):
         upd_btn_row.addWidget(self.releases_btn)
         upd_btn_row.addWidget(self.update_status_lbl, 1)
         upd_layout.addLayout(upd_btn_row)
+
+        cache_row = QHBoxLayout()
+        cache_row.setSpacing(8)
+        self.update_cache_lbl = QLabel(self.update_group)
+        self.update_cache_lbl.setWordWrap(True)
+        self.clear_cache_btn = QPushButton(self.update_group)
+        self.clear_cache_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.clear_cache_btn.clicked.connect(self._on_clear_update_cache_clicked)
+        cache_row.addWidget(self.update_cache_lbl, 1)
+        cache_row.addWidget(self.clear_cache_btn, 0, Qt.AlignmentFlag.AlignVCenter)
+        upd_layout.addLayout(cache_row)
+
         gen_layout.addWidget(self.update_group)
         gen_layout.addStretch(1)
 
@@ -924,6 +943,72 @@ class SettingsDialog(BaseStyledDialog):
         else:
             self.update_status_lbl.setText("")
             self.check_update_btn.setEnabled(True)
+        self._refresh_update_cache_ui()
+
+    def _refresh_update_cache_ui(
+        self,
+        cleared_bytes: Optional[int] = None,
+        notice: Optional[str] = None,
+        notice_is_warn: bool = False,
+    ) -> None:
+        if not hasattr(self, "update_cache_lbl"):
+            return
+        p = theme_manager.palette
+        summary = get_update_cache_summary()
+        is_downloading = (
+            self._updater is not None and self._updater.get_state().status == "downloading"
+        )
+        dir_paths = (
+            " / ".join(str(d) for d in summary.dirs)
+            if summary.dirs
+            else str(get_updates_dir(create=False))
+        )
+        self.update_cache_lbl.setToolTip(tr("updater.cache_dir_tip", path=dir_paths))
+        self.clear_cache_btn.setText(tr("updater.cache_clear_btn"))
+        self.clear_cache_btn.setEnabled(summary.file_count > 0 and not is_downloading)
+
+        if notice:
+            self.update_cache_lbl.setText(notice)
+            color = p.danger if notice_is_warn else "#258A5D"
+            self.update_cache_lbl.setStyleSheet(f"font-size: 11px; color: {color};")
+        elif cleared_bytes is not None and cleared_bytes > 0 and summary.file_count == 0:
+            self.update_cache_lbl.setText(
+                tr("updater.cache_cleared", size=format_file_size(cleared_bytes))
+            )
+            self.update_cache_lbl.setStyleSheet("font-size: 11px; color: #258A5D;")
+        elif summary.file_count > 0:
+            self.update_cache_lbl.setText(
+                tr(
+                    "updater.cache_used",
+                    count=summary.file_count,
+                    size=format_file_size(summary.total_bytes),
+                )
+            )
+            self.update_cache_lbl.setStyleSheet(f"font-size: 11px; color: {p.text_secondary};")
+        else:
+            self.update_cache_lbl.setText(tr("updater.cache_empty"))
+            self.update_cache_lbl.setStyleSheet(f"font-size: 11px; color: {p.text_muted};")
+
+    def _on_clear_update_cache_clicked(self) -> None:
+        if self._updater is not None and self._updater.get_state().status == "downloading":
+            self._refresh_update_cache_ui(
+                notice=tr("updater.cache_clear_busy"),
+                notice_is_warn=True,
+            )
+            return
+        if self._updater is not None:
+            deleted, freed, failed = self._updater.clear_update_cache()
+        else:
+            deleted, freed, failed = clear_all_update_cache()
+        if failed > 0:
+            self._refresh_update_cache_ui(
+                notice=tr("updater.cache_clear_locked"),
+                notice_is_warn=True,
+            )
+        elif deleted > 0:
+            self._refresh_update_cache_ui(cleared_bytes=freed)
+        else:
+            self._refresh_update_cache_ui()
 
     def _on_external_scale_changed(self, scale: float) -> None:
         pct = int(round(scale * 100))
@@ -1353,6 +1438,7 @@ class SettingsDialog(BaseStyledDialog):
             self.version_lbl.setText(
                 tr("updater.current_version", version=APP_VERSION, mode=tr("updater.mode_dev"))
             )
+            self._refresh_update_cache_ui()
 
         self.ai_group.setTitle(tr("ai.cfg_group_profile"))
         self.ai_profile_lbl.setText(tr("ai.cfg_profile_label"))
@@ -1409,6 +1495,8 @@ class SettingsDialog(BaseStyledDialog):
         self.open_backups_btn.setIcon(get_icon("history", p.text_primary, 14, self))
         self.check_update_btn.setIcon(get_icon("refresh", p.text_primary, 14, self))
         self.releases_btn.setIcon(get_icon("external_link", p.text_secondary, 14, self))
+        self.clear_cache_btn.setIcon(get_icon("trash", p.text_secondary, 13, self))
+        self._refresh_update_cache_ui()
         self.ai_test_btn.setIcon(get_icon("sparkles", p.accent, 14, self))
         self.storage_note.setStyleSheet(f"font-size: 11px; color: {p.text_secondary};")
         self.ai_note_lbl.setStyleSheet(f"font-size: 11px; color: {p.text_secondary};")

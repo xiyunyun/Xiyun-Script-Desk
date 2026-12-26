@@ -32,9 +32,64 @@ class ChangelogEntry:
 
 _RAW_CHANGELOG: Tuple[Dict[str, object], ...] = (
     {
-        "version": "1.7.0",
+        "version": "1.8.0",
         "date": "2026-12-26",
         "is_latest": True,
+        "headline": {
+            "zh": "Blender 式 3D 构图操作、体积减半、更新安装包自动清理与手动清缓存",
+            "en": "Blender-Style 3D Desk Controls, ~50% Smaller Package & Update Cache Cleanup",
+            "ja": "Blender 風 3D 構図操作、容量約半減、更新ファイル自動削除とキャッシュ整理",
+        },
+        "groups": (
+            (
+                "added",
+                {
+                    "zh": (
+                        "构图台统一改为更直观的三维坐标系（红 X 左右、绿 Y 前后、蓝 Z 上下），补齐人物三轴与离地垂线，旧工程打开自动兼容",
+                        "新增熟悉的 G / R / S / F 模态快捷键：按 G 水平移动（可按 X/Y/Z 锁轴或按 Shift+轴锁面，并显示彩色延长参考线）、R 旋转、S 缩放、F 聚焦，支持直接输数字、Shift 微调、Ctrl 吸附，左键或回车确认、右键或 Esc 取消；顶部实时显示当前操作状态徽章",
+                        "右侧面板改为可折叠卡片（默认仅展开常用构图模板，折叠栏带实时摘要并记住展开状态），镜头页新增远景 / 全身 / 七分 / 半身 / 近景 / 特写 6 档快捷景别按钮",
+                        "外接剧本镜像的构图标记下方自动附带只读物理景别摘要注释，方便外部工具快速了解画面景别",
+                        "更新后自动清理残留的旧安装包、便携包与长时间未完成的临时文件（并自动删掉空文件夹）；设置页「软件更新」新增实时缓存占用提示与一键「清理缓存」按钮",
+                    ),
+                    "en": (
+                        "Unified the Composition Desk to an intuitive upright coordinate system (red X left/right, green Y depth, blue Z height) with floor axes and vertical drop lines, transparently compatible with older projects",
+                        "Added Blender-style G / R / S / F modal controls: G moves on the ground plane (with X/Y/Z axis lock, Shift+axis plane lock, and colored guide lines), R rotates, S scales, F focuses, with direct numeric typing, Shift precision, Ctrl snap, click/Enter to confirm, and right-click/Esc to cancel, paired with a live mode badge",
+                        "Redesigned the right inspector into collapsible section cards with live summary badges (only Framing Templates open by default, state remembered), and added 6 one-click shot-size pills (Extreme Wide through Close-Up) in the Camera tab",
+                        "Added read-only physical framing summary comments under composition markers in external mirror scripts so collaborators can read shot size at a glance",
+                        "Added automatic post-upgrade cleanup of old installers, portable archives, stale partial downloads, and empty cache folders, plus a live cache readout and one-click Clear Cache button in Settings → Software Updates",
+                    ),
+                    "ja": (
+                        "構図デスクの座標を直感的な形式（赤 X 左右・緑 Y 奥行き・青 Z 高さ）に統一し、人物の 3 軸と地面への垂線を追加。旧プロジェクトもそのまま互換",
+                        "Blender 風の G / R / S / F 操作を追加：G 移動（X/Y/Z 軸固定・Shift+軸の平面固定・カラー補助線付き）、R 回転、S 拡縮、F フォーカス。数値直接入力・Shift 微調整・Ctrl スナップ・左クリック/Enter 確定・右クリック/Esc キャンセルに対応し、上部にモード表示バッジを新設",
+                        "右パネルを折りたたみカード化し（初期状態はよく使う構図テンプレートのみ展開、各欄に要約バッジ・開閉状態を保存）、カメラタブに遠景〜アップの 6 段階クイックサイズボタンを追加",
+                        "外部連携用台本の構図マーク下に、読み取り専用の物理サイズ要約コメントを自動付与",
+                        "アップデート後の古いインストーラーや一時ファイル・空フォルダを自動削除する機能と、設定の「ソフトウェア更新」内に容量表示と「キャッシュ削除」ボタンを追加",
+                    ),
+                },
+            ),
+            (
+                "improved",
+                {
+                    "zh": (
+                        "精简移除打包时误带的冗余组件与无关语言包，安装包和绿色便携包体积接近减半，下载与解压更快，功能完全不变",
+                        "构图台底部画面摘要与快捷键提示栏改为固定三行高度排版，拖动或调整物体时画面不再上下抖动",
+                    ),
+                    "en": (
+                        "Trimmed unused bundled components and extra language packs so both the installer and portable package are nearly half their previous size—faster to download and extract with identical features",
+                        "Locked the Composition Desk bottom spatial preview and shortcut bar to a fixed 3-line layout with zero vertical jitter during dragging or transforms",
+                    ),
+                    "ja": (
+                        "不要な同梱コンポーネントと未使用言語パックを整理し、インストーラー・ポータブル版ともに容量をほぼ半減。機能はそのままでダウンロード・展開が高速化",
+                        "構図デスク下部の空間サマリーと操作ヒント欄を固定 3 行レイアウトに変更し、ドラッグや変形中のがたつきを解消",
+                    ),
+                },
+            ),
+        ),
+    },
+    {
+        "version": "1.7.0",
+        "date": "2026-12-26",
+        "is_latest": False,
         "headline": {
             "zh": "分镜总览与长图导出、镜头时长、运镜主光、构图交互打磨与角色拖拽排序",
             "en": "Storyboard Sheet, Shot Durations, Motion & Lighting, 3D Desk UX & Cast Reorder",

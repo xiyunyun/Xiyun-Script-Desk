@@ -52,6 +52,12 @@ DEFAULT_GITHUB_MIRRORS: List[str] = [
 ]
 
 _UNINSTALLER_RE = re.compile(r"^(unins\d*|uninstall.*)\.exe$", re.IGNORECASE)
+_UPDATE_FILENAME_VER_RE = re.compile(r"v(\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.\-]+)?)", re.IGNORECASE)
+_UPDATE_PLATFORM_SUFFIX_RE = re.compile(
+    r"(?:-(?:win\d*|x64|x86|amd64|arm64|setup|installer|portable))+(?:\.(?:exe|zip))?(?:\.part)?$"
+    r"|\.(?:exe|zip)(?:\.part)?$|\.part$",
+    re.IGNORECASE,
+)
 _SHA256_RE = re.compile(r"^[a-f0-9]{64}$")
 _LOCAL_TEST_URL_RE = re.compile(r"^https?://(127\.0\.0\.1|localhost)(:\d+)?/", re.IGNORECASE)
 _USER_AGENT = f"XiyunScriptDesk/{APP_VERSION} (Windows)"
@@ -104,6 +110,13 @@ class UpdateState:
     error: Optional[str] = None
     checked_at: Optional[float] = None
     silent: bool = False
+
+
+@dataclass
+class UpdateCacheSummary:
+    file_count: int
+    total_bytes: int
+    dirs: List[Path]
 
 
 @dataclass
@@ -244,25 +257,177 @@ def detect_install_type() -> str:
         return "portable"
 
 
-def get_updates_dir() -> Path:
+def get_candidate_updates_dirs() -> List[Path]:
+    """Return deduplicated candidate update cache directories without creating them."""
+    candidates = [get_app_dir() / "updates", get_fallback_storage_dir() / "updates"]
+    seen: set[str] = set()
+    unique: List[Path] = []
+    for path in candidates:
+        try:
+            key = str(path.resolve()).lower()
+        except OSError:
+            key = os.path.normcase(os.path.abspath(str(path)))
+        if key not in seen:
+            seen.add(key)
+            unique.append(path)
+    return unique
+
+
+def get_updates_dir(create: bool = True) -> Path:
     app_dir = get_app_dir()
     base = app_dir if is_dir_writable(app_dir) else get_fallback_storage_dir()
     updates = base / "updates"
-    updates.mkdir(parents=True, exist_ok=True)
+    if create:
+        updates.mkdir(parents=True, exist_ok=True)
     return updates
 
 
-def _cleanup_old_update_files(keep_name: str) -> None:
+def _extract_version_from_filename(name: str) -> Optional[str]:
+    stem = _UPDATE_PLATFORM_SUFFIX_RE.sub("", name)
+    match = _UPDATE_FILENAME_VER_RE.search(stem)
+    if not match:
+        return None
+    return normalize_version(match.group(1))
+
+
+def _remove_empty_dir(path: Path) -> None:
     try:
-        updates_dir = get_updates_dir()
-        for entry in updates_dir.iterdir():
-            if entry.is_file() and entry.name != keep_name:
-                try:
-                    entry.unlink()
-                except OSError:
-                    pass
+        if path.is_dir() and not any(path.iterdir()):
+            path.rmdir()
     except OSError:
         pass
+
+
+def get_update_cache_summary() -> UpdateCacheSummary:
+    """Inspect existing update cache directories without creating empty ones."""
+    file_count = 0
+    total_bytes = 0
+    active_dirs: List[Path] = []
+    for updates_dir in get_candidate_updates_dirs():
+        if not updates_dir.is_dir():
+            continue
+        dir_has_file = False
+        try:
+            for entry in updates_dir.iterdir():
+                if not entry.is_file():
+                    continue
+                try:
+                    total_bytes += entry.stat().st_size
+                except OSError:
+                    continue
+                file_count += 1
+                dir_has_file = True
+        except OSError:
+            continue
+        if dir_has_file:
+            active_dirs.append(updates_dir)
+    return UpdateCacheSummary(
+        file_count=file_count,
+        total_bytes=total_bytes,
+        dirs=active_dirs,
+    )
+
+
+def cleanup_obsolete_update_files(
+    current_version: str = APP_VERSION,
+    stale_part_hours: float = 24.0,
+) -> Tuple[int, int, int]:
+    """Remove installers/ZIPs for current or older versions and stale `.part` files.
+
+    Returns (deleted_count, freed_bytes, locked_count).
+    """
+    deleted_count = 0
+    freed_bytes = 0
+    locked_count = 0
+    now = time.time()
+    stale_sec = max(0.0, stale_part_hours) * 3600.0
+
+    for updates_dir in get_candidate_updates_dirs():
+        if not updates_dir.is_dir():
+            continue
+        try:
+            entries = list(updates_dir.iterdir())
+        except OSError:
+            continue
+        for entry in entries:
+            if not entry.is_file():
+                continue
+            name = entry.name
+            is_part = name.lower().endswith(".part")
+            ver = _extract_version_from_filename(name)
+            try:
+                st = entry.stat()
+            except OSError:
+                continue
+            should_delete = False
+            if ver is not None and compare_semver(ver, current_version) <= 0:
+                should_delete = True
+            elif is_part and (now - st.st_mtime) >= stale_sec:
+                should_delete = True
+            if not should_delete:
+                continue
+            try:
+                entry.unlink()
+                deleted_count += 1
+                freed_bytes += st.st_size
+            except PermissionError:
+                locked_count += 1
+            except OSError:
+                pass
+        _remove_empty_dir(updates_dir)
+
+    return (deleted_count, freed_bytes, locked_count)
+
+
+def clear_all_update_cache() -> Tuple[int, int, int]:
+    """Remove all downloaded update files and empty `updates/` directories.
+
+    Returns (deleted_count, freed_bytes, failed_count).
+    """
+    deleted_count = 0
+    freed_bytes = 0
+    failed_count = 0
+
+    for updates_dir in get_candidate_updates_dirs():
+        if not updates_dir.is_dir():
+            continue
+        try:
+            entries = list(updates_dir.iterdir())
+        except OSError:
+            continue
+        for entry in entries:
+            if not entry.is_file():
+                continue
+            size = 0
+            try:
+                size = entry.stat().st_size
+            except OSError:
+                pass
+            try:
+                entry.unlink()
+                deleted_count += 1
+                freed_bytes += size
+            except OSError:
+                failed_count += 1
+        _remove_empty_dir(updates_dir)
+
+    return (deleted_count, freed_bytes, failed_count)
+
+
+def _cleanup_old_update_files(keep_name: str) -> None:
+    for updates_dir in get_candidate_updates_dirs():
+        if not updates_dir.is_dir():
+            continue
+        try:
+            for entry in updates_dir.iterdir():
+                if entry.is_file() and entry.name != keep_name:
+                    try:
+                        entry.unlink()
+                    except OSError:
+                        pass
+        except OSError:
+            continue
+        _remove_empty_dir(updates_dir)
 
 
 def _make_ssl_context() -> ssl.SSLContext:
@@ -648,8 +813,13 @@ class CloudUpdater(QObject):
         self, asset: UpdateAssetInfo
     ) -> Optional[UpdateDownloadInfo]:
         safe_name = Path(asset.name).name
-        dest_path = get_updates_dir() / safe_name
-        if not dest_path.is_file():
+        dest_path: Optional[Path] = None
+        for updates_dir in get_candidate_updates_dirs():
+            candidate = updates_dir / safe_name
+            if candidate.is_file():
+                dest_path = candidate
+                break
+        if dest_path is None:
             return None
         try:
             st = dest_path.stat()
@@ -668,6 +838,7 @@ class CloudUpdater(QObject):
                     dest_path.unlink()
                 except OSError:
                     pass
+                _remove_empty_dir(dest_path.parent)
                 return None
             verified = True
         return UpdateDownloadInfo(
@@ -705,6 +876,7 @@ class CloudUpdater(QObject):
             release = self._fetch_latest_release(install_type)
             now = time.time()
             if release is None or compare_semver(release.version, APP_VERSION) <= 0:
+                cleanup_obsolete_update_files(APP_VERSION)
                 return self._set_state(
                     status="up-to-date",
                     release=release,
@@ -914,6 +1086,7 @@ class CloudUpdater(QObject):
             )
             if self._cancel_event.is_set():
                 part_path.unlink(missing_ok=True)
+                _remove_empty_dir(part_path.parent)
                 return self._set_state(status="available", download=None, error=None)
 
             last_err: Exception = RuntimeError("所有下载节点均不可用")
@@ -958,6 +1131,7 @@ class CloudUpdater(QObject):
 
             if self._cancel_event.is_set():
                 part_path.unlink(missing_ok=True)
+                _remove_empty_dir(part_path.parent)
                 return self._set_state(status="available", download=None, error=None)
 
             if succeeded_route is None:
@@ -984,12 +1158,35 @@ class CloudUpdater(QObject):
         except Exception as exc:
             if self._cancel_event.is_set():
                 part_path.unlink(missing_ok=True)
+                _remove_empty_dir(part_path.parent)
                 return self._set_state(status="available", download=None, error=None)
             return self._set_state(
                 status="error",
                 download=None,
                 error=_format_network_error(exc),
             )
+
+    def cleanup_obsolete_cache(self) -> Tuple[int, int, int]:
+        if self.get_state().status == "downloading":
+            return (0, 0, 0)
+        return cleanup_obsolete_update_files(APP_VERSION)
+
+    def clear_update_cache(self) -> Tuple[int, int, int]:
+        if self.get_state().status == "downloading":
+            return (0, 0, 0)
+        deleted, freed, failed = clear_all_update_cache()
+        cur = self.get_state()
+        if (
+            cur.status == "downloaded"
+            and cur.download is not None
+            and not Path(cur.download.file_path).is_file()
+        ):
+            self._set_state(
+                status="available" if cur.release is not None else "idle",
+                download=None,
+                error=None,
+            )
+        return (deleted, freed, failed)
 
     def cancel_download(self) -> None:
         self._cancel_event.set()

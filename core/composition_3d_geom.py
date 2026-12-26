@@ -143,6 +143,7 @@ class ProjectedLine:
     width: float
     alpha: float
     accent: bool = False
+    axis_kind: Optional[str] = None
 
 
 @dataclass
@@ -155,6 +156,7 @@ class ProjectedActorInfo:
     bbox: Optional[Tuple[float, float, float, float]]
     cam_z: float
     floor_ring: List[Pt2] = field(default_factory=list)
+    plumb_seg: Optional[Tuple[Pt2, Pt2]] = None
 
 
 @dataclass
@@ -449,6 +451,7 @@ def build_actor_geometry(
     eyes_closed = (expr == "eyes_closed")
     sc = float(actor.get("scale", 1.0))
     ax = float(actor.get("x", 0.0))
+    ay = float(actor.get("y", 0.0))
     az = float(actor.get("z", 0.0))
     yaw_rad = math.radians(float(actor.get("yaw", 0.0)))
     head_yaw_rad = math.radians(float(actor.get("head_yaw", 0.0)))
@@ -698,9 +701,10 @@ def build_actor_geometry(
             head_top, eye_local, gaze_end = _map_sup(ht), _map_sup(el), _map_sup(ge)
             head_top = (head_top[0], max(head_top[1], 0.32), head_top[2])
 
-    origin = (ax, 0.0, az)
+    origin = (ax, ay, az)
     world_faces = _xform_faces(faces, origin, yaw_rad, scale=sc)
-    shadow_poly = _make_floor_disc(ax, az, shadow_rx * sc, shadow_rz * sc)
+    sh_mul = 1.0 + min(0.55, max(0.0, ay) * 0.12)
+    shadow_poly = _make_floor_disc(ax, az, shadow_rx * sc * sh_mul, shadow_rz * sc * sh_mul)
     gaze_start = _add3(_rot_y((eye_local[0] * sc, eye_local[1] * sc, eye_local[2] * sc), yaw_rad), origin)
     gaze_end_w = _add3(_rot_y((gaze_end[0] * sc, gaze_end[1] * sc, gaze_end[2] * sc), yaw_rad), origin)
     head_anchor = _add3(_rot_y((head_top[0] * sc, (head_top[1] + 0.14) * sc, head_top[2] * sc), yaw_rad), origin)
@@ -915,9 +919,10 @@ def project_3d_scene(
                 ProjectedLine(
                     _to_screen(pr0[0], pr0[1], frame_x, frame_y, frame_w, frame_h),
                     _to_screen(pr1[0], pr1[1], frame_x, frame_y, frame_w, frame_h),
-                    width=1.25 if is_axis else 0.75,
-                    alpha=0.38 if is_axis else 0.20,
+                    width=1.35 if is_axis else 0.75,
+                    alpha=0.58 if is_axis else 0.20,
                     accent=is_axis,
+                    axis_kind="y" if is_axis else None,
                 )
             )
     for gz in range(-8, 7):
@@ -934,9 +939,10 @@ def project_3d_scene(
                 ProjectedLine(
                     _to_screen(pr0[0], pr0[1], frame_x, frame_y, frame_w, frame_h),
                     _to_screen(pr1[0], pr1[1], frame_x, frame_y, frame_w, frame_h),
-                    width=1.25 if is_axis else 0.75,
-                    alpha=0.38 if is_axis else 0.20,
+                    width=1.35 if is_axis else 0.75,
+                    alpha=0.58 if is_axis else 0.20,
                     accent=is_axis,
+                    axis_kind="x" if is_axis else None,
                 )
             )
 
@@ -1008,10 +1014,27 @@ def project_3d_scene(
             shadows.append(sp)
         bbox, best_z = _collect_faces(w_faces, faces_out, entity_key=("actor", actor["id"]))
 
+        ay_val = float(actor.get("y", 0.0))
         ring_r = 0.72 if actor.get("pose") == "lying" else 0.36
         ring_pts = _project_world_poly(
-            _make_floor_disc(float(actor["x"]), float(actor["z"]), ring_r * float(actor["scale"]), ring_r * float(actor["scale"]), y=0.010, segs=16)
+            _make_floor_disc(float(actor["x"]), float(actor["z"]), ring_r * float(actor["scale"]), ring_r * float(actor["scale"]), y=ay_val + 0.010, segs=16)
         ) or []
+
+        plumb_2d: Optional[Tuple[Pt2, Pt2]] = None
+        if abs(ay_val) >= 0.05:
+            pb_clip = _clip_seg_near(
+                world_to_camera((float(actor["x"]), 0.0, float(actor["z"])), basis),
+                world_to_camera((float(actor["x"]), ay_val, float(actor["z"])), basis),
+                _NEAR_Z,
+            )
+            if pb_clip is not None:
+                p0 = project_camera_point(pb_clip[0], focal, sw, sh, _NEAR_Z)
+                p1 = project_camera_point(pb_clip[1], focal, sw, sh, _NEAR_Z)
+                if p0 and p1:
+                    plumb_2d = (
+                        _to_screen(p0[0], p0[1], frame_x, frame_y, frame_w, frame_h),
+                        _to_screen(p1[0], p1[1], frame_x, frame_y, frame_w, frame_h),
+                    )
 
         ha_pr = project_camera_point(world_to_camera(head_anchor, basis), focal, sw, sh, _NEAR_Z)
         ha_2d = _to_screen(ha_pr[0], ha_pr[1], frame_x, frame_y, frame_w, frame_h) if ha_pr else None
@@ -1037,6 +1060,7 @@ def project_3d_scene(
                 bbox=bbox,
                 cam_z=best_z,
                 floor_ring=ring_pts,
+                plumb_seg=plumb_2d,
             )
         )
 

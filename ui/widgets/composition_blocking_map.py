@@ -306,17 +306,18 @@ class BlockingMapWidget(QWidget):
         # Clip content inside rounded frame
         painter.setClipRect(QRectF(2.0, 2.0, self.width() - 4.0, self.height() - 4.0))
 
-        # 1. Metric grid
+        # 1. Metric grid (Blender X red horizontal, Y green vertical center axes)
         grid_col = QColor(255, 255, 255, 22) if is_dark else QColor(30, 41, 59, 24)
-        axis_col = QColor(255, 255, 255, 52) if is_dark else QColor(30, 41, 59, 54)
+        axis_x_col = QColor(224, 82, 82, 130 if is_dark else 115)
+        axis_y_col = QColor(69, 176, 107, 130 if is_dark else 115)
         for g in range(-8, 9):
             p0 = self._w2s(float(g), -9.0)
             p1 = self._w2s(float(g), 9.0)
-            painter.setPen(QPen(axis_col if g == 0 else grid_col, 1.1 if g == 0 else 0.75))
+            painter.setPen(QPen(axis_y_col if g == 0 else grid_col, 1.25 if g == 0 else 0.75))
             painter.drawLine(p0, p1)
             q0 = self._w2s(-9.0, float(g))
             q1 = self._w2s(9.0, float(g))
-            painter.setPen(QPen(axis_col if g == 0 else grid_col, 1.1 if g == 0 else 0.75))
+            painter.setPen(QPen(axis_x_col if g == 0 else grid_col, 1.25 if g == 0 else 0.75))
             painter.drawLine(q0, q1)
 
         # 2. Camera FOV Frustum Cone

@@ -2,6 +2,17 @@
 
 All notable changes to **XiyunScriptDesk（熙云剧本台）** will be documented in this file.
 
+## [1.8.0] - 2026-12-26
+
+### Added
+- **Blender-Style 3D Composition Desk Workflow**: Unified the UI to a Blender Z-Up coordinate system (`X` red left/right, `Y` green depth, `Z` blue height, with transparent Y-up legacy compatibility, 3-axis floor markers, and vertical drop lines), replaced the static mode toggle with a dynamic `#CompModeBadge` (`View / Move / Rotate / Scale`), and added Blender modal shortcuts (`G` XY-plane grab with `X/Y/Z` axis lock, `Shift+axis` plane lock, viewport-spanning colored guide lines, `R` rotate, `S` scale, `F` focus, direct numeric input, `Shift` precision, `Ctrl` snap, LMB/`Enter` confirm, RMB/`Esc` cancel).
+- **Collapsible Inspector Sections & 6 Physical Shot-Size Pills**: Upgraded the Composition Desk right inspector to Blender-style collapsible cards with live summary badges (defaulting to only Framing Templates expanded, with expansion state persisted to `comp_desk_sections`), added 6 quick physical shot-size pills (`远景/全身/七分/半身/近景/特写`) under the Camera tab, and appended read-only `<!-- 3D构图[...] -->` physical framing summary comments in `script.xiyun.md`.
+- **Automatic & Manual Update Cache Cleanup**: Automatically cleans up current/older downloaded installers, ZIPs, and stale (>24h) `.part` files on startup (with Windows file-lock retry if Inno Setup is still closing) and when up-to-date, removes empty `updates/` directories, avoids creating empty folders during checks, and adds a live cache status row with a one-click **Clear Cache** button in **Settings → Software Updates** (`zh` / `en` / `ja` + light/dark).
+
+### Improved
+- **~50% Package Size Slimming**: Switched `build_exe.bat` to a maintained, git-tracked `XiyunScriptDesk.spec` (`!XiyunScriptDesk.spec` in `.gitignore`) with `upx=False` and deterministic pruning of unused Qt binaries/plugins/translations (`opengl32sw.dll`, `QtQuick`/`QtQml`/`QtPdf`/`QtNetwork`/`QtVirtualKeyboard`, 97 unused `.qm` locales, niche platform & imageformat plugins) plus unused Pillow AVIF/helper extensions—cutting portable and installer sizes nearly in half with zero feature loss.
+- **Stable Bottom Preview Bar**: Redesigned the bottom AI spatial preview and shortcut status bar in the Composition Desk into a fixed-height 3-line elided layout with zero vertical jitter during live drags and modal transforms.
+
 ## [1.7.0] - 2026-12-26
 
 ### Added

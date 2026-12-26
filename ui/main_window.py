@@ -226,10 +226,19 @@ class MainWindow(QMainWindow):
         theme_manager.scale_changed.connect(self._on_scale_changed)
 
         # Silent startup update check (deferred 3s so launch stays instant)
+        if os.environ.get("XIYUN_AUTOCLOSE_MS", "").strip() == "":
+            QTimer.singleShot(2500, self._run_startup_update_cleanup)
         if self.cfg.auto_check_update and os.environ.get("XIYUN_AUTOCLOSE_MS", "").strip() == "":
             QTimer.singleShot(3000, lambda: self.updater.check_for_updates_async(silent=True))
         if os.environ.get("XIYUN_AUTOCLOSE_MS", "").strip() == "":
             QTimer.singleShot(250, self._check_offline_mirror_diff)
+
+    def _run_startup_update_cleanup(self, retry_remaining: int = 2) -> None:
+        _deleted, _freed, locked = self.updater.cleanup_obsolete_cache()
+        if locked > 0 and retry_remaining > 0:
+            QTimer.singleShot(
+                6000, lambda: self._run_startup_update_cleanup(retry_remaining - 1)
+            )
 
     def _current_director_prompt(self) -> str:
         return resolve_director_prompt(
@@ -888,9 +897,11 @@ class MainWindow(QMainWindow):
             self._comp_desk.spec_cleared.connect(self._on_comp_spec_cleared)
             self._comp_desk.backdrop_focus_changed.connect(self.set_backdrop_blur)
             self._comp_desk.expanded_changed.connect(self._on_comp_desk_expanded_changed)
+            self._comp_desk.sections_state_changed.connect(self._on_comp_desk_sections_changed)
             self._comp_desk.shot_navigated.connect(self._on_comp_desk_shot_navigated)
             self._comp_desk.duration_updated.connect(self._on_comp_spec_updated)
             self._comp_desk.set_expanded(self.cfg.comp_desk_expanded, emit_signal=False)
+            self._comp_desk.apply_sections_state(self.cfg.comp_desk_sections)
         self._comp_desk.open_for_block(self.project, blk, idx + 1)
         self._sync_comp_desk_btn(bid)
 
@@ -902,6 +913,10 @@ class MainWindow(QMainWindow):
 
     def _on_comp_desk_expanded_changed(self, expanded: bool) -> None:
         self.cfg.comp_desk_expanded = bool(expanded)
+        self.config_manager.save()
+
+    def _on_comp_desk_sections_changed(self, state: Dict[str, bool]) -> None:
+        self.cfg.comp_desk_sections = {str(k): bool(v) for k, v in state.items()}
         self.config_manager.save()
 
     def _on_comp_spec_updated(self, block_id: str) -> None:

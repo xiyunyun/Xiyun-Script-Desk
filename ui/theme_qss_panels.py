@@ -119,6 +119,34 @@ def build_panels_qss(
         font-size: {sf(10.5)};
         font-weight: 600;
     }}
+    #CompModeBadge {{
+        background-color: {p.surface_hover};
+        color: {p.text_secondary};
+        border: 1px solid {p.divider};
+        border-radius: {s(6, 4)}px;
+        padding: {s(1)}px {s(7, 5)}px;
+        font-size: {sf(10.5)};
+        font-weight: 700;
+    }}
+    #CompModeBadge[mode="grab"],
+    #CompModeBadge[mode="rotate"],
+    #CompModeBadge[mode="scale"] {{
+        background-color: {p.comp_bg};
+        color: {p.comp_tag_text};
+        border-color: {p.comp_border};
+    }}
+    #CompModeBadge[axis="x"] {{
+        border-color: #EF4444;
+        color: #EF4444;
+    }}
+    #CompModeBadge[axis="y"] {{
+        border-color: #22C55E;
+        color: #16A34A;
+    }}
+    #CompModeBadge[axis="z"] {{
+        border-color: #3B82F6;
+        color: #2563EB;
+    }}
     #CompViewfinderFrame {{
         background-color: {p.canvas_bg};
         border: 1px solid {p.divider};
@@ -271,6 +299,49 @@ def build_panels_qss(
     #CompSummaryLabel {{
         color: {p.text_primary};
         font-size: {sf(11.5)};
+    }}
+    #CompSummarySubLabel {{
+        color: {p.text_secondary};
+        font-size: {sf(11)};
+    }}
+    #CompSummaryMeta {{
+        color: {p.text_secondary};
+        font-size: {sf(10.5)};
+        font-weight: 600;
+    }}
+    #CompSummaryTag {{
+        background-color: {p.surface_hover};
+        color: {p.text_secondary};
+        border: 1px solid {p.divider};
+        border-radius: {s(4, 3)}px;
+        padding: 0px {s(5, 4)}px;
+        font-size: {sf(10)};
+        font-weight: 600;
+    }}
+    #CompSectionCard {{
+        background-color: {p.surface_bg};
+        border: 1px solid {p.divider};
+        border-radius: {s(8, 5)}px;
+    }}
+    QPushButton#CompSectionHeader {{
+        background-color: transparent;
+        border: none;
+        border-radius: {s(7, 4)}px;
+        padding: 0px;
+        text-align: left;
+    }}
+    QPushButton#CompSectionHeader:hover {{
+        background-color: {p.surface_hover};
+    }}
+    #CompSectionTitle {{
+        color: {p.text_primary};
+        font-size: {sf(11.5)};
+        font-weight: 700;
+    }}
+    #CompSectionBadge {{
+        color: {p.text_muted};
+        font-size: {sf(10.5)};
+        font-weight: 500;
     }}
     QToolButton#CompSegBtn {{
         background-color: {p.surface_bg};

@@ -75,8 +75,8 @@
 
 前往 [GitHub Releases](https://github.com/xiyunyun/Xiyun-Script-Desk/releases/latest) 下载最新版本：
 
-- **`XiyunScriptDesk-v1.7.0-win64-setup.exe`**（简易安装版）：免管理员权限装入用户目录，显示中文名「熙云剧本台」，自动创建桌面与开始菜单快捷方式；支持控制面板卸载，且**卸载时保留用户剧本目录 `ScriptData/`**。
-- **`XiyunScriptDesk-v1.7.0-win64-portable.zip`**（绿色便携版）：解压双击即用、零注册表，所有剧本与配置跟着文件夹走。
+- **`XiyunScriptDesk-v1.8.0-win64-setup.exe`**（简易安装版）：免管理员权限装入用户目录，显示中文名「熙云剧本台」，自动创建桌面与开始菜单快捷方式；支持控制面板卸载，且**卸载时保留用户剧本目录 `ScriptData/`**。
+- **`XiyunScriptDesk-v1.8.0-win64-portable.zip`**（绿色便携版）：解压双击即用、零注册表，所有剧本与配置跟着文件夹走。
 
 ### 环境要求（从源码运行）
 - Windows 10 / 11（64 位）

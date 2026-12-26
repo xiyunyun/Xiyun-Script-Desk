@@ -55,6 +55,7 @@ class AppConfig:
     director_preset_id: str = "default"
     director_custom_prompt: str = ""
     comp_desk_expanded: bool = False
+    comp_desk_sections: Dict[str, bool] = field(default_factory=dict)
 
     @classmethod
     def from_dict(cls, data: dict) -> "AppConfig":
@@ -120,6 +121,12 @@ class AppConfig:
         if director_preset not in VALID_DIRECTOR_PRESET_IDS:
             director_preset = "default"
         director_custom = str(data.get("director_custom_prompt", "") or "")
+        raw_secs = data.get("comp_desk_sections")
+        comp_desk_sections: Dict[str, bool] = (
+            {str(k): bool(v) for k, v in raw_secs.items()}
+            if isinstance(raw_secs, dict)
+            else {}
+        )
 
         return cls(
             storage_dir=str(data.get("storage_dir", "") or ""),
@@ -152,6 +159,7 @@ class AppConfig:
             director_preset_id=director_preset,
             director_custom_prompt=director_custom,
             comp_desk_expanded=bool(data.get("comp_desk_expanded", False)),
+            comp_desk_sections=comp_desk_sections,
         )
 
 

@@ -1,10 +1,10 @@
 {
-  "version": "1.7.0",
-  "tagName": "v1.7.0",
-  "name": "XiyunScriptDesk v1.7.0",
-  "publishedAt": "2026-12-26T04:36:30.867729Z",
-  "htmlUrl": "https://github.com/xiyunyun/Xiyun-Script-Desk/releases/tag/v1.7.0",
-  "notes": "### 更新亮点 / Highlights\n\n**简体中文**\n- **构图台连续切镜、沿用上镜布景与快捷键栏**：标题栏新增 `‹ 2/6 ›` 快速切镜（支持 `←` / `→`、`[` / `]`），并支持一键「沿用上镜布景」（保留当前机位，复制人物站位、景物、环境与主光）；底部新增 Blender 式精简快捷键提示栏（`1/2/3/F/R/G/Esc`）。\n- **8 种运镜与 6 种摄影棚主光**：新增 `static` / `dolly_in` / `dolly_out` / `truck_left` / `truck_right` / `tilt_up` / `tilt_down` / `orbit` 运镜与 `front` / `left_key` / `right_key` / `top` / `backlight`（含逆光轮廓）/ `low_key` 主光，支持 3D 实时光影预览、俯视调度图运镜轨迹箭头、右上角状态徽章与 `[构图台]` / AI 摘要精简序列化。\n- **分镜总览弹窗与高清长图导出（`分镜表`）**：顶栏一键打开，支持按场次筛选、3 / 4 列切换、台词描写开关、直达 3D 构图、毛玻璃背景虚化及 2400px 分镜长图 PNG 导出（附「打开文件夹」）。\n- **镜头时长规划（`duration_sec`）**：镜头 / 构图卡片新增时长胶囊，构图台内可拖拽调节（纳入窗内撤回/重做），场次标题与状态栏自动汇总总时长，随 `.xiyun.md` 无损往返。\n- **角色库拖拽排序**：支持直接拖动左侧角色卡调整顺序（不影响从资源管理器拖入图片创建角色），一步 `Ctrl+Z` 撤销。\n- **交互与视觉精修**：构图台新增「视角 / 移物」双模式（默认左键防误拖、`Alt+左键`/`G` 移物），点击 3D 视口/俯视图空白处或按 `Esc` 取消选择高亮（保留在撤回记录中），新增 3D 橙色外轮廓描边与左上角选中物体/角色卡 HUD；放大态 1:1 锁定主窗口并支持联动拖动主窗口（最大化时拖下自动还原贴合），紧凑态随主窗口移动且不越界；构图预览弹窗补齐毛玻璃背景虚化并无缝衔接构图台。\n\n**English**\n- **Composition Desk Shot Navigation, Inherit Stage & Shortcut Bar**: Added `‹ 2/6 ›` previous/next shot switching (`←` / `→`, `[` / `]`), **Inherit Previous Stage** (copying actors, props, environment & lighting while keeping the current camera), and a Blender-style bottom shortcut bar (`1/2/3/F/R/G/Esc`).\n- **8 Camera Motions & 6 Studio Key Lightings**: Live 3D shading, top-down blocking map motion arrows, top-right HUD badge, and compact `[构图台]` / AI summary output (including rim highlight for `backlight`).\n- **Storyboard Overview & PNG Sheet Export (`分镜表`)**: Scene filtering, 3/4-column layout toggle, optional captions, one-click `3D` jump, frosted-glass backdrop blur, and 2400px storyboard PNG sheet export with **Open Folder**.\n- **Shot Duration Planning (`duration_sec`)**: Per-shot duration pills on cards, scrub field inside the Composition Desk (with Undo/Redo), scene & status bar totals, and lossless `.xiyun.md` round-trip.\n- **Character Sidebar Drag-and-Drop Reordering**: Reorder cast cards by dragging while preserving Explorer image drops, with single-step `Ctrl+Z` undo.\n- **Composition Desk UX Polish**: Added `View / Move` dual mode (default left-drag orbits smoothly; `Alt+drag` / `G` moves), empty-space click & `Esc` deselection (preserved in Undo/Redo), 3D amber silhouette outline + top-left Selection/Character Card HUD, locked `MainWindow` frame coupling (dragging the expanded header moves both together; compact mode tracks & clamps inside bounds), and frosted-glass backdrop blur behind `CompositionPreviewDialog`.\n\n### 安装包说明 / Assets\n- **`XiyunScriptDesk-v1.7.0-win64-setup.exe`** — Windows 64 位安装版（免管理员权限，显示中文名「熙云剧本台」，卸载保留 `ScriptData/`）\n- **`XiyunScriptDesk-v1.7.0-win64-portable.zip`** — Windows 64 位绿色便携版（解压即用，零注册表）",
+  "version": "1.8.0",
+  "tagName": "v1.8.0",
+  "name": "XiyunScriptDesk v1.8.0",
+  "publishedAt": "2026-12-26T10:33:04.040439Z",
+  "htmlUrl": "https://github.com/xiyunyun/Xiyun-Script-Desk/releases/tag/v1.8.0",
+  "notes": "### 更新亮点 / Highlights\n\n**简体中文**\n- **Blender 式 3D 构图台工作流升级**：UI 统一为更直观的 Blender Z-Up 坐标系（`X` 左右红 / `Y` 前后绿 / `Z` 高度蓝，底层 Y-up 透明映射 100% 兼容旧工程），补齐人物完整 `X/Y/Z` 三轴与离地垂线；顶栏升级为动态状态胶囊 `#CompModeBadge`（`视图 / 移动 / 旋转 / 缩放`）。\n- **Blender 模态快捷键与精准控制**：移除 `R` 重置视角；支持 `G` 默认 XY 平面移动（`X/Y/Z` 锁轴、`Shift+轴` 锁面、贯穿视口的彩色延长线）、`R` 旋转、`S` 缩放人物身高或景物单轴/等比、`F` 聚焦、数字直输、`Shift` 微调、`Ctrl` 吸附、左键/`Enter` 确认、右键/`Esc` 取消；底部 AI 空间语义预览与状态栏改为固定三行排版，零抖动。\n- **可折叠检查器、6 档景别胶囊与镜像注释**：右侧检查器升级为 Blender 式可折叠板块卡片（默认仅展开「常用构图模板」，其余 9 个板块带实时摘要徽章并持久化展开状态）；「镜头」页新增 6 档物理推拉景别快捷胶囊（`远景 / 全身 / 七分 / 半身 / 近景 / 特写`）；`script.xiyun.md` 在 `[构图台]` 下方自动附带只读 `<!-- 3D构图[...] -->` 物理景别摘要注释。\n- **更新缓存自动清理 + 设置页一键清缓存**：软件启动时自动清理当前/更旧版本残留安装包、便携包与超过 24 小时未完成的 `.part`（含安装向导退出占用重试），并自动删除空 `updates/` 目录；「设置 → 通用 → 软件更新」新增缓存占用实时提示与一键「清理缓存」按钮（`zh`/`en`/`ja` + 浅/深主题）。\n- **安装包与便携包体积几乎减半（-49%）**：改用受版本控制的 `XiyunScriptDesk.spec` 精确裁剪未使用的 Qt/Pillow 冗余二进制与无关语言包（关闭 UPX，零功能损失），下载与解压速度显著提升。\n\n**English**\n- **Blender-Style 3D Composition Desk Workflow**: Unified the UI to Blender Z-Up coordinates (`X` red left/right, `Y` green depth, `Z` blue height; transparent Y-up mapping preserves 100% legacy compatibility) with 3-axis floor markers and vertical drop lines, plus a dynamic `#CompModeBadge` (`View / Move / Rotate / Scale`).\n- **Blender Modal Shortcuts & Stable Status Bar**: Removed `R` view reset; added `G` XY-plane grab (`X/Y/Z` axis lock, `Shift+axis` plane lock, viewport-spanning colored guide lines), `R` rotate, `S` scale, `F` focus, direct numeric input, `Shift` precision, `Ctrl` snap, LMB/`Enter` confirm, and RMB/`Esc` cancel. Redesigned the bottom spatial preview & shortcut bar to a fixed 3-line layout with zero jitter.\n- **Collapsible Inspector, 6 Shot-Size Pills & Mirror Comment**: Upgraded the right inspector to collapsible section cards with live summary badges (persisted to `comp_desk_sections`), added 6 physical shot-size quick pills in the Camera tab, and appended read-only `<!-- 3D构图[...] -->` framing summary comments in `script.xiyun.md`.\n- **Automatic & Manual Update Cache Cleanup**: Automatically removes obsolete installers, portable ZIPs, stale (>24h) `.part` files (with Windows file-lock retry), and empty `updates/` directories on startup and when up-to-date; added a live cache readout and one-click **Clear Cache** button in **Settings → Software Updates**.\n- **~50% Smaller Installer & Portable Package**: Switched `build_exe.bat` to a tracked `XiyunScriptDesk.spec` (`upx=False`) pruning unused Qt/Pillow binaries, plugins, and 97 unused `.qm` locales with zero feature loss.\n\n### 安装包说明 / Assets\n- **`XiyunScriptDesk-v1.8.0-win64-setup.exe`** — Windows 64 位安装版（免管理员权限，显示中文名「熙云剧本台」，卸载保留 `ScriptData/`）\n- **`XiyunScriptDesk-v1.8.0-win64-portable.zip`** — Windows 64 位绿色便携版（解压即用，零注册表）",
   "mirrors": [
     "https://ghfast.top/",
     "https://gh-proxy.com/",
@@ -13,16 +13,16 @@
   ],
   "assets": {
     "installer": {
-      "name": "XiyunScriptDesk-v1.7.0-win64-setup.exe",
-      "size": 35250800,
-      "sha256": "eb6991b2628a930b2be379edf55076bd064892cce529cf2c79e4a80c79ada48d",
-      "downloadUrl": "https://github.com/xiyunyun/Xiyun-Script-Desk/releases/download/v1.7.0/XiyunScriptDesk-v1.7.0-win64-setup.exe"
+      "name": "XiyunScriptDesk-v1.8.0-win64-setup.exe",
+      "size": 20597536,
+      "sha256": "04d98a8206d73c790564ace3edc0bac3195758783aed9368185a1e845e942c5f",
+      "downloadUrl": "https://github.com/xiyunyun/Xiyun-Script-Desk/releases/download/v1.8.0/XiyunScriptDesk-v1.8.0-win64-setup.exe"
     },
     "portable": {
-      "name": "XiyunScriptDesk-v1.7.0-win64-portable.zip",
-      "size": 51984187,
-      "sha256": "ad686773f8474249df7dd03e369c95dc82fcf80323cc3a610d62120fc1071193",
-      "downloadUrl": "https://github.com/xiyunyun/Xiyun-Script-Desk/releases/download/v1.7.0/XiyunScriptDesk-v1.7.0-win64-portable.zip"
+      "name": "XiyunScriptDesk-v1.8.0-win64-portable.zip",
+      "size": 26565612,
+      "sha256": "8614992e834464fd1e8ce4c8e1ef0fae22ee555d19c666be6123bff6c14dcff0",
+      "downloadUrl": "https://github.com/xiyunyun/Xiyun-Script-Desk/releases/download/v1.8.0/XiyunScriptDesk-v1.8.0-win64-portable.zip"
     }
   }
 }

@@ -92,6 +92,7 @@ MAX_PROPS = 4
 
 # Kept for backward compatibility with callers importing legacy slot/framing enums
 FRAMING_KEYS: Tuple[str, ...] = ("full_body", "knees", "half_body", "bust", "head_closeup")
+SHOT_SIZE_KEYS: Tuple[str, ...] = ("wide", "full_body", "knees", "half_body", "bust", "head_closeup")
 EXTRA_POS_KEYS: Tuple[str, ...] = ("left", "center", "right", "back_left", "back_right")
 MAX_EXTRA_CHARACTERS = 3
 FACING_KEYS: Tuple[str, ...] = (
@@ -440,14 +441,23 @@ def aim_camera_at(
     camera["target_z"] = round(float(tz), 3)
 
 
-def ray_intersect_horizontal_plane(
+def internal_to_blender_xyz(x: float, y: float, z: float) -> Tuple[float, float, float]:
+    """Map internal Y-up coords (x right, y up, z toward camera) to Blender Z-up (X right, Y depth, Z up)."""
+    return (float(x), -float(z), float(y))
+
+
+def blender_to_internal_xyz(bx: float, by: float, bz: float) -> Tuple[float, float, float]:
+    """Map Blender Z-up coords (X right, Y depth, Z up) back to internal Y-up (x, y, z)."""
+    return (float(bx), float(bz), -float(by))
+
+
+def camera_ray_from_ndc(
     camera: Dict[str, Any],
     aspect_ratio: str,
     ndc_x: float,
     ndc_y: float,
-    plane_y: float = 0.0,
-) -> Optional[Tuple[float, float]]:
-    """Intersect a normalized camera ray (-1..1, +Y up) with horizontal plane Y=plane_y."""
+) -> Tuple[Tuple[float, float, float], Tuple[float, float, float]]:
+    """Return (origin, unit_dir) in internal Y-up world space for normalized screen coordinates."""
     basis = compute_camera_basis(camera)
     sw, sh = sensor_size_mm(aspect_ratio)
     focal = max(10.0, float(basis["focal_mm"]))
@@ -456,16 +466,71 @@ def ray_intersect_horizontal_plane(
     f = basis["forward"]
     r = basis["right"]
     u = basis["up"]
-    rdx = f[0] + r[0] * sx + u[0] * sy
-    rdy = f[1] + r[1] * sx + u[1] * sy
-    rdz = f[2] + r[2] * sx + u[2] * sy
-    if abs(rdy) < 0.05:
+    rd = _v_norm((
+        f[0] + r[0] * sx + u[0] * sy,
+        f[1] + r[1] * sx + u[1] * sy,
+        f[2] + r[2] * sx + u[2] * sy,
+    ))
+    return (basis["pos"], rd)
+
+
+def ray_intersect_plane(
+    camera: Dict[str, Any],
+    aspect_ratio: str,
+    ndc_x: float,
+    ndc_y: float,
+    plane_point: Tuple[float, float, float],
+    plane_normal: Tuple[float, float, float],
+) -> Optional[Tuple[float, float, float]]:
+    """Intersect camera ray with an arbitrary plane in internal Y-up world space."""
+    origin, rd = camera_ray_from_ndc(camera, aspect_ratio, ndc_x, ndc_y)
+    n = _v_norm(plane_normal, (0.0, 1.0, 0.0))
+    denom = _v_dot(rd, n)
+    if abs(denom) < 0.04:
         return None
-    px, py, pz = basis["pos"]
-    t = (plane_y - py) / rdy
-    if t < 0.35 or t > 16.0:
+    t = _v_dot(_v_sub(plane_point, origin), n) / denom
+    if t < 0.20 or t > 30.0:
         return None
-    return (px + t * rdx, pz + t * rdz)
+    return (origin[0] + rd[0] * t, origin[1] + rd[1] * t, origin[2] + rd[2] * t)
+
+
+def project_world_ray_to_axis(
+    camera: Dict[str, Any],
+    aspect_ratio: str,
+    ndc_x: float,
+    ndc_y: float,
+    origin: Tuple[float, float, float],
+    axis_dir: Tuple[float, float, float],
+) -> Optional[float]:
+    """Return parameter t along origin + t * unit(axis_dir) closest to the camera ray."""
+    ray_o, ray_d = camera_ray_from_ndc(camera, aspect_ratio, ndc_x, ndc_y)
+    a_d = _v_norm(axis_dir, (1.0, 0.0, 0.0))
+    w0 = _v_sub(origin, ray_o)
+    b = _v_dot(a_d, ray_d)
+    d = _v_dot(a_d, w0)
+    e = _v_dot(ray_d, w0)
+    denom = 1.0 - b * b
+    if denom < 1e-4:
+        return None
+    t = (b * e - d) / denom
+    s = (e - b * d) / denom
+    if s < 0.15 or s > 40.0:
+        return None
+    return t
+
+
+def ray_intersect_horizontal_plane(
+    camera: Dict[str, Any],
+    aspect_ratio: str,
+    ndc_x: float,
+    ndc_y: float,
+    plane_y: float = 0.0,
+) -> Optional[Tuple[float, float]]:
+    """Intersect a normalized camera ray (-1..1, +Y up) with horizontal plane Y=plane_y."""
+    hit = ray_intersect_plane(camera, aspect_ratio, ndc_x, ndc_y, (0.0, plane_y, 0.0), (0.0, 1.0, 0.0))
+    if hit is None:
+        return None
+    return (hit[0], hit[2])
 
 
 def find_non_overlapping_actor_pos(
@@ -550,6 +615,7 @@ def make_actor(
     actor_id: str,
     character_id: Optional[str] = None,
     x: float = 0.0,
+    y: float = 0.0,
     z: float = 0.0,
     yaw: float = 0.0,
     head_yaw: float = 0.0,
@@ -571,6 +637,7 @@ def make_actor(
         "id": str(actor_id),
         "character_id": str(character_id) if character_id else None,
         "x": float(x),
+        "y": float(y),
         "z": float(z),
         "yaw": float(yaw),
         "head_yaw": float(head_yaw),
@@ -719,6 +786,7 @@ def _normalize_actor(raw: Any, idx: int) -> Dict[str, Any]:
         "id": aid,
         "character_id": str(cid) if cid else None,
         "x": _clamp_float(src.get("x"), -5.5, 5.5, 0.0),
+        "y": _clamp_float(src.get("y"), -1.5, 4.5, 0.0),
         "z": _clamp_float(src.get("z"), -6.5, 5.5, 0.0),
         "yaw": _wrap_deg(_clamp_float(src.get("yaw"), -360.0, 360.0, 0.0)),
         "head_yaw": _clamp_float(src.get("head_yaw"), -60.0, 60.0, 0.0),
@@ -744,7 +812,7 @@ def _normalize_prop(raw: Any, idx: int) -> Dict[str, Any]:
         "kind": kind,
         "label": str(src.get("label") or "").strip(),
         "x": _clamp_float(src.get("x"), -6.0, 6.0, 0.0),
-        "y": _clamp_float(src.get("y"), 0.0, 2.5, default_y),
+        "y": _clamp_float(src.get("y"), -1.0, 4.5, default_y),
         "z": _clamp_float(src.get("z"), -7.5, 6.5, 1.2),
         "yaw": _wrap_deg(_clamp_float(src.get("yaw"), -360.0, 360.0, 0.0)),
         "w": _clamp_float(src.get("w"), 0.2, 6.0, dw),
@@ -1204,6 +1272,66 @@ def _classify_shot_size(height_frac: float) -> str:
     return "wide"
 
 
+_SHOT_SIZE_TARGET_FRAC: Dict[str, float] = {
+    "wide": 0.30,
+    "full_body": 0.58,
+    "knees": 0.86,
+    "half_body": 1.24,
+    "bust": 1.82,
+    "head_closeup": 2.65,
+}
+_SHOT_SIZE_AIM_RATIO: Dict[str, float] = {
+    "wide": 0.50,
+    "full_body": 0.50,
+    "knees": 0.58,
+    "half_body": 0.66,
+    "bust": 0.76,
+    "head_closeup": 0.87,
+}
+
+
+def apply_shot_size_to_camera(
+    spec: Dict[str, Any],
+    shot_size: str,
+    actor_id: Optional[str] = None,
+) -> bool:
+    """Move camera along current viewing axis to physically match the requested shot size."""
+    actors = spec.get("actors", [])
+    if not actors or shot_size not in _SHOT_SIZE_TARGET_FRAC:
+        return False
+    target_actor = None
+    if actor_id:
+        target_actor = next((a for a in actors if a["id"] == actor_id), None)
+    if target_actor is None:
+        target_actor = actors[0]
+
+    cam = spec["camera"]
+    _sw, sh = sensor_size_mm(spec.get("aspect_ratio", "16:9"))
+    focal_mm = max(18.0, float(cam.get("focal_mm", 35.0)))
+    sc = float(target_actor.get("scale", 1.0))
+    pose = str(target_actor.get("pose", "standing"))
+    total_h = ACTOR_HEIGHT_M.get(pose, 1.70) * sc
+    ax = float(target_actor.get("x", 0.0))
+    ay = float(target_actor.get("y", 0.0))
+    az = float(target_actor.get("z", 0.0))
+
+    aim_y = ay + total_h * _SHOT_SIZE_AIM_RATIO[shot_size]
+    desired_dist = max(0.65, min(8.8, (total_h * focal_mm) / (sh * _SHOT_SIZE_TARGET_FRAC[shot_size])))
+
+    dx = float(cam.get("x", 0.0)) - float(cam.get("target_x", ax))
+    dy = float(cam.get("y", 1.48)) - float(cam.get("target_y", aim_y))
+    dz = float(cam.get("z", 3.15)) - float(cam.get("target_z", az))
+    dir_v = _v_norm((dx, dy, dz), (0.0, 0.0, 1.0))
+
+    cam["target_x"] = round(ax, 3)
+    cam["target_y"] = round(aim_y, 3)
+    cam["target_z"] = round(az, 3)
+    cam["x"] = round(_clamp_float(ax + dir_v[0] * desired_dist, -8.0, 8.0, 0.0), 3)
+    cam["y"] = round(_clamp_float(aim_y + dir_v[1] * desired_dist, 0.20, 4.50, 1.48), 3)
+    cam["z"] = round(_clamp_float(az + dir_v[2] * desired_dist, -8.0, 9.0, 3.15), 3)
+    return True
+
+
 def _classify_relative_facing(
     actor_x: float,
     actor_z: float,
@@ -1242,18 +1370,19 @@ def analyze_shot_metrics(raw_spec: Dict[str, Any]) -> Dict[str, Any]:
     actor_metrics: List[Dict[str, Any]] = []
     for actor in spec["actors"]:
         ax = float(actor["x"])
+        ay = float(actor.get("y", 0.0))
         az = float(actor["z"])
         sc = float(actor["scale"])
         pose = actor["pose"]
         total_h = ACTOR_HEIGHT_M.get(pose, 1.70) * sc
-        focus_y = ACTOR_FOCUS_Y.get(pose, 1.38) * sc
+        focus_y = ay + ACTOR_FOCUS_Y.get(pose, 1.38) * sc
 
         dist_m = math.sqrt(
             (ax - cam["x"]) ** 2 + (focus_y - cam["y"]) ** 2 + (az - cam["z"]) ** 2
         )
         proj_c = project_point_3d((ax, focus_y, az), basis, sw, sh)
-        proj_top = project_point_3d((ax, total_h, az), basis, sw, sh)
-        proj_bot = project_point_3d((ax, 0.0, az), basis, sw, sh)
+        proj_top = project_point_3d((ax, ay + total_h, az), basis, sw, sh)
+        proj_bot = project_point_3d((ax, ay, az), basis, sw, sh)
 
         if proj_c is not None:
             ndc_x, ndc_y, cz = proj_c
@@ -1493,6 +1622,88 @@ def format_composition_summary(
     return out
 
 
+def build_composition_summary_parts(
+    raw_spec: Optional[Dict[str, Any]],
+    project: ScriptProject,
+    lang: str = "zh",
+) -> Dict[str, str]:
+    """Return structured single-line summary parts plus full AI summary for tooltip/copy."""
+    spec = normalize_spec(raw_spec)
+    m = analyze_shot_metrics(spec)
+    cmap = {c.id: c for c in project.characters}
+
+    meta_bits = [
+        template_label(spec["template"], lang),
+        spec["aspect_ratio"],
+        f"{m['focal_mm']}mm",
+        f"机高 {m['cam_height_m']:.2f}m" if lang == "zh" else (
+            f"カメラ高 {m['cam_height_m']:.2f}m" if lang == "ja" else f"cam H {m['cam_height_m']:.2f}m"
+        ),
+        f"{angle_label(m['angle_key'], lang)} {m['pitch_deg']:+.0f}°",
+    ]
+    if abs(m["roll_deg"]) >= 1.5:
+        meta_bits.append(
+            f"滚转 {m['roll_deg']:+.0f}°" if lang == "zh" else (
+                f"ロール {m['roll_deg']:+.0f}°" if lang == "ja" else f"roll {m['roll_deg']:+.0f}°"
+            )
+        )
+    if spec["camera_motion"] != "static":
+        m_pfx = "运镜 " if lang == "zh" else ("カメラワーク " if lang == "ja" else "motion ")
+        meta_bits.append(m_pfx + camera_motion_label(spec["camera_motion"], lang))
+    if spec["lighting"] != "front":
+        l_pfx = "光位 " if lang == "zh" else ("ライティング " if lang == "ja" else "light ")
+        meta_bits.append(l_pfx + lighting_label(spec["lighting"], lang))
+
+    actor_items: List[str] = []
+    for idx, (actor, am) in enumerate(zip(spec["actors"], m["actors"])):
+        cid = actor.get("character_id")
+        ch = cmap.get(cid) if cid else None
+        who = (ch.name or ch.alias or "?") if ch is not None else _char_short_name(None, cmap, lang)
+        sub_p = str(actor.get("sub_pose") or DEFAULT_SUB_POSE_BY_POSE.get(actor["pose"], "neutral"))
+        if sub_p != DEFAULT_SUB_POSE_BY_POSE.get(actor["pose"]):
+            pose_txt = f"{_pose_label(actor['pose'], lang)}·{sub_pose_label(sub_p, lang)}"
+        else:
+            pose_txt = _pose_label(actor["pose"], lang)
+        bits = [
+            f"B{idx + 1} {who}",
+            zone_label(am["screen_zone"], lang),
+            f"{am['dist_m']:.1f}m",
+            shot_size_label(am["shot_size"], lang),
+            pose_txt,
+            _facing_text(am["relative_facing"], lang),
+        ]
+        expr = str(actor.get("expression") or "calm")
+        if expr != "calm":
+            bits.append(expression_label(expr, lang))
+        elev = float(actor.get("y", 0.0))
+        if abs(elev) >= 0.15:
+            z_pfx = "离地 " if lang == "zh" else ("高さ " if lang == "ja" else "elev ")
+            bits.append(f"{z_pfx}{elev:+.1f}m")
+        if actor.get("action"):
+            bits.append(actor["action"])
+        actor_items.append(" · ".join(bits))
+
+    stage_bits: List[str] = []
+    if spec["props"]:
+        prop_parts: List[str] = []
+        for p in spec["props"]:
+            lbl = p["label"] or prop_kind_label(p["kind"], lang)
+            rel_d = math.hypot(p["x"] - spec["camera"]["x"], p["z"] - spec["camera"]["z"])
+            prop_parts.append(f"{lbl} ({rel_d:.1f}m)")
+        p_hdr = "景物：" if lang == "zh" else ("小物：" if lang == "ja" else "Props: ")
+        stage_bits.append(p_hdr + " / ".join(prop_parts))
+    if spec["environment"]:
+        e_hdr = "环境：" if lang == "zh" else ("環境：" if lang == "ja" else "Env: ")
+        stage_bits.append(e_hdr + spec["environment"])
+
+    return {
+        "meta": " · ".join(meta_bits),
+        "actors_line": "  ｜  ".join(actor_items),
+        "stage_line": "  ｜  ".join(stage_bits),
+        "full": serialize_composition_for_ai(spec, project, lang=lang),
+    }
+
+
 def serialize_composition_for_ai(
     raw_spec: Optional[Dict[str, Any]],
     project: ScriptProject,
@@ -1552,6 +1763,10 @@ def serialize_composition_for_ai(
         if expr != "calm":
             e_pfx = "神态：" if lang == "zh" else ("表情：" if lang == "ja" else "expr: ")
             details.append(e_pfx + expression_label(expr, lang))
+        elev = float(actor.get("y", 0.0))
+        if abs(elev) >= 0.15:
+            z_pfx = "离地 " if lang == "zh" else ("高さ " if lang == "ja" else "elev ")
+            details.append(f"{z_pfx}{elev:+.1f}m")
         if actor.get("action"):
             details.append(actor["action"])
         sep = "，" if lang != "en" else ", "
@@ -1761,6 +1976,7 @@ def _parse_v2_directive(data: Dict[str, Any], project: ScriptProject) -> Dict[st
                     str(item.get("id") or f"a{idx + 1}"),
                     character_id=cid,
                     x=_clamp_float(item.get("x"), -5.5, 5.5, preset_a["x"]),
+                    y=_clamp_float(item.get("y"), -1.5, 4.5, 0.0),
                     z=_clamp_float(item.get("z"), -6.5, 5.5, preset_a["z"]),
                     yaw=yaw,
                     head_yaw=head_yaw,
@@ -1788,7 +2004,7 @@ def _parse_v2_directive(data: Dict[str, Any], project: ScriptProject) -> Dict[st
                     kind=kind,
                     label=str(item.get("label") or "").strip(),
                     x=_clamp_float(item.get("x"), -6.0, 6.0, 0.0),
-                    y=_clamp_float(item.get("y"), 0.0, 2.5, PROP_DEFAULT_Y.get(kind, 0.0)),
+                    y=_clamp_float(item.get("y"), -1.0, 4.5, PROP_DEFAULT_Y.get(kind, 0.0)),
                     z=_clamp_float(item.get("z"), -7.5, 6.5, 1.2),
                     yaw=_wrap_deg(_clamp_float(item.get("yaw"), -360.0, 360.0, 0.0)),
                     w=_clamp_float(item.get("w"), 0.2, 6.0, dw),
@@ -1961,6 +2177,8 @@ def serialize_composition_directive(
             "yaw": round(float(a["yaw"]), 1),
             "color": a["color"],
         }
+        if abs(float(a.get("y", 0.0))) >= 0.005:
+            ao["y"] = _r2(a["y"])
         if abs(float(a.get("head_yaw", 0.0))) >= 0.5:
             ao["head_yaw"] = round(float(a["head_yaw"]), 1)
         if a["pose"] != "standing":

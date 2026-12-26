@@ -39,6 +39,7 @@ from core.composition import (
     normalize_spec,
     parse_ai_composition_directive,
     serialize_composition_directive,
+    serialize_composition_for_ai,
 )
 from core.i18n import (
     CAMERA_TAG_KEYS,
@@ -169,6 +170,14 @@ def serialize_project_to_mirror_md(
             if block.composition_spec:
                 directive = serialize_composition_directive(block.composition_spec, project)
                 body_lines.append(f"[构图台] {directive}")
+                ai_summary = (
+                    serialize_composition_for_ai(block.composition_spec, project, lang="zh")
+                    .replace("-->", "—>")
+                    .replace("\n", " ")
+                    .strip()
+                )
+                if ai_summary:
+                    body_lines.append(f"<!-- {ai_summary} -->")
         elif block.type == "composition":
             tag = _zh_composition_label(block.composition_tag)
             dur_tok = _format_duration_token(block.duration_sec)
@@ -179,6 +188,14 @@ def serialize_project_to_mirror_md(
             if block.composition_spec:
                 directive = serialize_composition_directive(block.composition_spec, project)
                 body_lines.append(f"[构图台] {directive}")
+                ai_summary = (
+                    serialize_composition_for_ai(block.composition_spec, project, lang="zh")
+                    .replace("-->", "—>")
+                    .replace("\n", " ")
+                    .strip()
+                )
+                if ai_summary:
+                    body_lines.append(f"<!-- {ai_summary} -->")
         elif block.type == "action":
             encoded = _encode_inline_refs(block.content, project)
             prefix = "[描写] " if encoded else "[描写]"
@@ -790,10 +807,11 @@ ScriptData/
 - `aspect`（5 种画幅）：`16:9` | `9:16` | `2.39:1` | `4:3` | `1:1`
 - `motion`（可选运镜轨迹）：`static` | `dolly_in` | `dolly_out` | `truck_left` | `truck_right` | `tilt_up` | `tilt_down` | `orbit`
 - `light`（可选主光方向）：`front` | `side_left` | `side_right` | `backlight` | `top` | `soft`
-- `camera`（右手坐标系，单位米，`+Z` 朝向默认机位）：`{{"x":0,"y":1.46,"z":3.55,"target_x":0,"target_y":1.26,"target_z":0,"focal_mm":35,"roll_deg":0}}`（`focal_mm`: `18`–`135`；`y`: `0.20`–`4.50`；`roll_deg`: `-30`–`30`）
-- `actors`（1–4 名人物，`yaw=0` 正朝 `+Z`，`±180` 背对镜头）：`[{{"character":"角色名","x":0,"z":0,"yaw":0,"head_yaw":0,"pose":"standing|walking|sitting|crouching|leaning|lying","sub_pose":"可选（20种细分动作）","expr":"可选（8种神态）","action":"可选","color":"#2E8B7A"}}]`
+- `camera`（底层存储 Y-up 米制坐标，UI 面板显示为 Blender Z-Up：`X` 左右 / `Y` 前后 / `Z` 高度）：`{{"x":0,"y":1.46,"z":3.55,"target_x":0,"target_y":1.26,"target_z":0,"focal_mm":35,"roll_deg":0}}`（`focal_mm`: `18`–`135`；`y`: `0.20`–`4.50`；`roll_deg`: `-30`–`30`）
+- `actors`（1–4 名人物，`yaw=0` 正朝默认机位，`±180` 背对镜头；`y` 为可选离地高度，默认 `0` 时省略）：`[{{"character":"角色名","x":0,"y":0,"z":0,"yaw":0,"head_yaw":0,"pose":"standing|walking|sitting|crouching|leaning|lying","sub_pose":"可选（20种细分动作）","expr":"可选（8种神态）","action":"可选","color":"#2E8B7A"}}]`
 - `props`（0–4 个参考景物）：`[{{"kind":"doorway|window|pillar|wall|table|chair|block","label":"备注","x":0,"y":0,"z":1.5,"yaw":0,"w":1.5,"h":2.2,"d":0.22,"color":"#6E523F"}}]`
 - `env`：可选环境氛围简述（如 `"昏暗走廊"`）
+- **只读景别/空间摘要注释**：每条 `[构图台] {{...}}` 正下方会自动生成一行 `<!-- 3D构图[...] -->` 注释，直接给出精确物理**景别**（远景 / 全身 / 七分身 / 半身 / 胸像近景 / 特写）、画面落位、机高、仰俯角与相对镜头朝向，写提示词时请直接参考该注释；如需修改构图参数，只需编辑 `[构图台] {{...}}` 本身（注释会在下次保存时自动刷新）。
 
 完整示例（`[构图台]` 必须紧跟在对应 `[镜头]` / `[构图]` 行下方）：
 
