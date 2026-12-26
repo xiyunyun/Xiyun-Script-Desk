@@ -57,6 +57,7 @@ class ScriptBlock:
     composition_spec: Optional[Dict[str, Any]] = None
     scene_location: str = ""
     scene_time: str = ""
+    duration_sec: float = 0.0
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -70,6 +71,12 @@ class ScriptBlock:
         char_id = data.get("character_id")
         raw_spec = data.get("composition_spec")
         comp_spec = copy.deepcopy(raw_spec) if isinstance(raw_spec, dict) else None
+        raw_dur = data.get("duration_sec", 0.0)
+        try:
+            dur_val = float(raw_dur) if not isinstance(raw_dur, bool) and raw_dur is not None else 0.0
+        except (TypeError, ValueError):
+            dur_val = 0.0
+        dur_val = round(max(0.0, min(600.0, dur_val)), 1)
         return cls(
             id=str(data.get("id", "")),
             type=block_type,
@@ -81,6 +88,7 @@ class ScriptBlock:
             composition_spec=comp_spec,
             scene_location=str(data.get("scene_location", "") or ""),
             scene_time=str(data.get("scene_time", "") or ""),
+            duration_sec=dur_val,
         )
 
     def clone(self) -> "ScriptBlock":
@@ -95,6 +103,7 @@ class ScriptBlock:
             composition_spec=copy.deepcopy(self.composition_spec) if self.composition_spec is not None else None,
             scene_location=self.scene_location,
             scene_time=self.scene_time,
+            duration_sec=self.duration_sec,
         )
 
 

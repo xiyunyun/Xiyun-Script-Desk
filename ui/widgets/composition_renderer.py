@@ -20,12 +20,18 @@ from PySide6.QtGui import (
 )
 
 from core.composition import (
+    DEFAULT_SUB_POSE_BY_POSE,
+    _pose_label,
     analyze_shot_metrics,
     angle_label,
     aspect_ratio_wh,
+    camera_motion_label,
+    expression_label,
+    lighting_label,
     normalize_spec,
     prop_kind_label,
     shot_size_label,
+    sub_pose_label,
     template_label,
 )
 from core.composition_3d_geom import Pt2, project_3d_scene
@@ -231,6 +237,129 @@ def _draw_tag_pill(
     painter.restore()
 
 
+def _draw_selection_hud(
+    painter: QPainter,
+    frame: QRectF,
+    spec: Dict[str, Any],
+    selected_entity: Tuple[str, str],
+    characters_map: Dict[str, CharacterAsset],
+    resolve_image_path: Callable[[CharacterAsset], Optional[Path]],
+    dpr: float,
+    lang: str,
+    is_dark: bool,
+) -> None:
+    """Draw a compact top-left selection info / bound character card inside the 3D frame."""
+    sel_kind, sel_id = selected_entity
+    avatar_pm = None
+    badge_txt = ""
+    badge_col = "#F59E0B"
+    line1 = ""
+    line2 = ""
+
+    if sel_kind == "actor":
+        actors = spec.get("actors", [])
+        match = next(((i, a) for i, a in enumerate(actors) if a["id"] == sel_id), None)
+        if match is None:
+            return
+        idx, actor = match
+        badge_txt = f"B{idx + 1}"
+        badge_col = str(actor.get("color") or "#2E8B7A")
+        ch = characters_map.get(actor.get("character_id")) if actor.get("character_id") else None
+        if ch is not None:
+            alias_s = f" ({ch.alias})" if ch.alias else ""
+            line1 = f"B{idx + 1} · {ch.name or ch.alias or '?'}{alias_s}"
+            avatar_pm = render_avatar_pixmap(
+                resolve_image_path(ch),
+                size=30,
+                radius=7,
+                dpr=dpr,
+                fallback_color=get_character_color(ch.color_key),
+                fallback_char=ch.name or ch.alias or "?",
+            )
+        else:
+            generic = "通用人偶" if lang == "zh" else ("人物モデル" if lang == "ja" else "Mannequin")
+            line1 = f"B{idx + 1} · {generic}"
+        pose = str(actor.get("pose") or "standing")
+        sub_p = str(actor.get("sub_pose") or DEFAULT_SUB_POSE_BY_POSE.get(pose, "neutral"))
+        pose_txt = _pose_label(pose, lang)
+        if sub_p != DEFAULT_SUB_POSE_BY_POSE.get(pose):
+            pose_txt += f"·{sub_pose_label(sub_p, lang)}"
+        expr = str(actor.get("expression") or "calm")
+        line2 = f"{pose_txt} · {expression_label(expr, lang)}"
+    elif sel_kind == "prop":
+        props = spec.get("props", [])
+        match = next(((i, p) for i, p in enumerate(props) if p["id"] == sel_id), None)
+        if match is None:
+            return
+        idx, prop = match
+        badge_txt = f"P{idx + 1}"
+        badge_col = str(prop.get("color") or "#64748B")
+        k_lbl = prop_kind_label(str(prop.get("kind") or "block"), lang)
+        lbl = str(prop.get("label") or "").strip()
+        line1 = f"P{idx + 1} · {lbl or k_lbl}"
+        line2 = f"{k_lbl} · {float(prop.get('w', 1.0)):.1f}×{float(prop.get('h', 1.0)):.1f}m"
+    else:
+        return
+
+    f1 = _font(11.5, bold=True)
+    f2 = _font(10.0, bold=False)
+    painter.setFont(f1)
+    w1 = painter.fontMetrics().horizontalAdvance(line1)
+    painter.setFont(f2)
+    w2 = painter.fontMetrics().horizontalAdvance(line2)
+
+    icon_sz = 30.0
+    pad_x = 8.0
+    pad_y = 6.0
+    gap = 8.0
+    card_w = min(frame.width() * 0.56, max(124.0, pad_x + icon_sz + gap + max(w1, w2) + pad_x + 4.0))
+    card_h = pad_y * 2.0 + icon_sz
+    rect = QRectF(frame.x() + 10.0, frame.y() + 10.0, card_w, card_h)
+
+    painter.save()
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    bg = QColor(18, 22, 30, 214) if is_dark else QColor(255, 255, 255, 232)
+    outline = QColor("#FFB020" if is_dark else "#F59E0B")
+    painter.setBrush(bg)
+    painter.setPen(QPen(outline, 1.3))
+    painter.drawRoundedRect(rect, 8.0, 8.0)
+
+    # Left amber accent stripe
+    stripe = QRectF(rect.x() + 1.5, rect.y() + 6.0, 3.0, rect.height() - 12.0)
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(outline)
+    painter.drawRoundedRect(stripe, 1.5, 1.5)
+
+    ic_rect = QRectF(rect.x() + pad_x + 1.0, rect.y() + pad_y, icon_sz, icon_sz)
+    if avatar_pm is not None and not avatar_pm.isNull():
+        painter.drawPixmap(ic_rect.topLeft(), avatar_pm)
+    else:
+        painter.setBrush(QColor(badge_col))
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.drawRoundedRect(ic_rect, 7.0, 7.0)
+        painter.setPen(QColor("#FFFFFF"))
+        painter.setFont(_font(11.0, bold=True))
+        painter.drawText(ic_rect, Qt.AlignmentFlag.AlignCenter, badge_txt)
+
+    tx = ic_rect.right() + gap
+    tw = max(20.0, rect.right() - tx - pad_x)
+    painter.setFont(f1)
+    painter.setPen(QColor("#F3F6FA") if is_dark else QColor("#1F2329"))
+    painter.drawText(
+        QRectF(tx, rect.y() + pad_y - 1.0, tw, 17.0),
+        Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+        painter.fontMetrics().elidedText(line1, Qt.TextElideMode.ElideRight, int(tw)),
+    )
+    painter.setFont(f2)
+    painter.setPen(QColor("#A3B1C6") if is_dark else QColor("#5E6673"))
+    painter.drawText(
+        QRectF(tx, rect.y() + pad_y + 15.0, tw, 15.0),
+        Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+        painter.fontMetrics().elidedText(line2, Qt.TextElideMode.ElideRight, int(tw)),
+    )
+    painter.restore()
+
+
 def paint_composition(
     painter: QPainter,
     target_rect: QRectF,
@@ -245,6 +374,7 @@ def paint_composition(
     lang: str = "zh",
     selected_entity: Optional[Tuple[str, str]] = None,
     is_dark: Optional[bool] = None,
+    show_selection_hud: bool = False,
 ) -> QRectF:
     """Paint the Soft-3D clay studio composition fitted inside target_rect."""
     del show_anchors, hovered_anchor  # Kept for signature backward compatibility
@@ -310,6 +440,30 @@ def paint_composition(
         painter.setPen(QPen(QColor(pf.stroke[0], pf.stroke[1], pf.stroke[2], min(pf.alpha, 165 if frame.width() >= 180 else 110)), edge_w))
         painter.drawPolygon(poly)
 
+    # 5b. True 3D outer silhouette highlight outline (Blender-style amber contour)
+    if selected_entity is not None:
+        sel_path = QPainterPath()
+        sel_path.setFillRule(Qt.FillRule.WindingFill)
+        has_sel_face = False
+        for pf in scene.faces:
+            if pf.entity_key == selected_entity and len(pf.points) >= 3:
+                sel_path.addPolygon(QPolygonF([QPointF(x, y) for x, y in pf.points]))
+                sel_path.closeSubpath()
+                has_sel_face = True
+        if has_sel_face:
+            outline = sel_path.simplified()
+            painter.save()
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            halo_w = max(4.4, min(7.0, frame.height() * 0.011))
+            inner_w = max(2.0, min(3.0, frame.height() * 0.0048))
+            halo_pen = QPen(QColor(245, 158, 11, 92 if dark else 78), halo_w, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+            inner_pen = QPen(QColor("#FFB020" if dark else "#F59E0B"), inner_w, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+            painter.setPen(halo_pen)
+            painter.drawPath(outline)
+            painter.setPen(inner_pen)
+            painter.drawPath(outline)
+            painter.restore()
+
     # 6. Gaze direction rays (only on larger views when guides are enabled)
     if guides_on and frame.width() >= 220:
         for ai in scene.actors:
@@ -329,6 +483,47 @@ def paint_composition(
     # 7. Composition guides overlay
     if guides_on:
         _draw_guides_overlay(painter, frame, spec["guide_mode"], dark)
+
+    # 7b. Top-left Selection / Character Card HUD (interactive desk only)
+    if show_selection_hud and selected_entity is not None and frame.width() >= 220:
+        _draw_selection_hud(
+            painter, frame, spec, selected_entity,
+            characters_map, resolve_image_path, dpr, lang, dark,
+        )
+
+    # 7c. Compact Motion / Lighting HUD badge (top-right when selection HUD is active, else top-left)
+    motion_key = spec.get("camera_motion", "static")
+    light_key = spec.get("lighting", "front")
+    if frame.width() >= 180 and (motion_key != "static" or light_key != "front"):
+        _motion_glyphs = {
+            "dolly_in": "↑",
+            "dolly_out": "↓",
+            "truck_left": "←",
+            "truck_right": "→",
+            "tilt_up": "⤒",
+            "tilt_down": "⤓",
+            "orbit": "↻",
+        }
+        badge_parts: List[str] = []
+        if motion_key != "static":
+            g = _motion_glyphs.get(motion_key, "→")
+            badge_parts.append(f"{g} {camera_motion_label(motion_key, lang)}")
+        if light_key != "front":
+            badge_parts.append(f"◐ {lighting_label(light_key, lang)}")
+        badge_txt = "  ·  ".join(badge_parts)
+        b_px = max(9.0, min(11.5, frame.height() * 0.030))
+        painter.setFont(_font(b_px, bold=True))
+        fm_b = painter.fontMetrics()
+        bw = fm_b.horizontalAdvance(badge_txt) + 14.0
+        bh = b_px + 8.0
+        bx = (frame.right() - bw - 10.0) if show_selection_hud else (frame.x() + 8.0)
+        by = frame.y() + (10.0 if show_selection_hud else 8.0)
+        b_rect = QRectF(bx, by, min(bw, frame.width() - 16.0), bh)
+        painter.setPen(QPen(QColor(255, 255, 255, 42), 0.9))
+        painter.setBrush(QColor(18, 22, 30, 178))
+        painter.drawRoundedRect(b_rect, bh * 0.45, bh * 0.45)
+        painter.setPen(QColor("#E8EDF4"))
+        painter.drawText(b_rect, Qt.AlignmentFlag.AlignCenter, badge_txt)
 
     # 8. Compact actor/prop floating tags
     if show_labels and frame.width() >= 220:

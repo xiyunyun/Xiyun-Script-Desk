@@ -1761,6 +1761,8 @@ class AIAssistantPanel(QFrame):
                 "   - `v`: `2`\n"
                 "   - `template`: `rule_of_thirds | center | symmetry | foreground_frame | over_shoulder | negative_space | low_angle | high_angle | pov | diagonal`\n"
                 "   - `aspect`: `16:9 | 9:16 | 2.39:1 | 4:3 | 1:1`\n"
+                "   - `motion`（可选运镜）: `static | dolly_in | dolly_out | truck_left | truck_right | tilt_up | tilt_down | orbit`\n"
+                "   - `light`（可选主光）: `front | side_left | side_right | backlight | top | soft`\n"
                 "   - `camera`: `{\"x\":0,\"y\":1.46,\"z\":3.55,\"target_x\":0,\"target_y\":1.26,\"target_z\":0,\"focal_mm\":35,\"roll_deg\":0}`（单位米，`y` 为机高）\n"
                 "   - `actors`（1-4人，`yaw=0` 正朝 `+Z`，`180` 背对镜头）: `[{\"character\":\"角色名\",\"x\":0,\"z\":0,\"yaw\":0,\"head_yaw\":0,\"pose\":\"standing|walking|sitting|crouching|leaning|lying\",\"sub_pose\":\"可选\",\"expr\":\"可选\",\"action\":\"可选\"}]`\n"
                 "   - `props`（0-4件）: `[{\"kind\":\"doorway|window|pillar|wall|table|chair|block\",\"label\":\"备注\",\"x\":0,\"y\":0,\"z\":1.5,\"yaw\":0,\"w\":1.5,\"h\":2.2,\"d\":0.22}]`\n"

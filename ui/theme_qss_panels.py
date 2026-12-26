@@ -47,6 +47,15 @@ def build_panels_qss(
     #CompDeskHeader[expanded="true"] {{
         border-radius: 0px;
     }}
+    #CompDeskStatusBar {{
+        background-color: {"#1B1D24" if is_dark else "#F7F5EF"};
+        border-top: 1px solid {p.divider};
+        border-bottom-left-radius: {s(11, 7)}px;
+        border-bottom-right-radius: {s(11, 7)}px;
+    }}
+    #CompDeskStatusBar[expanded="true"] {{
+        border-radius: 0px;
+    }}
     QToolButton#CompHeaderIconBtn {{
         background-color: transparent;
         border: 1px solid transparent;
@@ -63,6 +72,43 @@ def build_panels_qss(
     QToolButton#CompHeaderIconBtn:disabled {{
         background-color: transparent;
         border-color: transparent;
+    }}
+    #CompNavBadge {{
+        background-color: {p.surface_hover};
+        color: {p.text_secondary};
+        border: 1px solid {p.divider};
+        border-radius: {s(6, 4)}px;
+        padding: {s(1)}px {s(6, 4)}px;
+        font-size: {sf(10.5)};
+        font-weight: 600;
+    }}
+    #StoryboardCard {{
+        background-color: {p.surface_bg};
+        border: 1px solid {p.divider};
+        border-radius: {s(10, 6)}px;
+    }}
+    #StoryboardCard:hover {{
+        border-color: {p.comp_border};
+        background-color: {p.surface_hover};
+    }}
+    #StoryboardSceneHdr {{
+        color: {p.text_primary};
+        font-size: {sf(13)};
+        font-weight: 700;
+    }}
+    #StoryboardShotBadge {{
+        background-color: {p.comp_bg};
+        color: {p.comp_tag_text};
+        border: 1px solid {p.comp_border};
+        border-radius: {s(5, 3)}px;
+        padding: {s(1)}px {s(6, 4)}px;
+        font-size: {sf(10.5)};
+        font-weight: 700;
+    }}
+    #CharDropIndicator {{
+        background-color: {p.accent};
+        border: none;
+        border-radius: 1px;
     }}
     #CompSavedBadge {{
         background-color: {p.comp_bg};
@@ -699,6 +745,28 @@ def build_panels_qss(
         background-color: {p.camera_tag_bg};
         border: 1px solid {p.camera_border};
         border-radius: {s(7, 4)}px;
+    }}
+    QToolButton#BlockDurationPill {{
+        background-color: transparent;
+        color: {p.text_muted};
+        border: 1px solid transparent;
+        border-radius: {s(6, 4)}px;
+        padding: {s(2, 1)}px {s(5, 3)}px;
+        font-size: {sf(10.5)};
+        font-weight: 600;
+    }}
+    QToolButton#BlockDurationPill:hover {{
+        background-color: {p.surface_hover};
+        border-color: {p.divider};
+        color: {p.text_primary};
+    }}
+    QToolButton#BlockDurationPill[hasDuration="true"] {{
+        background-color: {p.camera_tag_bg};
+        border: 1px solid {p.camera_border};
+        color: {p.camera_bar};
+    }}
+    QToolButton#BlockDurationPill[hasDuration="true"]:hover {{
+        border-color: {p.camera_bar};
     }}
     #CameraTagPill:hover {{
         border-color: {p.camera_bar};

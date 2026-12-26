@@ -32,9 +32,70 @@ class ChangelogEntry:
 
 _RAW_CHANGELOG: Tuple[Dict[str, object], ...] = (
     {
+        "version": "1.7.0",
+        "date": "2026-12-26",
+        "is_latest": True,
+        "headline": {
+            "zh": "分镜总览与长图导出、镜头时长、运镜主光、构图交互打磨与角色拖拽排序",
+            "en": "Storyboard Sheet, Shot Durations, Motion & Lighting, 3D Desk UX & Cast Reorder",
+            "ja": "絵コンテ一覧・長画像出力、尺管理、動きと照明、構図操作改善とキャラ並替",
+        },
+        "groups": (
+            (
+                "added",
+                {
+                    "zh": (
+                        "构图台新增上一镜 / 下一镜快速切换与「沿用上镜布景」（保留当前机位，一键复制人物站位、景物、环境与主光），底部加入清爽的快捷键提示栏",
+                        "新增 8 种常用运镜与 6 种摄影棚主光（含逆光轮廓），3D 画面实时光影预览、俯视调度图显示运镜轨迹箭头，并同步写入空间摘要与外接剧本",
+                        "顶栏新增「分镜表」总览弹窗：支持按场次筛选、3 / 4 列切换、显示台词描写、直达 3D 构图，并可一键导出高清分镜长图 PNG（含导出后打开目录）",
+                        "镜头与构图行支持标注单镜时长，场次标题与底部状态栏自动汇总总时长，随可分享剧本无损保存与还原",
+                        "左侧角色库支持直接拖拽卡片调整顺序（不影响拖入外部图片新建角色），并支持一步撤销",
+                    ),
+                    "en": (
+                        "Added previous/next shot navigation and Inherit Previous Stage in the Composition Desk (copying actors, props, environment, and lighting while keeping the current camera), plus a clean bottom shortcut bar",
+                        "Added 8 camera motions and 6 studio lighting moods (including rim backlight) with live 3D shading, top-down motion arrows, and synced spatial summaries for AI workflows",
+                        "Added a Storyboard Overview dialog from the top bar with scene filtering, 3/4-column layouts, optional captions, one-click jump to 3D Composition, and high-res storyboard PNG sheet export with Open Folder",
+                        "Added per-shot duration planning on camera and composition cards with automatic scene and total duration rollups, preserved losslessly in shareable scripts",
+                        "Added drag-and-drop card reordering in the character sidebar while preserving external image drops, undoable in one step",
+                    ),
+                    "ja": (
+                        "構図デスクに前後カット切替と「前カット継承」（現在のカメラを維持して人物配置・小物・環境・照明をコピー）を追加し、下部に操作ショートカット欄を新設",
+                        "8 種のカメラワークと 6 種のスタジオ照明（逆光リムライト対応）を追加。3D 画面へのリアルタイム反映、俯瞰マップの動き矢印、空間サマリー連携に対応",
+                        "上部バーに「絵コンテ一覧」ダイアログを追加：シーン絞込、3/4 列切替、セリフ・描写表示、3D 構図への直接移動、高解像度 PNG 長画像書き出し（フォルダを開く付き）",
+                        "各カットに秒数を設定可能になり、シーン見出しと下部バーで合計尺を自動集計。共有台本形式でもそのまま保存・復元",
+                        "左のキャラクター欄でカードをドラッグして並び替え可能（外部画像のドロップ追加も維持、1 ステップで元に戻せる）",
+                    ),
+                },
+            ),
+            (
+                "improved",
+                {
+                    "zh": (
+                        "构图台新增「视角 / 移物」双模式：默认左键即使点到模型也能顺畅旋转视角避免误拖，纯点击选中、Alt+左键或按 G 切换移物；点击空白处或按 Esc 可取消高亮，并保留在撤回记录中",
+                        "新增 3D 橙色外轮廓高亮与左上角选中物体 / 绑定角色卡提示，即使视角看不到脚下也能一眼看清当前选中对象",
+                        "构图台放大后紧贴主窗口边界，拖动标题栏会带动主窗口与构图台同步移动（最大化时拖下自动还原并保持贴合）；紧凑小窗也会跟随主窗口移动且不会跑出边界",
+                        "分镜总览与构图预览弹窗均补齐毛玻璃背景虚化，从预览跳转到构图台时过渡自然不闪烁",
+                    ),
+                    "en": (
+                        "Added View / Move dual modes in the Composition Desk: default left-drag always orbits smoothly without accidentally moving models, click selects, Alt+drag or G moves; clicking empty space or pressing Esc clears the highlight cleanly and stays in undo history",
+                        "Added a crisp 3D amber silhouette outline and a top-left selection/character card so you always know what is selected even when the floor ring is out of view",
+                        "Locked the expanded Composition Desk to the main window frame so dragging its title bar moves both together (restoring smoothly if maximized), while compact mode tracks the main window and stays inside its bounds",
+                        "Added frosted-glass backdrop blur to both the Storyboard Overview and Composition Preview dialogs with seamless handoff into the Composition Desk",
+                    ),
+                    "ja": (
+                        "構図デスクに「視点 / 移動」2 モードを追加：標準の左ドラッグはモデル上でも誤移動せず視点回転でき、クリックで選択、Alt+ドラッグまたは G で移動。余白クリックや Esc で選択解除でき、アンドゥ履歴にも保持",
+                        "足元のリングが見えない角度でも分かりやすい 3D オレンジ輪郭ハイライトと、左上の選択対象・キャラカード表示を追加",
+                        "拡大表示中の構図デスクをメインウィンドウにぴったり連動させ、タイトルバーのドラッグで両方まとめて移動可能に（最大化中は自動で通常サイズへ戻しつつ密着）。通常サイズもメイン枠内に追従",
+                        "絵コンテ一覧と構図プレビューの背景にすりガラスぼかしを適用し、構図デスクへの切り替えも違和感なく連携",
+                    ),
+                },
+            ),
+        ),
+    },
+    {
         "version": "1.6.0",
         "date": "2026-12-25",
-        "is_latest": True,
+        "is_latest": False,
         "headline": {
             "zh": "全新 3D 灰模构图台、20 种细分动作与神态、窗内撤回与一键放大",
             "en": "3D Clay Composition Desk, 20 Poses & Moods, Desk Undo & Expand",

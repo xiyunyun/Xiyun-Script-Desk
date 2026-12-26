@@ -161,16 +161,20 @@ def serialize_project_to_mirror_md(
                 body_lines.append("[场景]")
         elif block.type == "camera":
             tag = _zh_camera_label(block.camera_tag)
+            dur_tok = _format_duration_token(block.duration_sec)
+            hdr_tag = f"{tag} · {dur_tok}" if dur_tok else tag
             encoded = _encode_inline_refs(block.content, project)
-            prefix = f"[镜头 · {tag}] " if encoded else f"[镜头 · {tag}]"
+            prefix = f"[镜头 · {hdr_tag}] " if encoded else f"[镜头 · {hdr_tag}]"
             _append_multiline(body_lines, prefix, encoded)
             if block.composition_spec:
                 directive = serialize_composition_directive(block.composition_spec, project)
                 body_lines.append(f"[构图台] {directive}")
         elif block.type == "composition":
             tag = _zh_composition_label(block.composition_tag)
+            dur_tok = _format_duration_token(block.duration_sec)
+            hdr_tag = f"{tag} · {dur_tok}" if dur_tok else tag
             encoded = _encode_inline_refs(block.content, project)
-            prefix = f"[构图 · {tag}] " if encoded else f"[构图 · {tag}]"
+            prefix = f"[构图 · {hdr_tag}] " if encoded else f"[构图 · {hdr_tag}]"
             _append_multiline(body_lines, prefix, encoded)
             if block.composition_spec:
                 directive = serialize_composition_directive(block.composition_spec, project)
@@ -339,7 +343,7 @@ def parse_mirror_md_to_blocks(md_text: str, project: ScriptProject) -> List[Scri
         # 2. Composition (must run before generic _CAMERA_MD_RE)
         m_comp = _COMP_TAG_RE.match(line)
         if m_comp:
-            raw_tag = m_comp.group(1).strip()
+            raw_tag, dur_sec = _split_tag_duration(m_comp.group(1).strip())
             tag_key = _COMP_LABEL_TO_KEY.get(raw_tag.lower(), raw_tag or "rule_of_thirds")
             raw_body = _COMP_BODY_PREFIX_RE.sub("", m_comp.group(2))
             if raw_body.startswith(" "):
@@ -350,6 +354,7 @@ def parse_mirror_md_to_blocks(md_text: str, project: ScriptProject) -> List[Scri
                     type="composition",
                     composition_tag=tag_key,
                     content=_restore_inline_refs(raw_body, project, match_plain=False),
+                    duration_sec=dur_sec,
                 )
             )
             continue
@@ -357,7 +362,7 @@ def parse_mirror_md_to_blocks(md_text: str, project: ScriptProject) -> List[Scri
         # 3. Camera
         m_cam = _CAMERA_TAG_RE.match(line) or _CAMERA_MD_RE.match(line)
         if m_cam:
-            raw_tag = m_cam.group(1).strip()
+            raw_tag, dur_sec = _split_tag_duration(m_cam.group(1).strip())
             tag_key = _CAMERA_LABEL_TO_KEY.get(raw_tag.lower(), raw_tag or "medium")
             raw_body = _CAMERA_BODY_PREFIX_RE.sub("", m_cam.group(2))
             if raw_body.startswith(" "):
@@ -368,6 +373,7 @@ def parse_mirror_md_to_blocks(md_text: str, project: ScriptProject) -> List[Scri
                     type="camera",
                     camera_tag=tag_key,
                     content=_restore_inline_refs(raw_body, project, match_plain=False),
+                    duration_sec=dur_sec,
                 )
             )
             continue
@@ -452,6 +458,30 @@ def parse_mirror_md_to_blocks(md_text: str, project: ScriptProject) -> List[Scri
     return parsed
 
 
+_TAG_DURATION_SUFFIX_RE = re.compile(r"\s*[·|]\s*(\d+(?:\.\d+)?)\s*s\s*$", re.IGNORECASE)
+
+
+def _format_duration_token(sec: float) -> str:
+    val = float(sec or 0.0)
+    if val <= 0.0:
+        return ""
+    if abs(val - round(val)) < 1e-4:
+        return f"{int(round(val))}s"
+    return f"{val:.1f}s"
+
+
+def _split_tag_duration(raw_tag: str) -> Tuple[str, float]:
+    m = _TAG_DURATION_SUFFIX_RE.search(raw_tag)
+    if not m:
+        return (raw_tag, 0.0)
+    clean = raw_tag[: m.start()].strip()
+    try:
+        dur = round(max(0.0, min(600.0, float(m.group(1)))), 1)
+    except ValueError:
+        dur = 0.0
+    return (clean, dur)
+
+
 def _block_semantic_key(block: ScriptBlock) -> Tuple[Any, ...]:
     spec_norm = normalize_spec(block.composition_spec) if block.composition_spec else None
     return (
@@ -464,6 +494,7 @@ def _block_semantic_key(block: ScriptBlock) -> Tuple[Any, ...]:
         spec_norm,
         block.scene_location,
         block.scene_time,
+        round(float(block.duration_sec or 0.0), 1),
     )
 
 
@@ -757,6 +788,8 @@ ScriptData/
 - `v`: `2`
 - `template`（10 种预设）：`rule_of_thirds` | `center` | `symmetry` | `foreground_frame` | `over_shoulder` | `negative_space` | `low_angle` | `high_angle` | `pov` | `diagonal`
 - `aspect`（5 种画幅）：`16:9` | `9:16` | `2.39:1` | `4:3` | `1:1`
+- `motion`（可选运镜轨迹）：`static` | `dolly_in` | `dolly_out` | `truck_left` | `truck_right` | `tilt_up` | `tilt_down` | `orbit`
+- `light`（可选主光方向）：`front` | `side_left` | `side_right` | `backlight` | `top` | `soft`
 - `camera`（右手坐标系，单位米，`+Z` 朝向默认机位）：`{{"x":0,"y":1.46,"z":3.55,"target_x":0,"target_y":1.26,"target_z":0,"focal_mm":35,"roll_deg":0}}`（`focal_mm`: `18`–`135`；`y`: `0.20`–`4.50`；`roll_deg`: `-30`–`30`）
 - `actors`（1–4 名人物，`yaw=0` 正朝 `+Z`，`±180` 背对镜头）：`[{{"character":"角色名","x":0,"z":0,"yaw":0,"head_yaw":0,"pose":"standing|walking|sitting|crouching|leaning|lying","sub_pose":"可选（20种细分动作）","expr":"可选（8种神态）","action":"可选","color":"#2E8B7A"}}]`
 - `props`（0–4 个参考景物）：`[{{"kind":"doorway|window|pillar|wall|table|chair|block","label":"备注","x":0,"y":0,"z":1.5,"yaw":0,"w":1.5,"h":2.2,"d":0.22,"color":"#6E523F"}}]`
@@ -1042,6 +1075,8 @@ def _build_web_system_rules(
             "   - `v`: `2`\n"
             "   - `template`: `rule_of_thirds | center | symmetry | foreground_frame | over_shoulder | negative_space | low_angle | high_angle | pov | diagonal`\n"
             "   - `aspect`: `16:9 | 9:16 | 2.39:1 | 4:3 | 1:1`\n"
+            "   - `motion`（可选运镜）: `static | dolly_in | dolly_out | truck_left | truck_right | tilt_up | tilt_down | orbit`\n"
+            "   - `light`（可选主光）: `front | side_left | side_right | backlight | top | soft`\n"
             "   - `camera`: `{\"x\":0,\"y\":1.46,\"z\":3.55,\"target_x\":0,\"target_y\":1.26,\"target_z\":0,\"focal_mm\":35,\"roll_deg\":0}`（单位米，`y` 为机高）\n"
             "   - `actors`（1-4人，`yaw=0` 正朝 `+Z`，`180` 背对镜头）: `[{\"character\":\"角色名\",\"x\":0,\"z\":0,\"yaw\":0,\"head_yaw\":0,\"pose\":\"standing|walking|sitting|crouching|leaning|lying\",\"sub_pose\":\"可选\",\"expr\":\"可选\",\"action\":\"可选\"}]`\n"
             "   - `props`（0-4件）: `[{\"kind\":\"doorway|window|pillar|wall|table|chair|block\",\"label\":\"备注\",\"x\":0,\"y\":0,\"z\":1.5,\"yaw\":0,\"w\":1.5,\"h\":2.2,\"d\":0.22}]`\n"

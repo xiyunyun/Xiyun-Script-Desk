@@ -11,6 +11,7 @@ from PySide6.QtGui import (
     QFont,
     QMouseEvent,
     QPainter,
+    QPainterPath,
     QPen,
     QPolygonF,
 )
@@ -26,6 +27,7 @@ class BlockingMapWidget(QWidget):
 
     stage_changed = Signal()
     entity_selected = Signal(str, str)  # ("actor"|"prop", entity_id)
+    selection_cleared = Signal()
     interaction_started = Signal()
     interaction_finished = Signal()
 
@@ -161,6 +163,12 @@ class BlockingMapWidget(QWidget):
         pos = event.position()
         hit_kind, hit_id = self._hit_test(pos)
         if hit_kind is None:
+            if event.button() == Qt.MouseButton.LeftButton and self._selected is not None:
+                self._selected = None
+                self.selection_cleared.emit()
+                self.update()
+                event.accept()
+                return
             super().mousePressEvent(event)
             return
 
@@ -425,6 +433,69 @@ class BlockingMapWidget(QWidget):
             painter.drawEllipse(ap, 9.0, 9.0)
             painter.setPen(QColor("#FFFFFF"))
             painter.drawText(QRectF(ap.x() - 9.0, ap.y() - 9.0, 18.0, 18.0), Qt.AlignmentFlag.AlignCenter, f"{idx + 1}")
+
+        # 6b. Camera motion trajectory indicator (dashed teal arrow)
+        motion_key = str(self._spec.get("camera_motion") or "static")
+        if motion_key != "static":
+            vx, vy = p_tgt.x() - p_cam.x(), p_tgt.y() - p_cam.y()
+            vlen = math.hypot(vx, vy)
+            fx, fy = (vx / vlen, vy / vlen) if vlen > 1e-3 else (0.0, -1.0)
+            rx, ry = -fy, fx
+            m_col = QColor("#3CC9AE" if is_dark else "#1F7A68")
+            m_pen = QPen(m_col, 1.8, Qt.PenStyle.DashLine)
+            m_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            painter.save()
+
+            def _draw_arrowhead(tip: QPointF, ux: float, uy: float) -> None:
+                sz = 5.5
+                p1 = QPointF(tip.x() - ux * sz - uy * sz * 0.6, tip.y() - uy * sz + ux * sz * 0.6)
+                p2 = QPointF(tip.x() - ux * sz + uy * sz * 0.6, tip.y() - uy * sz - ux * sz * 0.6)
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(m_col)
+                painter.drawPolygon(QPolygonF([tip, p1, p2]))
+
+            if motion_key in ("dolly_in", "dolly_out"):
+                sgn = 1.0 if motion_key == "dolly_in" else -1.0
+                s_pt = QPointF(p_cam.x() + fx * 10.0 * sgn, p_cam.y() + fy * 10.0 * sgn)
+                e_pt = QPointF(p_cam.x() + fx * 34.0 * sgn, p_cam.y() + fy * 34.0 * sgn)
+                painter.setPen(m_pen)
+                painter.drawLine(s_pt, e_pt)
+                _draw_arrowhead(e_pt, fx * sgn, fy * sgn)
+            elif motion_key in ("truck_left", "truck_right"):
+                sgn = 1.0 if motion_key == "truck_right" else -1.0
+                s_pt = QPointF(p_cam.x() + rx * 9.0 * sgn, p_cam.y() + ry * 9.0 * sgn)
+                e_pt = QPointF(p_cam.x() + rx * 33.0 * sgn, p_cam.y() + ry * 33.0 * sgn)
+                painter.setPen(m_pen)
+                painter.drawLine(s_pt, e_pt)
+                _draw_arrowhead(e_pt, rx * sgn, ry * sgn)
+            elif motion_key == "orbit":
+                r_orb = max(24.0, min(62.0, vlen))
+                a0 = math.atan2(p_cam.y() - p_tgt.y(), p_cam.x() - p_tgt.x())
+                sweep = math.radians(52.0)
+                path = QPainterPath()
+                steps = 12
+                for si in range(steps + 1):
+                    ang = a0 - sweep * (si / steps)
+                    pt = QPointF(p_tgt.x() + math.cos(ang) * r_orb, p_tgt.y() + math.sin(ang) * r_orb)
+                    if si == 0:
+                        path.moveTo(pt)
+                    else:
+                        path.lineTo(pt)
+                painter.setPen(m_pen)
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.drawPath(path)
+                a_end = a0 - sweep
+                tip = QPointF(p_tgt.x() + math.cos(a_end) * r_orb, p_tgt.y() + math.sin(a_end) * r_orb)
+                _draw_arrowhead(tip, math.sin(a_end), -math.cos(a_end))
+            elif motion_key in ("tilt_up", "tilt_down"):
+                sgn = -1.0 if motion_key == "tilt_up" else 1.0
+                ox = p_cam.x() + 14.0
+                s_pt = QPointF(ox, p_cam.y() - sgn * 8.0)
+                e_pt = QPointF(ox, p_cam.y() + sgn * 10.0)
+                painter.setPen(QPen(m_col, 1.8))
+                painter.drawLine(s_pt, e_pt)
+                _draw_arrowhead(e_pt, 0.0, sgn)
+            painter.restore()
 
         # 6. Camera icon (oriented toward target)
         painter.save()

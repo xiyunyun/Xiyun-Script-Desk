@@ -426,6 +426,31 @@ SVG_ICONS: Dict[str, str] = {
         '<polyline points="15 14 20 9 15 4"/>'
         '<path d="M4 20v-7a4 4 0 0 1 4-4h12"/></svg>'
     ),
+    "chevron_left": (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" '
+        'stroke="{color}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">'
+        '<polyline points="15 18 9 12 15 6"/></svg>'
+    ),
+    "storyboard": (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" '
+        'stroke="{color}" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">'
+        '<rect x="3" y="4" width="8" height="7" rx="1.5"/>'
+        '<rect x="13" y="4" width="8" height="7" rx="1.5"/>'
+        '<rect x="3" y="13" width="8" height="7" rx="1.5"/>'
+        '<rect x="13" y="13" width="8" height="7" rx="1.5"/></svg>'
+    ),
+    "clock": (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" '
+        'stroke="{color}" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">'
+        '<circle cx="12" cy="12" r="9"/>'
+        '<polyline points="12 7 12 12 15.5 14"/></svg>'
+    ),
+    "inherit_stage": (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" '
+        'stroke="{color}" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">'
+        '<rect x="8" y="8" width="12" height="12" rx="2"/>'
+        '<path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg>'
+    ),
 }
 
 _MAX_PIXMAP_CACHE_ENTRIES = 512

@@ -58,6 +58,7 @@ from ui.character_sidebar import CharacterSidebar
 from ui.composition_desk import CompositionDeskWindow
 from ui.editor_canvas import EditorCanvas
 from ui.export_dialog import ExportDialog
+from ui.storyboard_dialog import StoryboardDialog
 from ui.settings_dialog import SettingsDialog
 from ui.theme import MAX_UI_SCALE, MIN_UI_SCALE, theme_manager
 from ui.top_bar import TopBar
@@ -309,6 +310,7 @@ class MainWindow(QMainWindow):
         self.top_bar.rename_project_clicked.connect(self._on_rename_project)
         self.top_bar.delete_project_clicked.connect(self._on_delete_project)
         self.top_bar.composition_desk_clicked.connect(lambda: self._on_open_composition_desk(""))
+        self.top_bar.storyboard_clicked.connect(self._on_open_storyboard)
         self.top_bar.dialogue_only_toggled.connect(self._on_dialogue_only_toggled)
         self.top_bar.auto_alternate_toggled.connect(self._on_auto_alternate_toggled)
         self.top_bar.toggle_ai_panel_clicked.connect(self._on_toggle_ai_panel)
@@ -339,6 +341,7 @@ class MainWindow(QMainWindow):
         self.sidebar.character_color_changed.connect(self._on_char_color_changed)
         self.sidebar.character_avatar_cropped.connect(self._on_char_avatar_cropped)
         self.sidebar.character_deleted.connect(self._on_char_deleted)
+        self.sidebar.characters_reordered.connect(self._on_characters_reordered)
 
         self.editor_canvas = EditorCanvas(
             resolve_image_path=self._resolve_character_image,
@@ -809,6 +812,18 @@ class MainWindow(QMainWindow):
             scenes=stats.scene_blocks,
             chars=stats.total_chars,
         )
+        total_dur = sum(
+            float(b.duration_sec or 0.0)
+            for b in self.project.blocks
+            if b.type in ("camera", "composition")
+        )
+        if total_dur > 0.0:
+            dur_txt = (
+                f"{int(round(total_dur))}s"
+                if abs(total_dur - round(total_dur)) < 1e-4
+                else f"{total_dur:.1f}s"
+            )
+            summary += tr("stats.duration_suffix", dur=dur_txt)
         if focus_char is not None:
             focus_part = tr(
                 "stats.focus_summary",
@@ -873,9 +888,17 @@ class MainWindow(QMainWindow):
             self._comp_desk.spec_cleared.connect(self._on_comp_spec_cleared)
             self._comp_desk.backdrop_focus_changed.connect(self.set_backdrop_blur)
             self._comp_desk.expanded_changed.connect(self._on_comp_desk_expanded_changed)
+            self._comp_desk.shot_navigated.connect(self._on_comp_desk_shot_navigated)
+            self._comp_desk.duration_updated.connect(self._on_comp_spec_updated)
             self._comp_desk.set_expanded(self.cfg.comp_desk_expanded, emit_signal=False)
         self._comp_desk.open_for_block(self.project, blk, idx + 1)
         self._sync_comp_desk_btn(bid)
+
+    def _on_comp_desk_shot_navigated(self, block_id: str) -> None:
+        self.editor_canvas.set_active_block(block_id)
+        if hasattr(self.editor_canvas, "scroll_to_block"):
+            self.editor_canvas.scroll_to_block(block_id)
+        self._sync_comp_desk_btn(block_id)
 
     def _on_comp_desk_expanded_changed(self, expanded: bool) -> None:
         self.cfg.comp_desk_expanded = bool(expanded)
@@ -1763,6 +1786,40 @@ class MainWindow(QMainWindow):
         self.sidebar.set_focused_character(self._focused_char_id)
         self.editor_canvas.set_focused_character(self._focused_char_id)
         self._update_status_bar()
+
+    def _on_open_storyboard(self) -> None:
+        dlg = StoryboardDialog(self.project, self._resolve_character_image, parent=self)
+        opened_desk = False
+
+        def _launch_desk(bid: str) -> None:
+            nonlocal opened_desk
+            opened_desk = True
+            self._on_open_composition_desk(bid)
+
+        dlg.jump_to_block_requested.connect(self.editor_canvas.scroll_to_block)
+        dlg.open_comp_desk_requested.connect(_launch_desk)
+        self.set_backdrop_blur(True)
+        try:
+            dlg.exec()
+        finally:
+            desk_vis = self._comp_desk is not None and self._comp_desk.isVisible()
+            if not opened_desk and not desk_vis:
+                self.set_backdrop_blur(False)
+
+    def _on_characters_reordered(self, new_ids: List[str]) -> None:
+        by_id = {c.id: c for c in self.project.characters}
+        reordered = [by_id.pop(cid) for cid in new_ids if cid in by_id]
+        reordered.extend(by_id.values())
+        if [c.id for c in reordered] == [c.id for c in self.project.characters]:
+            return
+        self._record_structural_before()
+        self.project.characters = reordered
+        self.mark_dirty()
+        self._refresh_sidebar_and_bindings()
+        if hasattr(self, "_comp_desk") and self._comp_desk is not None and self._comp_desk.isVisible():
+            self._comp_desk.refresh_characters(self.project)
+        self._refresh_ai_context_if_visible()
+        self._sync_committed_after_structural()
 
     def _on_char_renamed(self, char_id: str, new_name: str) -> None:
         char = self.project.get_character(char_id)

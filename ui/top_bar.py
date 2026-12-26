@@ -44,6 +44,7 @@ class TopBar(QFrame):
     dialogue_only_toggled = Signal(bool)
     auto_alternate_toggled = Signal(bool)
     composition_desk_clicked = Signal()
+    storyboard_clicked = Signal()
     toggle_ai_panel_clicked = Signal()
     settings_clicked = Signal()
     export_clicked = Signal()
@@ -158,6 +159,10 @@ class TopBar(QFrame):
         self.comp_desk_btn.setEnabled(False)
         self.comp_desk_btn.clicked.connect(self.composition_desk_clicked.emit)
         layout.addWidget(self.comp_desk_btn)
+
+        self.storyboard_btn = self._make_tool_btn()
+        self.storyboard_btn.clicked.connect(self.storyboard_clicked.emit)
+        layout.addWidget(self.storyboard_btn)
 
         self.dialogue_only_btn = self._make_tool_btn(checkable=True)
         self.dialogue_only_btn.toggled.connect(self.dialogue_only_toggled.emit)
@@ -359,6 +364,7 @@ class TopBar(QFrame):
         for btn in (
             self.sidebar_btn,
             self.comp_desk_btn,
+            self.storyboard_btn,
             self.dialogue_only_btn,
             self.auto_alternate_btn,
             self.ai_btn,
@@ -385,6 +391,8 @@ class TopBar(QFrame):
         self.comp_desk_btn.setToolTip(
             tr("topbar.comp_desk_tip" if self.comp_desk_btn.isEnabled() else "topbar.comp_desk_disabled_tip")
         )
+        self.storyboard_btn.setText(tr("topbar.storyboard"))
+        self.storyboard_btn.setToolTip(tr("topbar.storyboard_tip"))
         self.dialogue_only_btn.setText(tr("topbar.dialogue_only"))
         self.dialogue_only_btn.setToolTip(tr("topbar.dialogue_only_tip"))
         self.auto_alternate_btn.setText(tr("topbar.auto_alternate"))
@@ -412,6 +420,7 @@ class TopBar(QFrame):
             self.sidebar_btn,
             self.new_project_btn,
             self.comp_desk_btn,
+            self.storyboard_btn,
             self.dialogue_only_btn,
             self.auto_alternate_btn,
             self.ai_btn,
@@ -440,6 +449,7 @@ class TopBar(QFrame):
         self.comp_desk_btn.setIcon(
             get_icon("composition", p.comp_tag_text if self.comp_desk_btn.isEnabled() else p.text_muted, sz_md, self)
         )
+        self.storyboard_btn.setIcon(get_icon("storyboard", p.text_primary, sz_md, self))
         self.auto_alternate_btn.setIcon(get_icon("repeat", p.text_primary, sz_md, self))
         self.ai_btn.setIcon(get_icon("sparkles", p.accent if self.ai_btn.isChecked() else p.text_primary, sz_md, self))
         self.settings_btn.setIcon(get_icon("settings", p.text_primary, sz_md, self))

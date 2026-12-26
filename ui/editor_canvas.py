@@ -421,6 +421,29 @@ class EditorCanvas(QWidget):
         QTimer.singleShot(0, _scroll_now)
         return True
 
+    def scroll_to_block(self, block_id: str) -> bool:
+        """Auto-expand owning scene if collapsed, select block, and smooth-scroll into view."""
+        card = self._cards_by_id.get(block_id)
+        if card is None:
+            return False
+        for grp in self._scene_groups:
+            if any(c.block.id == block_id for c in grp.child_cards):
+                if grp.scene_block_id in self._collapsed_scenes:
+                    self._collapsed_scenes.discard(grp.scene_block_id)
+                    self.apply_view_filters()
+                break
+        self.set_active_block(block_id)
+
+        def _scroll_now() -> None:
+            if block_id not in self._cards_by_id:
+                return
+            c = self._cards_by_id[block_id]
+            target_y = c.mapTo(self._host, QPoint(0, 0)).y() - theme_manager.scaled(36, 24)
+            self.smooth_scroll_to(max(0, target_y))
+
+        QTimer.singleShot(0, _scroll_now)
+        return True
+
     def _characters_provider(self) -> List[CharacterAsset]:
         if self._project is None:
             return []
@@ -943,8 +966,38 @@ class EditorCanvas(QWidget):
         card.move_down_requested.connect(lambda bid: self.move_block(bid, 1))
         card.insert_after_requested.connect(self._on_insert_after)
         card.composition_edit_requested.connect(self.composition_edit_requested.emit)
+        card.duration_changed.connect(self._on_block_duration_changed)
         card.activated.connect(self.set_active_block)
         return card
+
+    def _on_block_duration_changed(self, block_id: str, duration_sec: float) -> None:
+        card = self._cards_by_id.get(block_id)
+        if card is None:
+            return
+        new_dur = round(max(0.0, min(600.0, float(duration_sec))), 1)
+        if abs(float(card.block.duration_sec or 0.0) - new_dur) < 1e-4:
+            return
+        self.before_structural_change.emit()
+        card.block.duration_sec = new_dur
+        card.refresh_duration_pill()
+        self._refresh_scene_group_metas()
+        self.project_modified.emit()
+
+    def _refresh_scene_group_metas(self) -> None:
+        for grp in self._scene_groups:
+            total_children = len(grp.child_cards)
+            vis_children = sum(
+                1
+                for c in grp.child_cards
+                if (not self._dialogue_only or c.block.type == "dialogue")
+            )
+            shot_count = sum(1 for c in grp.child_cards if c.block.type in ("camera", "composition"))
+            total_dur = sum(
+                float(c.block.duration_sec or 0.0)
+                for c in grp.child_cards
+                if c.block.type in ("camera", "composition")
+            )
+            grp.update_meta(vis_children, total_children, self._dialogue_only, shot_count, total_dur)
 
     def refresh_block_composition(self, block_id: str) -> None:
         card = self._cards_by_id.get(block_id)
@@ -952,8 +1005,10 @@ class EditorCanvas(QWidget):
             return
         if card.block.type == "composition" and card.composition_pill is not None:
             card._populate_composition_pill()
+        card.refresh_duration_pill()
         card.refresh_composition_thumb()
         card.recalculate_height()
+        self._refresh_scene_group_metas()
 
     def _destroy_scene_groups(self) -> None:
         for grp in self._scene_groups:
@@ -2051,7 +2106,13 @@ class EditorCanvas(QWidget):
                     for c in grp.child_cards
                     if (not self._dialogue_only or c.block.type == "dialogue")
                 )
-                grp.update_meta(vis_children, total_children, self._dialogue_only)
+                shot_count = sum(1 for c in grp.child_cards if c.block.type in ("camera", "composition"))
+                total_dur = sum(
+                    float(c.block.duration_sec or 0.0)
+                    for c in grp.child_cards
+                    if c.block.type in ("camera", "composition")
+                )
+                grp.update_meta(vis_children, total_children, self._dialogue_only, shot_count, total_dur)
                 if self._dialogue_only:
                     grp.header_frame.setVisible(False)
                     grp.setVisible(vis_children > 0)

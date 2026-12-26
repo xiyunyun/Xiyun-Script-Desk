@@ -20,8 +20,6 @@ Pt2 = Tuple[float, float]
 RGB = Tuple[int, int, int]
 
 _NEAR_Z = 0.15
-_KEY_LIGHT = (0.43, 0.78, 0.45)
-_FILL_LIGHT = (-0.62, 0.34, -0.52)
 
 
 def _norm3(v: Vec3) -> Vec3:
@@ -32,8 +30,15 @@ def _norm3(v: Vec3) -> Vec3:
     return (v[0] * inv, v[1] * inv, v[2] * inv)
 
 
-_KEY_L = _norm3(_KEY_LIGHT)
-_FILL_L = _norm3(_FILL_LIGHT)
+# (key_dir, fill_dir, amb_light, amb_dark, key_gain, fill_gain, rim_gain)
+_LIGHTING_PROFILES: Dict[str, Tuple[Vec3, Vec3, float, float, float, float, float]] = {
+    "front": (_norm3((0.35, 0.72, 0.60)), _norm3((-0.55, 0.35, -0.45)), 0.52, 0.44, 0.48, 0.16, 0.0),
+    "side_left": (_norm3((-0.88, 0.40, 0.25)), _norm3((0.60, 0.25, 0.30)), 0.40, 0.32, 0.62, 0.14, 0.0),
+    "side_right": (_norm3((0.88, 0.40, 0.25)), _norm3((-0.60, 0.25, 0.30)), 0.40, 0.32, 0.62, 0.14, 0.0),
+    "backlight": (_norm3((0.0, 0.48, -0.88)), _norm3((0.0, 0.25, 0.60)), 0.34, 0.26, 0.42, 0.12, 0.42),
+    "top": (_norm3((0.04, 0.99, 0.12)), _norm3((0.0, -0.30, 0.40)), 0.42, 0.34, 0.58, 0.12, 0.0),
+    "soft": (_norm3((0.25, 0.75, 0.60)), _norm3((-0.45, 0.55, 0.45)), 0.66, 0.58, 0.24, 0.18, 0.0),
+}
 
 
 def _hex_to_rgb(hex_str: str, fallback: RGB = (91, 127, 166)) -> RGB:
@@ -128,6 +133,7 @@ class ProjectedFace:
     stroke: RGB
     depth: float
     alpha: int = 255
+    entity_key: Optional[Tuple[str, str]] = None
 
 
 @dataclass
@@ -815,12 +821,24 @@ def _to_screen(ndc_x: float, ndc_y: float, frame_x: float, frame_y: float, frame
     )
 
 
-def _shade_face(base: RGB, world_normal: Vec3, is_dark: bool) -> Tuple[RGB, RGB]:
-    nd_key = max(0.0, _dot3(world_normal, _KEY_L))
-    nd_fill = max(0.0, _dot3(world_normal, _FILL_L))
-    ambient = 0.44 if is_dark else 0.52
-    intensity = ambient + nd_key * 0.48 + nd_fill * 0.16
-    fill = _scale_rgb(base, min(1.22, intensity))
+def _shade_face(
+    base: RGB,
+    world_normal: Vec3,
+    view_dir: Vec3,
+    lighting_key: str,
+    is_dark: bool,
+) -> Tuple[RGB, RGB]:
+    key_l, fill_l, amb_light, amb_dark, key_gain, fill_gain, rim_gain = _LIGHTING_PROFILES.get(
+        lighting_key, _LIGHTING_PROFILES["front"]
+    )
+    nd_key = max(0.0, _dot3(world_normal, key_l))
+    nd_fill = max(0.0, _dot3(world_normal, fill_l))
+    ambient = amb_dark if is_dark else amb_light
+    intensity = ambient + nd_key * key_gain + nd_fill * fill_gain
+    if rim_gain > 0.0:
+        nd_view = max(0.0, _dot3(world_normal, view_dir))
+        intensity += ((1.0 - nd_view) ** 1.7) * rim_gain
+    fill = _scale_rgb(base, min(1.26, intensity))
     stroke = _scale_rgb(fill, 0.62 if is_dark else 0.68)
     return (fill, stroke)
 
@@ -938,6 +956,7 @@ def project_3d_scene(
     def _collect_faces(
         world_faces: List[Face3D],
         out_faces: List[ProjectedFace],
+        entity_key: Optional[Tuple[str, str]] = None,
     ) -> Tuple[Optional[Tuple[float, float, float, float]], float]:
         bbox: Optional[Tuple[float, float, float, float]] = None
         best_z = 9999.0
@@ -951,8 +970,10 @@ def project_3d_scene(
                 sum(v[1] for v in f.verts) / len(f.verts),
                 sum(v[2] for v in f.verts) / len(f.verts),
             )
-            if _dot3(wn, _sub3(cam_pos, fc)) <= 0.0:
+            to_cam = _sub3(cam_pos, fc)
+            if _dot3(wn, to_cam) <= 0.0:
                 continue
+            view_dir = _norm3(to_cam)
             cam_pts = [world_to_camera(v, basis) for v in f.verts]
             clipped = _clip_poly_near(cam_pts, _NEAR_Z)
             if len(clipped) < 3:
@@ -968,8 +989,8 @@ def project_3d_scene(
             if len(pts2) < 3:
                 continue
             avg_z = z_sum / len(pts2)
-            fill, stroke = _shade_face(f.color, wn, is_dark)
-            out_faces.append(ProjectedFace(pts2, fill, stroke, avg_z + f.depth_bias, alpha=f.alpha))
+            fill, stroke = _shade_face(f.color, wn, view_dir, spec["lighting"], is_dark)
+            out_faces.append(ProjectedFace(pts2, fill, stroke, avg_z + f.depth_bias, alpha=f.alpha, entity_key=entity_key))
             bbox = _update_bbox(bbox, pts2)
             if avg_z < best_z:
                 best_z = avg_z
@@ -985,7 +1006,7 @@ def project_3d_scene(
         sp = _project_world_poly(shadow_poly)
         if sp:
             shadows.append(sp)
-        bbox, best_z = _collect_faces(w_faces, faces_out)
+        bbox, best_z = _collect_faces(w_faces, faces_out, entity_key=("actor", actor["id"]))
 
         ring_r = 0.72 if actor.get("pose") == "lying" else 0.36
         ring_pts = _project_world_poly(
@@ -1021,7 +1042,7 @@ def project_3d_scene(
 
     for prop in spec["props"]:
         w_faces, floor_ring, label_anchor = build_prop_geometry(prop, is_dark)
-        bbox, best_z = _collect_faces(w_faces, faces_out)
+        bbox, best_z = _collect_faces(w_faces, faces_out, entity_key=("prop", prop["id"]))
         ring_2d = _project_world_poly(floor_ring) or []
         la_pr = project_camera_point(world_to_camera(label_anchor, basis), focal, sw, sh, _NEAR_Z)
         la_2d = _to_screen(la_pr[0], la_pr[1], frame_x, frame_y, frame_w, frame_h) if la_pr else None

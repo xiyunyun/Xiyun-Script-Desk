@@ -5,9 +5,10 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Callable, List, Optional
 
-from PySide6.QtCore import QSize, Qt, Signal
-from PySide6.QtGui import QDragEnterEvent, QDragLeaveEvent, QDragMoveEvent, QDropEvent
+from PySide6.QtCore import QMimeData, QPoint, QSize, Qt, Signal
+from PySide6.QtGui import QDrag, QDragEnterEvent, QDragLeaveEvent, QDragMoveEvent, QDropEvent, QMouseEvent, QPainter, QPixmap
 from PySide6.QtWidgets import (
+    QApplication,
     QDialog,
     QFileDialog,
     QFrame,
@@ -36,6 +37,8 @@ from ui.widgets.custom_dialogs import (
 )
 from ui.widgets.hover_button import HoverIconButton
 from ui.widgets.persistent_popup import PersistentMenu
+
+CHAR_DRAG_MIME = "application/x-xiyun-char-id"
 
 
 class ColorPickerDialog(BaseStyledDialog):
@@ -98,8 +101,10 @@ class CharacterItemWidget(QFrame):
         super().__init__(parent)
         self.character = character
         self._is_focused = is_focused
+        self._drag_start_pos: Optional[QPoint] = None
         self.setObjectName("CharacterCard")
         self.setProperty("focused", "true" if is_focused else "false")
+        self.setCursor(Qt.CursorShape.OpenHandCursor)
         self.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.customContextMenuRequested.connect(self._show_context_menu)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
@@ -259,6 +264,41 @@ class CharacterItemWidget(QFrame):
 
         PersistentMenu.show_at(self, self.mapToGlobal(pos), _populate, min_width=190)
 
+    def mousePressEvent(self, event: QMouseEvent) -> None:  # type: ignore[override]
+        if event.button() == Qt.MouseButton.LeftButton:
+            pos = event.position().toPoint()
+            hit = self.childAt(pos)
+            if hit is not self.focus_btn and hit is not self.add_btn:
+                self._drag_start_pos = pos
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event: QMouseEvent) -> None:  # type: ignore[override]
+        if self._drag_start_pos is None or not (event.buttons() & Qt.MouseButton.LeftButton):
+            return
+        if (event.position().toPoint() - self._drag_start_pos).manhattanLength() < QApplication.startDragDistance():
+            return
+        self._drag_start_pos = None
+        drag = QDrag(self)
+        mime = QMimeData()
+        mime.setData(CHAR_DRAG_MIME, self.character.id.encode("utf-8"))
+        drag.setMimeData(mime)
+        ghost = self.grab()
+        if not ghost.isNull():
+            pm = QPixmap(ghost.size())
+            pm.setDevicePixelRatio(ghost.devicePixelRatio())
+            pm.fill(Qt.GlobalColor.transparent)
+            painter = QPainter(pm)
+            painter.setOpacity(0.84)
+            painter.drawPixmap(0, 0, ghost)
+            painter.end()
+            drag.setPixmap(pm)
+            drag.setHotSpot(QPoint(20, max(10, self.height() // 2)))
+        drag.exec(Qt.DropAction.MoveAction)
+
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:  # type: ignore[override]
+        self._drag_start_pos = None
+        super().mouseReleaseEvent(event)
+
     def dispose(self) -> None:
         self.focus_btn.dispose()
         self.add_btn.dispose()
@@ -276,6 +316,7 @@ class CharacterSidebar(QFrame):
     character_color_changed = Signal(str, str)
     character_avatar_cropped = Signal(str, object, object)  # (char_id, QImage, Optional[Path])
     character_deleted = Signal(str)
+    characters_reordered = Signal(list)  # List[str] new char_id order
 
     def __init__(
         self,
@@ -380,6 +421,11 @@ class CharacterSidebar(QFrame):
         self.list_layout.setContentsMargins(0, 0, 2, 0)
         self.list_layout.setSpacing(5)
         self.list_layout.addStretch(1)
+
+        self._drop_indicator = QFrame(self.list_container)
+        self._drop_indicator.setObjectName("CharDropIndicator")
+        self._drop_indicator.setFixedHeight(2)
+        self._drop_indicator.hide()
 
         self.scroll_area.setWidget(self.list_container)
         body.addWidget(self.scroll_area, 1)
@@ -556,24 +602,81 @@ class CharacterSidebar(QFrame):
             tr("sidebar.drop_active" if active else "sidebar.drop_title")
         )
 
+    def _extract_dragged_char_id(self, event) -> Optional[str]:
+        mime = event.mimeData()
+        if mime and mime.hasFormat(CHAR_DRAG_MIME):
+            raw = bytes(mime.data(CHAR_DRAG_MIME)).decode("utf-8", errors="ignore").strip()
+            return raw or None
+        return None
+
+    def _compute_char_drop_index(self, sidebar_pos: QPoint) -> int:
+        if not self._cards:
+            return 0
+        pt_in_list = self.list_container.mapFrom(self, sidebar_pos)
+        for idx, card in enumerate(self._cards):
+            mid_y = card.y() + card.height() * 0.5
+            if pt_in_list.y() < mid_y:
+                return idx
+        return len(self._cards)
+
+    def _show_char_drop_indicator(self, drop_idx: int) -> None:
+        if not self._cards:
+            self._drop_indicator.hide()
+            return
+        if drop_idx <= 0:
+            iy = max(0, self._cards[0].y() - 3)
+        elif drop_idx >= len(self._cards):
+            last = self._cards[-1]
+            iy = last.y() + last.height() + 1
+        else:
+            prev_c = self._cards[drop_idx - 1]
+            cur_c = self._cards[drop_idx]
+            iy = int((prev_c.y() + prev_c.height() + cur_c.y()) * 0.5) - 1
+        self._drop_indicator.setGeometry(4, max(0, iy), max(12, self.list_container.width() - 8), 2)
+        self._drop_indicator.raise_()
+        self._drop_indicator.show()
+
     def dragEnterEvent(self, event: QDragEnterEvent) -> None:  # type: ignore[override]
-        if self._extract_image_paths(event):
+        if self._extract_dragged_char_id(event):
+            event.acceptProposedAction()
+            self._show_char_drop_indicator(self._compute_char_drop_index(event.position().toPoint()))
+        elif self._extract_image_paths(event):
             event.acceptProposedAction()
             self._set_drop_active(True)
         else:
             event.ignore()
 
     def dragMoveEvent(self, event: QDragMoveEvent) -> None:  # type: ignore[override]
-        if self._extract_image_paths(event):
+        if self._extract_dragged_char_id(event):
+            event.acceptProposedAction()
+            self._show_char_drop_indicator(self._compute_char_drop_index(event.position().toPoint()))
+        elif self._extract_image_paths(event):
             event.acceptProposedAction()
         else:
             event.ignore()
 
     def dragLeaveEvent(self, event: QDragLeaveEvent) -> None:  # type: ignore[override]
+        self._drop_indicator.hide()
         self._set_drop_active(False)
         event.accept()
 
     def dropEvent(self, event: QDropEvent) -> None:  # type: ignore[override]
+        drag_cid = self._extract_dragged_char_id(event)
+        self._drop_indicator.hide()
+        if drag_cid:
+            cur_ids = [c.id for c in self._characters]
+            if drag_cid in cur_ids:
+                old_idx = cur_ids.index(drag_cid)
+                drop_idx = self._compute_char_drop_index(event.position().toPoint())
+                new_ids = list(cur_ids)
+                new_ids.pop(old_idx)
+                insert_idx = drop_idx - 1 if drop_idx > old_idx else drop_idx
+                insert_idx = max(0, min(len(new_ids), insert_idx))
+                new_ids.insert(insert_idx, drag_cid)
+                if new_ids != cur_ids:
+                    self.characters_reordered.emit(new_ids)
+            event.acceptProposedAction()
+            return
         paths = self._extract_image_paths(event)
         self._set_drop_active(False)
         if paths:
@@ -592,6 +695,7 @@ class CharacterSidebar(QFrame):
         )
         self.drop_hint_label.setText(tr("sidebar.drop_hint"))
         self.footer_drop_label.setText(tr("sidebar.drop_title"))
+        self.scroll_area.setToolTip(tr("sidebar.drag_reorder_tip"))
         for card in self._cards:
             card.retranslate_ui()
 

@@ -68,6 +68,24 @@ ACTOR_EXPRESSION_KEYS: Tuple[str, ...] = (
 
 PROP_KIND_KEYS: Tuple[str, ...] = ("doorway", "window", "pillar", "wall", "table", "chair", "block")
 GUIDE_MODE_KEYS: Tuple[str, ...] = ("thirds", "center", "diagonal", "none")
+CAMERA_MOTION_KEYS: Tuple[str, ...] = (
+    "static",
+    "dolly_in",
+    "dolly_out",
+    "truck_left",
+    "truck_right",
+    "tilt_up",
+    "tilt_down",
+    "orbit",
+)
+LIGHTING_KEY_KEYS: Tuple[str, ...] = (
+    "front",
+    "side_left",
+    "side_right",
+    "backlight",
+    "top",
+    "soft",
+)
 
 MAX_ACTORS = 4
 MAX_PROPS = 4
@@ -657,6 +675,8 @@ def _build_preset_3d(template: str) -> Dict[str, Any]:
         "aspect_ratio": "16:9",
         "show_guides": True,
         "guide_mode": guide_mode,
+        "camera_motion": "static",
+        "lighting": "front",
         "camera": cam,
         "actors": actors,
         "props": props,
@@ -1050,6 +1070,12 @@ def normalize_spec(
                 props.append(_normalize_prop(item, idx))
 
     env = str(src.get("environment") if "environment" in src else (src.get("env") or "")).strip()
+    cam_motion = str(src.get("camera_motion") or src.get("motion") or "static").strip()
+    if cam_motion not in CAMERA_MOTION_KEYS:
+        cam_motion = "static"
+    lighting = str(src.get("lighting") or src.get("light") or "front").strip()
+    if lighting not in LIGHTING_KEY_KEYS:
+        lighting = "front"
 
     return {
         "version": 2,
@@ -1057,6 +1083,8 @@ def normalize_spec(
         "aspect_ratio": ar,
         "show_guides": show_guides,
         "guide_mode": guide_mode,
+        "camera_motion": cam_motion,
+        "lighting": lighting,
         "camera": camera,
         "actors": actors,
         "props": props,
@@ -1072,6 +1100,8 @@ def switch_spec_template(spec: Dict[str, Any], new_template: str) -> Dict[str, A
     fresh["aspect_ratio"] = cur["aspect_ratio"]
     fresh["show_guides"] = cur["show_guides"]
     fresh["environment"] = cur["environment"]
+    fresh["camera_motion"] = cur["camera_motion"]
+    fresh["lighting"] = cur["lighting"]
 
     old_actors = cur["actors"]
     new_actors = fresh["actors"]
@@ -1407,6 +1437,32 @@ def prop_kind_label(kind: str, lang: str) -> str:
     return table.get(kind, table["block"]).get(lang, kind)
 
 
+def camera_motion_label(key: str, lang: str = "zh") -> str:
+    table = {
+        "static": {"zh": "静止", "en": "Static", "ja": "固定"},
+        "dolly_in": {"zh": "慢推", "en": "Dolly In", "ja": "ドリーイン"},
+        "dolly_out": {"zh": "缓拉", "en": "Dolly Out", "ja": "ドリーアウト"},
+        "truck_left": {"zh": "左移", "en": "Truck Left", "ja": "左移動"},
+        "truck_right": {"zh": "右移", "en": "Truck Right", "ja": "右移動"},
+        "tilt_up": {"zh": "上摇", "en": "Tilt Up", "ja": "チルトアップ"},
+        "tilt_down": {"zh": "下摇", "en": "Tilt Down", "ja": "チルトダウン"},
+        "orbit": {"zh": "环绕", "en": "Orbit", "ja": "回り込み"},
+    }
+    return table.get(key, table["static"]).get(lang, key)
+
+
+def lighting_label(key: str, lang: str = "zh") -> str:
+    table = {
+        "front": {"zh": "顺光", "en": "Front Key", "ja": "順光"},
+        "side_left": {"zh": "左侧光", "en": "Left Side", "ja": "左サイド光"},
+        "side_right": {"zh": "右侧光", "en": "Right Side", "ja": "右サイド光"},
+        "backlight": {"zh": "逆光轮廓", "en": "Backlight", "ja": "逆光リム"},
+        "top": {"zh": "顶光", "en": "Top Light", "ja": "トップ光"},
+        "soft": {"zh": "柔光", "en": "Soft Light", "ja": "ソフト光"},
+    }
+    return table.get(key, table["front"]).get(lang, key)
+
+
 def _char_short_name(char_id: Optional[str], characters_map: Dict[str, Any], lang: str) -> str:
     char = characters_map.get(char_id) if char_id else None
     if char is not None:
@@ -1463,6 +1519,12 @@ def serialize_composition_for_ai(
                 f"ロール {m['roll_deg']:+.0f}°" if lang == "ja" else f"roll {m['roll_deg']:+.0f}°"
             )
         )
+    if spec["camera_motion"] != "static":
+        m_pfx = "运镜 " if lang == "zh" else ("カメラワーク " if lang == "ja" else "motion ")
+        lens_bits.append(m_pfx + camera_motion_label(spec["camera_motion"], lang))
+    if spec["lighting"] != "front":
+        l_pfx = "光位 " if lang == "zh" else ("ライティング " if lang == "ja" else "light ")
+        lens_bits.append(l_pfx + lighting_label(spec["lighting"], lang))
 
     clauses: List[str] = []
     for idx, (actor, am) in enumerate(zip(spec["actors"], m["actors"])):
@@ -1605,6 +1667,24 @@ _POS_ALIASES: Dict[str, str] = {
     "左侧": "left", "左": "left", "右侧": "right", "右": "right",
     "居中": "center", "中央": "center", "中": "center",
 }
+_MOTION_ALIASES: Dict[str, str] = {
+    "静止": "static", "固定": "static", "static": "static",
+    "慢推": "dolly_in", "推进": "dolly_in", "推镜": "dolly_in", "dolly in": "dolly_in", "dolly_in": "dolly_in", "ドリーイン": "dolly_in",
+    "缓拉": "dolly_out", "拉远": "dolly_out", "拉镜": "dolly_out", "dolly out": "dolly_out", "dolly_out": "dolly_out", "ドリーアウト": "dolly_out",
+    "左移": "truck_left", "向左平移": "truck_left", "truck left": "truck_left", "truck_left": "truck_left", "左移動": "truck_left",
+    "右移": "truck_right", "向右平移": "truck_right", "truck right": "truck_right", "truck_right": "truck_right", "右移動": "truck_right",
+    "上摇": "tilt_up", "向上摇": "tilt_up", "tilt up": "tilt_up", "tilt_up": "tilt_up", "チルトアップ": "tilt_up",
+    "下摇": "tilt_down", "向下摇": "tilt_down", "tilt down": "tilt_down", "tilt_down": "tilt_down", "チルトダウン": "tilt_down",
+    "环绕": "orbit", "绕拍": "orbit", "orbit": "orbit", "回り込み": "orbit",
+}
+_LIGHTING_ALIASES: Dict[str, str] = {
+    "顺光": "front", "正面光": "front", "front": "front", "順光": "front",
+    "左侧光": "side_left", "左光": "side_left", "side left": "side_left", "side_left": "side_left", "左サイド": "side_left",
+    "右侧光": "side_right", "右光": "side_right", "side right": "side_right", "side_right": "side_right", "右サイド": "side_right",
+    "逆光轮廓": "backlight", "逆光": "backlight", "轮廓光": "backlight", "backlight": "backlight", "逆光リム": "backlight",
+    "顶光": "top", "top": "top", "トップ": "top",
+    "柔光": "soft", "平光": "soft", "soft": "soft", "ソフト": "soft",
+}
 
 
 def _match_project_char_id(raw_name: Any, project: ScriptProject) -> Optional[str]:
@@ -1637,6 +1717,12 @@ def _parse_v2_directive(data: Dict[str, Any], project: ScriptProject) -> Dict[st
         spec["guide_mode"] = str(data["guide_mode"])
     if "env" in data or "environment" in data:
         spec["environment"] = str(data.get("environment") if "environment" in data else (data.get("env") or "")).strip()
+    if "motion" in data or "camera_motion" in data:
+        m_raw = data.get("camera_motion") if "camera_motion" in data else data.get("motion")
+        spec["camera_motion"] = _resolve_enum_alias(m_raw, _MOTION_ALIASES, CAMERA_MOTION_KEYS, "static")
+    if "light" in data or "lighting" in data:
+        l_raw = data.get("lighting") if "lighting" in data else data.get("light")
+        spec["lighting"] = _resolve_enum_alias(l_raw, _LIGHTING_ALIASES, LIGHTING_KEY_KEYS, "front")
 
     if isinstance(data.get("camera"), dict):
         spec["camera"] = _normalize_camera(data["camera"], spec["camera"])
@@ -1862,6 +1948,10 @@ def serialize_composition_directive(
         payload["show_guides"] = False
     if spec["guide_mode"] != _build_preset_3d(spec["template"])["guide_mode"]:
         payload["guide_mode"] = spec["guide_mode"]
+    if spec["camera_motion"] != "static":
+        payload["motion"] = spec["camera_motion"]
+    if spec["lighting"] != "front":
+        payload["light"] = spec["lighting"]
 
     for a in spec["actors"]:
         ao: Dict[str, Any] = {

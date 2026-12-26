@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from PySide6.QtCore import QEvent, QPoint, QRect, QRectF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QIcon, QKeySequence, QMouseEvent, QPainter, QPixmap, QShortcut, QWheelEvent
+from PySide6.QtGui import QColor, QIcon, QKeyEvent, QKeySequence, QMouseEvent, QPainter, QPixmap, QShortcut, QWheelEvent
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -35,8 +35,10 @@ from core.composition import (
     ACTOR_POSE_KEYS,
     ALL_COMPOSITION_TEMPLATES,
     ASPECT_RATIOS,
+    CAMERA_MOTION_KEYS,
     DEFAULT_SUB_POSE_BY_POSE,
     GUIDE_MODE_KEYS,
+    LIGHTING_KEY_KEYS,
     MAX_ACTORS,
     MAX_PROPS,
     PROP_KIND_KEYS,
@@ -83,6 +85,7 @@ class _Interactive3DViewfinder(QWidget):
     camera_changed = Signal()
     entity_moved = Signal()
     entity_selected = Signal(str, str)
+    selection_cleared = Signal()
     interaction_started = Signal()
     interaction_finished = Signal()
     about_to_wheel = Signal()
@@ -95,16 +98,30 @@ class _Interactive3DViewfinder(QWidget):
         self._selected: Optional[Tuple[str, str]] = None
         self._last_frame_rect = QRectF()
 
-        self._drag_mode: Optional[str] = None  # "orbit" | "pan" | "entity"
+        self._drag_mode: Optional[str] = None  # "orbit_pending" | "orbit" | "pan" | "entity"
+        self._tool_mode: str = "orbit"         # "orbit" (default) | "move"
         self._drag_entity: Optional[Tuple[str, str]] = None
         self._drag_plane_y = 0.0
         self._drag_offset_xz = (0.0, 0.0)
         self._hovered_entity: Optional[Tuple[str, str]] = None
+        self._press_pos = QPoint()
+        self._press_hit: Optional[Tuple[str, str]] = None
         self._last_pos = QPoint()
 
         self.setMouseTracking(True)
         self.setMinimumSize(360, 240)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+
+    def tool_mode(self) -> str:
+        return self._tool_mode
+
+    def set_tool_mode(self, mode: str) -> None:
+        self._tool_mode = "move" if mode == "move" else "orbit"
+        if self._drag_mode is None:
+            if self._hovered_entity:
+                self.setCursor(Qt.CursorShape.OpenHandCursor if self._tool_mode == "move" else Qt.CursorShape.PointingHandCursor)
+            else:
+                self.setCursor(Qt.CursorShape.ArrowCursor)
 
     def set_state(
         self,
@@ -149,7 +166,13 @@ class _Interactive3DViewfinder(QWidget):
 
         if event.button() == Qt.MouseButton.LeftButton:
             hit = hit_test_3d_scene(self._spec, self._last_frame_rect, event.position())
-            if hit is not None:
+            self._press_pos = pos
+            self._press_hit = hit
+            wants_entity_drag = (
+                self._tool_mode == "move"
+                or bool(event.modifiers() & Qt.KeyboardModifier.AltModifier)
+            )
+            if wants_entity_drag and hit is not None:
                 kind, eid = hit
                 ent = self._find_entity(kind, eid)
                 if ent is not None:
@@ -178,9 +201,8 @@ class _Interactive3DViewfinder(QWidget):
                     event.accept()
                     return
 
-            self._drag_mode = "orbit"
-            self.interaction_started.emit()
-            self.setCursor(Qt.CursorShape.ClosedHandCursor)
+            # Default "orbit" mode: wait 4px before orbiting so pure clicks cleanly select objects
+            self._drag_mode = "orbit_pending"
             event.accept()
             return
         super().mousePressEvent(event)
@@ -189,11 +211,25 @@ class _Interactive3DViewfinder(QWidget):
         pos = event.position().toPoint()
         if self._drag_mode is None:
             hit = hit_test_3d_scene(self._spec, self._last_frame_rect, event.position())
+            alt_held = bool(event.modifiers() & Qt.KeyboardModifier.AltModifier)
             if hit != self._hovered_entity:
                 self._hovered_entity = hit
-                self.setCursor(Qt.CursorShape.OpenHandCursor if hit else Qt.CursorShape.ArrowCursor)
+            if hit:
+                cur = Qt.CursorShape.OpenHandCursor if (self._tool_mode == "move" or alt_held) else Qt.CursorShape.PointingHandCursor
+            else:
+                cur = Qt.CursorShape.ArrowCursor
+            self.setCursor(cur)
             super().mouseMoveEvent(event)
             return
+
+        if self._drag_mode == "orbit_pending":
+            if (pos - self._press_pos).manhattanLength() < 4:
+                event.accept()
+                return
+            self._drag_mode = "orbit"
+            self.interaction_started.emit()
+            self.setCursor(Qt.CursorShape.ClosedHandCursor)
+            self._last_pos = self._press_pos
 
         dx = float(pos.x() - self._last_pos.x())
         dy = float(pos.y() - self._last_pos.y())
@@ -261,12 +297,27 @@ class _Interactive3DViewfinder(QWidget):
         event.accept()
 
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:  # type: ignore[override]
-        was_dragging = self._drag_mode is not None
+        mode = self._drag_mode
+        press_hit = self._press_hit
         self._drag_mode = None
         self._drag_entity = None
-        if was_dragging:
+        self._press_hit = None
+        if mode == "orbit_pending":
+            if press_hit is not None:
+                self._selected = press_hit
+                self.entity_selected.emit(press_hit[0], press_hit[1])
+                self.update()
+            elif self._selected is not None:
+                self._selected = None
+                self.selection_cleared.emit()
+                self.update()
+        elif mode is not None:
             self.interaction_finished.emit()
-        self.setCursor(Qt.CursorShape.OpenHandCursor if self._hovered_entity else Qt.CursorShape.ArrowCursor)
+        if self._hovered_entity:
+            alt_held = bool(event.modifiers() & Qt.KeyboardModifier.AltModifier)
+            self.setCursor(Qt.CursorShape.OpenHandCursor if (self._tool_mode == "move" or alt_held) else Qt.CursorShape.PointingHandCursor)
+        else:
+            self.setCursor(Qt.CursorShape.ArrowCursor)
         super().mouseReleaseEvent(event)
 
     def leaveEvent(self, event) -> None:  # type: ignore[override]
@@ -318,6 +369,7 @@ class _Interactive3DViewfinder(QWidget):
             lang=i18n.language,
             selected_entity=self._selected,
             is_dark=(theme_manager.theme == "dark"),
+            show_selection_hud=True,
         )
         painter.end()
 
@@ -461,6 +513,8 @@ class CompositionDeskWindow(QWidget):
     spec_cleared = Signal(str)
     backdrop_focus_changed = Signal(bool)
     expanded_changed = Signal(bool)
+    shot_navigated = Signal(str)
+    duration_updated = Signal(str)
 
     def __init__(
         self,
@@ -476,21 +530,33 @@ class CompositionDeskWindow(QWidget):
         self._spec: Dict[str, Any] = create_default_spec()
         self._selected: Optional[Tuple[str, str]] = ("actor", "a1")
         self._edited_blocks_this_session: set[str] = set()
-        self._undo_stack: List[Tuple[Dict[str, Any], Optional[Tuple[str, str]]]] = []
-        self._redo_stack: List[Tuple[Dict[str, Any], Optional[Tuple[str, str]]]] = []
-        self._gesture_snapshot: Optional[Tuple[Dict[str, Any], Optional[Tuple[str, str]]]] = None
+        self._undo_stack: List[Tuple[Dict[str, Any], Optional[Tuple[str, str]], float]] = []
+        self._redo_stack: List[Tuple[Dict[str, Any], Optional[Tuple[str, str]], float]] = []
+        self._gesture_snapshot: Optional[Tuple[Dict[str, Any], Optional[Tuple[str, str]], float]] = None
         self._coalesce_key: Optional[str] = None
         self._coalesce_timer = QTimer(self)
         self._coalesce_timer.setSingleShot(True)
         self._coalesce_timer.timeout.connect(self._end_coalesce)
         self._is_expanded = False
         self._normal_geometry: Optional[QRect] = None
+        self._normal_size: Optional[QSize] = None
+        self._normal_rel_offset: Optional[QPoint] = None
         self._drag_offset: Optional[QPoint] = None
+        self._parent_drag_offset: Optional[QPoint] = None
+        self._last_parent_pos: Optional[QPoint] = (
+            parent.geometry().topLeft() if parent is not None else None
+        )
+        self._syncing_parent_drag = False
+        self._header_press_global: Optional[QPoint] = None
+        self._header_press_frac_x: float = 0.5
         self._close_hovered = False
         self._syncing_ui = False
         self._positioned_once = False
         self._active_tab_key = "camera"
         self._scrub_fields: List[ScrubNumberField] = []
+
+        if parent is not None:
+            parent.installEventFilter(self)
 
         self._build_ui()
         self.resize(1000, 668)
@@ -553,6 +619,29 @@ class CompositionDeskWindow(QWidget):
         self._autosave_badge = QLabel(tr("comp_desk.autosaved"), self._header)
         self._autosave_badge.setObjectName("CompSavedBadge")
         h_lay.addWidget(self._autosave_badge, 0)
+
+        self._prev_shot_btn = QToolButton(self._header)
+        self._prev_shot_btn.setObjectName("CompHeaderIconBtn")
+        self._prev_shot_btn.setIconSize(QSize(13, 13))
+        self._prev_shot_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._prev_shot_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._prev_shot_btn.setToolTip(tr("comp_desk.prev_shot"))
+        self._prev_shot_btn.clicked.connect(lambda: self._navigate_shot(-1))
+        h_lay.addWidget(self._prev_shot_btn, 0)
+
+        self._shot_nav_lbl = QLabel("—", self._header)
+        self._shot_nav_lbl.setObjectName("CompNavBadge")
+        self._shot_nav_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        h_lay.addWidget(self._shot_nav_lbl, 0)
+
+        self._next_shot_btn = QToolButton(self._header)
+        self._next_shot_btn.setObjectName("CompHeaderIconBtn")
+        self._next_shot_btn.setIconSize(QSize(13, 13))
+        self._next_shot_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._next_shot_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._next_shot_btn.setToolTip(tr("comp_desk.next_shot"))
+        self._next_shot_btn.clicked.connect(lambda: self._navigate_shot(1))
+        h_lay.addWidget(self._next_shot_btn, 0)
 
         h_lay.addStretch(1)
 
@@ -629,7 +718,8 @@ class CompositionDeskWindow(QWidget):
         left.setSpacing(7)
 
         tb_row = QHBoxLayout()
-        tb_row.setSpacing(6)
+        tb_row.setSpacing(4)
+        self._tb_row = tb_row
 
         ar_track, ar_lay = _make_seg_track(body)
         ar_track.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
@@ -651,6 +741,17 @@ class CompositionDeskWindow(QWidget):
             self._lens_btns[mm] = b
         tb_row.addWidget(lens_track, 0)
 
+        tool_track, tool_lay = _make_seg_track(body)
+        tool_track.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+        self._tool_btns: Dict[str, QToolButton] = {}
+        for tkey in ("orbit", "move"):
+            tb_m = _make_track_btn(tr(f"comp_desk.tool_{tkey}"), tool_track, checked=(tkey == "orbit"), equal_ignore=False, min_h=21)
+            tb_m.setToolTip(tr(f"comp_desk.tool_{tkey}_tip"))
+            tb_m.clicked.connect(lambda _c=False, m=tkey: self._set_tool_mode(m))
+            tool_lay.addWidget(tb_m)
+            self._tool_btns[tkey] = tb_m
+        tb_row.addWidget(tool_track, 0)
+
         tb_row.addStretch(1)
         self._guides_chk = QCheckBox(tr("comp_desk.guides"), body)
         self._guides_chk.setChecked(True)
@@ -666,15 +767,12 @@ class CompositionDeskWindow(QWidget):
         self._viewfinder.camera_changed.connect(self._on_3d_camera_dragged)
         self._viewfinder.entity_moved.connect(self._on_3d_entity_moved)
         self._viewfinder.entity_selected.connect(self._on_entity_selected)
+        self._viewfinder.selection_cleared.connect(self._on_selection_cleared)
         self._viewfinder.interaction_started.connect(self._on_interaction_started)
         self._viewfinder.interaction_finished.connect(self._on_interaction_finished)
         self._viewfinder.about_to_wheel.connect(self._on_3d_about_to_wheel)
         vf_lay.addWidget(self._viewfinder, 1)
         left.addWidget(vf_frame, 1)
-
-        self._hint_lbl = QLabel(tr("comp_desk.hint_3d_nav"), body)
-        self._hint_lbl.setObjectName("CompHintLabel")
-        left.addWidget(self._hint_lbl)
 
         sum_box = QFrame(body)
         sum_box.setObjectName("CompSummaryBox")
@@ -718,6 +816,7 @@ class CompositionDeskWindow(QWidget):
         self._blocking_map = BlockingMapWidget(bm_frame)
         self._blocking_map.stage_changed.connect(self._on_blocking_map_changed)
         self._blocking_map.entity_selected.connect(self._on_entity_selected)
+        self._blocking_map.selection_cleared.connect(self._on_selection_cleared)
         self._blocking_map.interaction_started.connect(self._on_interaction_started)
         self._blocking_map.interaction_finished.connect(self._on_interaction_finished)
         bm_lay.addWidget(self._blocking_map)
@@ -778,12 +877,18 @@ class CompositionDeskWindow(QWidget):
 
         surf_lay.addWidget(body, 1)
 
-        grip_row = QHBoxLayout()
-        grip_row.setContentsMargins(0, 0, 2, 2)
-        grip_row.addStretch(1)
-        self._size_grip = QSizeGrip(self._surface)
-        grip_row.addWidget(self._size_grip, 0, Qt.AlignmentFlag.AlignBottom | Qt.AlignmentFlag.AlignRight)
-        surf_lay.addLayout(grip_row)
+        self._status_bar = QFrame(self._surface)
+        self._status_bar.setObjectName("CompDeskStatusBar")
+        self._status_bar.setProperty("expanded", "false")
+        sb_lay = QHBoxLayout(self._status_bar)
+        sb_lay.setContentsMargins(12, 3, 4, 3)
+        sb_lay.setSpacing(8)
+        self._hint_lbl = QLabel(tr("comp_desk.hint_3d_nav"), self._status_bar)
+        self._hint_lbl.setObjectName("CompHintLabel")
+        sb_lay.addWidget(self._hint_lbl, 1, Qt.AlignmentFlag.AlignVCenter)
+        self._size_grip = QSizeGrip(self._status_bar)
+        sb_lay.addWidget(self._size_grip, 0, Qt.AlignmentFlag.AlignBottom | Qt.AlignmentFlag.AlignRight)
+        surf_lay.addWidget(self._status_bar)
 
         outer.addWidget(self._surface)
         self._set_active_tab("camera")
@@ -872,6 +977,26 @@ class CompositionDeskWindow(QWidget):
         lens_row.addWidget(self._aim_btn, 0)
         lay.addLayout(lens_row)
 
+        # Duration + Inherit Previous Stage row
+        dur_row = QHBoxLayout()
+        dur_row.setSpacing(4)
+        self._nf_duration = self._reg_scrub(ScrubNumberField(tr("comp_desk.duration"), 0.0, 60.0, 0.0, step=0.5, sensitivity=0.04, unit="s", decimals=1, default_value=0.0, parent=page))
+        self._nf_duration.value_changed.connect(self._on_duration_field_changed)
+        dur_row.addWidget(self._nf_duration, 1)
+
+        self._inherit_btn = QToolButton(page)
+        self._inherit_btn.setObjectName("CompMiniBtn")
+        self._inherit_btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self._inherit_btn.setIconSize(QSize(12, 12))
+        self._inherit_btn.setText(tr("comp_desk.inherit_prev"))
+        self._inherit_btn.setToolTip(tr("comp_desk.inherit_prev_tip"))
+        self._inherit_btn.setMinimumHeight(theme_manager.scaled(24, 21))
+        self._inherit_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._inherit_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._inherit_btn.clicked.connect(self._on_inherit_prev_shot)
+        dur_row.addWidget(self._inherit_btn, 0)
+        lay.addLayout(dur_row)
+
         # Guide mode track
         gm_row = QHBoxLayout()
         gm_row.setSpacing(6)
@@ -888,6 +1013,58 @@ class CompositionDeskWindow(QWidget):
             self._guide_btns[gk] = b
         gm_row.addWidget(gm_track, 1)
         lay.addLayout(gm_row)
+
+        # Camera Motion 4x2 capsule grid
+        self._motion_lbl = QLabel(tr("comp_desk.cam.motion"), page)
+        self._motion_lbl.setObjectName("CompFieldLabel")
+        lay.addWidget(self._motion_lbl)
+        motion_grid = QGridLayout()
+        motion_grid.setContentsMargins(0, 0, 0, 0)
+        motion_grid.setHorizontalSpacing(4)
+        motion_grid.setVerticalSpacing(3)
+        for c in range(4):
+            motion_grid.setColumnStretch(c, 1)
+        self._motion_btns: Dict[str, QToolButton] = {}
+        for idx, mk in enumerate(CAMERA_MOTION_KEYS):
+            mb = QToolButton(page)
+            mb.setObjectName("CompExprPill")
+            mb.setText(tr(f"comp_desk.motion.{mk}"))
+            mb.setCheckable(True)
+            mb.setMinimumWidth(0)
+            mb.setMinimumHeight(theme_manager.scaled(22, 19))
+            mb.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+            mb.setCursor(Qt.CursorShape.PointingHandCursor)
+            mb.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            mb.clicked.connect(lambda _c=False, k=mk: self._set_camera_motion(k))
+            motion_grid.addWidget(mb, idx // 4, idx % 4)
+            self._motion_btns[mk] = mb
+        lay.addLayout(motion_grid)
+
+        # Key Light 3x2 capsule grid
+        self._light_lbl = QLabel(tr("comp_desk.cam.lighting"), page)
+        self._light_lbl.setObjectName("CompFieldLabel")
+        lay.addWidget(self._light_lbl)
+        light_grid = QGridLayout()
+        light_grid.setContentsMargins(0, 0, 0, 0)
+        light_grid.setHorizontalSpacing(4)
+        light_grid.setVerticalSpacing(3)
+        for c in range(3):
+            light_grid.setColumnStretch(c, 1)
+        self._light_btns: Dict[str, QToolButton] = {}
+        for idx, lk in enumerate(LIGHTING_KEY_KEYS):
+            lb = QToolButton(page)
+            lb.setObjectName("CompExprPill")
+            lb.setText(tr(f"comp_desk.light.{lk}"))
+            lb.setCheckable(True)
+            lb.setMinimumWidth(0)
+            lb.setMinimumHeight(theme_manager.scaled(22, 19))
+            lb.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+            lb.setCursor(Qt.CursorShape.PointingHandCursor)
+            lb.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            lb.clicked.connect(lambda _c=False, k=lk: self._set_lighting(k))
+            light_grid.addWidget(lb, idx // 3, idx % 3)
+            self._light_btns[lk] = lb
+        lay.addLayout(light_grid)
 
         self._env_lbl = QLabel(tr("comp_desk.env_label"), page)
         self._env_lbl.setObjectName("CompFieldLabel")
@@ -1258,8 +1435,7 @@ class CompositionDeskWindow(QWidget):
     def _rebuild_actor_strip(self) -> None:
         self._clear_strip(self._actor_strip)
         actors = self._spec.get("actors", [])
-        cur_actor = self._active_actor()
-        cur_id = cur_actor["id"] if cur_actor else None
+        cur_id = self._selected[1] if (self._selected and self._selected[0] == "actor") else None
         for idx, a in enumerate(actors):
             b = QToolButton(self._actors_page)
             b.setObjectName("CompActorPill")
@@ -1288,8 +1464,7 @@ class CompositionDeskWindow(QWidget):
     def _rebuild_prop_strip(self) -> None:
         self._clear_strip(self._prop_strip)
         props = self._spec.get("props", [])
-        cur_prop = self._active_prop()
-        cur_id = cur_prop["id"] if cur_prop else None
+        cur_id = self._selected[1] if (self._selected and self._selected[0] == "prop") else None
         for idx, p in enumerate(props):
             b = QToolButton(self._props_page)
             b.setObjectName("CompActorPill")
@@ -1329,10 +1504,14 @@ class CompositionDeskWindow(QWidget):
         self._coalesce_key = None
         self._coalesce_timer.stop()
         self._sync_undo_redo_btns()
+        self._sync_shot_nav()
         self._refresh_header_title()
         self._sync_controls_from_spec()
         self._set_active_tab("camera")
         self._sync_close_icon(False)
+        parent = self.parentWidget()
+        if parent is not None:
+            self._last_parent_pos = parent.geometry().topLeft()
         if self._is_expanded:
             self._positioned_once = True
             self._apply_expand_chrome()
@@ -1340,6 +1519,8 @@ class CompositionDeskWindow(QWidget):
         elif not self._positioned_once:
             self._positioned_once = True
             self._center_over_parent()
+        else:
+            self.move(self._clamp_compact_pos(self.pos()))
         self.show()
         self.raise_()
         self.activateWindow()
@@ -1355,13 +1536,50 @@ class CompositionDeskWindow(QWidget):
     def current_block_id(self) -> Optional[str]:
         return self._block.id if self._block is not None else None
 
+    def _clamp_compact_pos(self, pos: QPoint) -> QPoint:
+        parent = self.parentWidget()
+        if parent is None or not parent.isVisible():
+            return pos
+        pg = parent.geometry()
+        m = self._outer_layout.contentsMargins()
+        surf_w = self.width() - m.left() - m.right()
+        surf_h = self.height() - m.top() - m.bottom()
+        if surf_w >= pg.width():
+            x = pg.center().x() - self.width() // 2
+        else:
+            min_x = pg.left() - m.left()
+            max_x = pg.left() + pg.width() - self.width() + m.right()
+            x = max(min_x, min(max_x, pos.x()))
+        if surf_h >= pg.height():
+            y = pg.center().y() - self.height() // 2
+        else:
+            min_y = pg.top() - m.top()
+            max_y = pg.top() + pg.height() - self.height() + m.bottom()
+            y = max(min_y, min(max_y, pos.y()))
+        return QPoint(x, y)
+
+    def _sync_with_parent(self) -> None:
+        parent = self.parentWidget()
+        if parent is None or not parent.isVisible():
+            return
+        self._last_parent_pos = parent.geometry().topLeft()
+        if not self.isVisible():
+            return
+        if self._is_expanded:
+            self.setGeometry(self._compute_expanded_rect())
+        else:
+            self.move(self._clamp_compact_pos(self.pos()))
+
     def _center_over_parent(self) -> None:
         parent = self.parentWidget()
         if parent is None:
             return
-        pg = parent.frameGeometry()
+        pg = parent.geometry() if parent.isVisible() else parent.frameGeometry()
         x = pg.center().x() - self.width() // 2
         y = pg.center().y() - self.height() // 2
+        if parent.isVisible():
+            self.move(self._clamp_compact_pos(QPoint(x, y)))
+            return
         scr = parent.screen() or self.screen()
         if scr is not None:
             av = scr.availableGeometry()
@@ -1376,21 +1594,127 @@ class CompositionDeskWindow(QWidget):
         kind = tr(f"block.{self._block.type}")
         self._title_lbl.setText(tr("comp_desk.title_fmt", idx=self._block_idx_1based, kind=kind))
 
+    # ---- Shot Navigation & Inherit Previous Stage ----
+    def _shot_blocks(self) -> List[Tuple[int, ScriptBlock]]:
+        if self._project is None:
+            return []
+        return [
+            (idx + 1, blk)
+            for idx, blk in enumerate(self._project.blocks)
+            if blk.type in ("camera", "composition")
+        ]
+
+    def _find_prev_spec_shot(self) -> Optional[ScriptBlock]:
+        if self._block is None:
+            return None
+        shots = self._shot_blocks()
+        pos = next((i for i, (_ix, b) in enumerate(shots) if b.id == self._block.id), -1)
+        for i in range(pos - 1, -1, -1):
+            if shots[i][1].composition_spec is not None:
+                return shots[i][1]
+        return None
+
+    def _sync_shot_nav(self) -> None:
+        p = theme_manager.palette
+        shots = self._shot_blocks()
+        pos = (
+            next((i for i, (_ix, b) in enumerate(shots) if b.id == self._block.id), -1)
+            if self._block is not None
+            else -1
+        )
+        can_prev = pos > 0
+        can_next = 0 <= pos < (len(shots) - 1)
+        if pos >= 0:
+            self._shot_nav_lbl.setText(f"{pos + 1}/{len(shots)}")
+        else:
+            self._shot_nav_lbl.setText("—")
+        self._prev_shot_btn.setEnabled(can_prev)
+        self._next_shot_btn.setEnabled(can_next)
+        self._prev_shot_btn.setIcon(get_icon("chevron_left", p.text_primary if can_prev else p.text_muted, 13, self))
+        self._next_shot_btn.setIcon(get_icon("chevron_right", p.text_primary if can_next else p.text_muted, 13, self))
+        self._prev_shot_btn.setToolTip(tr("comp_desk.prev_shot"))
+        self._next_shot_btn.setToolTip(tr("comp_desk.next_shot"))
+        can_inherit = self._find_prev_spec_shot() is not None
+        self._inherit_btn.setEnabled(can_inherit)
+        self._inherit_btn.setIcon(get_icon("inherit_stage", p.text_secondary if can_inherit else p.text_muted, 12, self))
+
+    def _navigate_shot(self, delta: int) -> None:
+        if self._project is None or self._block is None:
+            return
+        shots = self._shot_blocks()
+        pos = next((i for i, (_ix, b) in enumerate(shots) if b.id == self._block.id), -1)
+        if pos < 0:
+            return
+        nxt = pos + int(delta)
+        if not (0 <= nxt < len(shots)):
+            return
+        idx_1based, blk = shots[nxt]
+        self.open_for_block(self._project, blk, idx_1based)
+        self.shot_navigated.emit(blk.id)
+
+    def _on_inherit_prev_shot(self) -> None:
+        prev = self._find_prev_spec_shot()
+        if prev is None or prev.composition_spec is None:
+            return
+        prev_spec = normalize_spec(prev.composition_spec, prev.composition_tag)
+        self._push_undo_snapshot()
+        self._spec["actors"] = copy.deepcopy(prev_spec["actors"])
+        self._spec["props"] = copy.deepcopy(prev_spec["props"])
+        self._spec["environment"] = prev_spec.get("environment", "")
+        self._spec["lighting"] = prev_spec.get("lighting", "front")
+        self._selected = self._validate_selected(self._selected)
+        self._sync_controls_from_spec()
+        self._persist_spec()
+
+    def _on_duration_field_changed(self, val: float) -> None:
+        if self._syncing_ui or self._block is None:
+            return
+        dur = round(max(0.0, min(60.0, float(val))), 1)
+        if abs(float(self._block.duration_sec or 0.0) - dur) < 1e-4:
+            return
+        bid = self._block.id
+        if bid not in self._edited_blocks_this_session:
+            self._edited_blocks_this_session.add(bid)
+            self.before_first_edit_for_block.emit(bid)
+        self._block.duration_sec = dur
+        self.duration_updated.emit(bid)
+
+    def _set_camera_motion(self, motion: str) -> None:
+        if self._spec.get("camera_motion", "static") == motion:
+            return
+        self._push_undo_snapshot()
+        self._spec["camera_motion"] = motion
+        for k, b in self._motion_btns.items():
+            b.setChecked(k == motion)
+        self._refresh_views()
+        self._persist_spec()
+
+    def _set_lighting(self, lighting: str) -> None:
+        if self._spec.get("lighting", "front") == lighting:
+            return
+        self._push_undo_snapshot()
+        self._spec["lighting"] = lighting
+        for k, b in self._light_btns.items():
+            b.setChecked(k == lighting)
+        self._refresh_views()
+        self._persist_spec()
+
     # ---- Undo / Redo Engine (coalesced drags, wheel & typing) ----
-    def _capture_snapshot(self) -> Tuple[Dict[str, Any], Optional[Tuple[str, str]]]:
-        return (copy.deepcopy(self._spec), self._selected)
+    def _capture_snapshot(self) -> Tuple[Dict[str, Any], Optional[Tuple[str, str]], float]:
+        dur = round(float(self._block.duration_sec or 0.0), 1) if self._block is not None else 0.0
+        return (copy.deepcopy(self._spec), self._selected, dur)
 
     def _end_coalesce(self) -> None:
         self._coalesce_key = None
 
     def _push_undo_snapshot(
         self,
-        snap: Optional[Tuple[Dict[str, Any], Optional[Tuple[str, str]]]] = None,
+        snap: Optional[Tuple[Dict[str, Any], Optional[Tuple[str, str]], float]] = None,
     ) -> None:
         self._coalesce_timer.stop()
         self._coalesce_key = None
         entry = snap if snap is not None else self._capture_snapshot()
-        if self._undo_stack and self._undo_stack[-1][0] == entry[0]:
+        if self._undo_stack and self._undo_stack[-1][0] == entry[0] and abs(self._undo_stack[-1][2] - entry[2]) < 1e-4:
             return
         self._undo_stack.append(entry)
         if len(self._undo_stack) > 60:
@@ -1401,7 +1725,7 @@ class CompositionDeskWindow(QWidget):
     def _begin_coalesced_edit(self, key: str) -> None:
         if self._coalesce_key != key:
             entry = self._capture_snapshot()
-            if not self._undo_stack or self._undo_stack[-1][0] != entry[0]:
+            if not self._undo_stack or self._undo_stack[-1][0] != entry[0] or abs(self._undo_stack[-1][2] - entry[2]) >= 1e-4:
                 self._undo_stack.append(entry)
                 if len(self._undo_stack) > 60:
                     self._undo_stack = self._undo_stack[-60:]
@@ -1417,7 +1741,8 @@ class CompositionDeskWindow(QWidget):
         if self._gesture_snapshot is not None:
             snap = self._gesture_snapshot
             self._gesture_snapshot = None
-            if snap[0] != self._spec:
+            cur_dur = round(float(self._block.duration_sec or 0.0), 1) if self._block is not None else 0.0
+            if snap[0] != self._spec or abs(snap[2] - cur_dur) >= 1e-4:
                 self._push_undo_snapshot(snap)
 
     def _on_3d_about_to_wheel(self) -> None:
@@ -1427,12 +1752,13 @@ class CompositionDeskWindow(QWidget):
         self,
         sel: Optional[Tuple[str, str]],
     ) -> Optional[Tuple[str, str]]:
-        if sel is not None:
-            kind, eid = sel
-            if kind == "actor" and any(a["id"] == eid for a in self._spec.get("actors", [])):
-                return sel
-            if kind == "prop" and any(p["id"] == eid for p in self._spec.get("props", [])):
-                return sel
+        if sel is None:
+            return None
+        kind, eid = sel
+        if kind == "actor" and any(a["id"] == eid for a in self._spec.get("actors", [])):
+            return sel
+        if kind == "prop" and any(p["id"] == eid for p in self._spec.get("props", [])):
+            return sel
         actors = self._spec.get("actors", [])
         return ("actor", actors[0]["id"]) if actors else None
 
@@ -1457,11 +1783,17 @@ class CompositionDeskWindow(QWidget):
         if not self._undo_stack:
             return
         self._redo_stack.append(self._capture_snapshot())
-        prev_spec, prev_sel = self._undo_stack.pop()
+        prev_spec, prev_sel, prev_dur = self._undo_stack.pop()
         self._spec = prev_spec
         self._selected = self._validate_selected(prev_sel)
+        dur_changed = False
+        if self._block is not None and abs(float(self._block.duration_sec or 0.0) - prev_dur) >= 1e-4:
+            self._block.duration_sec = prev_dur
+            dur_changed = True
         self._sync_controls_from_spec()
         self._persist_spec()
+        if dur_changed and self._block is not None:
+            self.duration_updated.emit(self._block.id)
         self._sync_undo_redo_btns()
 
     def _redo(self) -> None:
@@ -1471,11 +1803,17 @@ class CompositionDeskWindow(QWidget):
         if not self._redo_stack:
             return
         self._undo_stack.append(self._capture_snapshot())
-        next_spec, next_sel = self._redo_stack.pop()
+        next_spec, next_sel, next_dur = self._redo_stack.pop()
         self._spec = next_spec
         self._selected = self._validate_selected(next_sel)
+        dur_changed = False
+        if self._block is not None and abs(float(self._block.duration_sec or 0.0) - next_dur) >= 1e-4:
+            self._block.duration_sec = next_dur
+            dur_changed = True
         self._sync_controls_from_spec()
         self._persist_spec()
+        if dur_changed and self._block is not None:
+            self.duration_updated.emit(self._block.id)
         self._sync_undo_redo_btns()
 
     def _sync_undo_redo_btns(self) -> None:
@@ -1518,7 +1856,7 @@ class CompositionDeskWindow(QWidget):
         else:
             self._outer_layout.setContentsMargins(18, 14, 18, 20)
         prop_val = "true" if self._is_expanded else "false"
-        for w in (self._surface, self._header):
+        for w in (self._surface, self._header, self._status_bar):
             w.setProperty("expanded", prop_val)
             st = w.style()
             if st is not None:
@@ -1530,6 +1868,7 @@ class CompositionDeskWindow(QWidget):
 
     def set_expanded(self, expanded: bool, emit_signal: bool = True) -> None:
         target = bool(expanded)
+        parent = self.parentWidget()
         if target == self._is_expanded:
             if target and self.isVisible():
                 self.setGeometry(self._compute_expanded_rect())
@@ -1537,17 +1876,30 @@ class CompositionDeskWindow(QWidget):
         if target:
             if self.isVisible() or self._positioned_once:
                 self._normal_geometry = QRect(self.geometry())
+                self._normal_size = QSize(self.size())
+                if parent is not None and parent.isVisible():
+                    self._normal_rel_offset = self.pos() - parent.geometry().topLeft()
             self._is_expanded = True
             self._apply_expand_chrome()
-            if self.isVisible() or (self.parentWidget() is not None and self.parentWidget().isVisible()):
+            if self.isVisible() or (parent is not None and parent.isVisible()):
                 self.setGeometry(self._compute_expanded_rect())
         else:
             self._is_expanded = False
             self._apply_expand_chrome()
-            if self._normal_geometry is not None and self._normal_geometry.isValid():
-                self.setGeometry(self._normal_geometry)
+            if self._normal_size is not None and self._normal_size.isValid():
+                self.resize(self._normal_size)
+            elif self._normal_geometry is not None and self._normal_geometry.isValid():
+                self.resize(self._normal_geometry.size())
             else:
                 self.resize(1000, 668)
+            if parent is not None and parent.isVisible():
+                if self._normal_rel_offset is not None:
+                    self.move(self._clamp_compact_pos(parent.geometry().topLeft() + self._normal_rel_offset))
+                else:
+                    self._center_over_parent()
+            elif self._normal_geometry is not None and self._normal_geometry.isValid():
+                self.setGeometry(self._normal_geometry)
+            else:
                 self._center_over_parent()
         if emit_signal:
             self.expanded_changed.emit(self._is_expanded)
@@ -1577,6 +1929,7 @@ class CompositionDeskWindow(QWidget):
         self._nf_cam_yaw.set_value(bp["yaw_deg"])
         self._nf_cam_roll.set_value(bp["roll_deg"])
         self._nf_cam_focal.set_value(bp["focal_mm"])
+        self._nf_duration.set_value(float(self._block.duration_sec or 0.0) if self._block is not None else 0.0)
         for mm, b in self._lens_btns.items():
             b.setChecked(int(round(bp["focal_mm"])) == mm)
 
@@ -1608,6 +1961,12 @@ class CompositionDeskWindow(QWidget):
                 btn.setChecked(self._spec["template"] == tmpl)
             for gk, btn in self._guide_btns.items():
                 btn.setChecked(self._spec["guide_mode"] == gk)
+            cur_motion = self._spec.get("camera_motion", "static")
+            for mk, btn in self._motion_btns.items():
+                btn.setChecked(cur_motion == mk)
+            cur_light = self._spec.get("lighting", "front")
+            for lk, btn in self._light_btns.items():
+                btn.setChecked(cur_light == lk)
             self._env_edit.setText(self._spec.get("environment", ""))
 
             # Actor tab
@@ -1673,6 +2032,12 @@ class CompositionDeskWindow(QWidget):
             self._set_active_tab("actors")
         elif kind == "prop" and self._active_tab_key != "props":
             self._set_active_tab("props")
+        self._sync_controls_from_spec()
+
+    def _on_selection_cleared(self) -> None:
+        if self._selected is None:
+            return
+        self._selected = None
         self._sync_controls_from_spec()
 
     def _set_aspect_ratio(self, ar: str) -> None:
@@ -2115,9 +2480,96 @@ class CompositionDeskWindow(QWidget):
         self.backdrop_focus_changed.emit(False)
         super().hideEvent(event)
 
+    def keyPressEvent(self, event: QKeyEvent) -> None:  # type: ignore[override]
+        fw = QApplication.focusWidget()
+        if event.modifiers() == Qt.KeyboardModifier.NoModifier and event.key() == Qt.Key.Key_Escape:
+            if isinstance(fw, QLineEdit):
+                if fw.objectName() == "CompScrubEdit":
+                    super().keyPressEvent(event)
+                    return
+                fw.clearFocus()
+            if self._viewfinder.tool_mode() == "move":
+                self._set_tool_mode("orbit")
+                if self._selected is not None:
+                    self._on_selection_cleared()
+                event.accept()
+                return
+            if self._selected is not None:
+                self._on_selection_cleared()
+                event.accept()
+                return
+        if isinstance(fw, QLineEdit):
+            super().keyPressEvent(event)
+            return
+        if event.modifiers() == Qt.KeyboardModifier.NoModifier:
+            k = event.key()
+            if k == Qt.Key.Key_1:
+                self._set_active_tab("camera")
+                event.accept()
+                return
+            if k == Qt.Key.Key_2:
+                self._set_active_tab("actors")
+                event.accept()
+                return
+            if k == Qt.Key.Key_3:
+                self._set_active_tab("props")
+                event.accept()
+                return
+            if k == Qt.Key.Key_F:
+                self._on_aim_active_actor()
+                event.accept()
+                return
+            if k == Qt.Key.Key_R:
+                self._on_reset_view()
+                event.accept()
+                return
+            if k == Qt.Key.Key_G:
+                nxt_mode = "orbit" if self._viewfinder.tool_mode() == "move" else "move"
+                self._set_tool_mode(nxt_mode)
+                event.accept()
+                return
+            if k in (Qt.Key.Key_BracketLeft, Qt.Key.Key_Left):
+                self._navigate_shot(-1)
+                event.accept()
+                return
+            if k in (Qt.Key.Key_BracketRight, Qt.Key.Key_Right):
+                self._navigate_shot(1)
+                event.accept()
+                return
+        super().keyPressEvent(event)
+
+    def _set_tool_mode(self, mode: str) -> None:
+        eff = "move" if mode == "move" else "orbit"
+        self._viewfinder.set_tool_mode(eff)
+        for k, b in self._tool_btns.items():
+            b.setChecked(k == eff)
+        self._hint_lbl.setText(tr("comp_desk.hint_3d_move" if eff == "move" else "comp_desk.hint_3d_nav"))
+
     def eventFilter(self, watched, event) -> bool:  # type: ignore[override]
         etype = event.type()
-        if watched is self._inspector_scroll.viewport() and etype == QEvent.Type.Resize:
+        parent = self.parentWidget()
+        if parent is not None and watched is parent:
+            if etype == QEvent.Type.Move:
+                new_pos = parent.geometry().topLeft()
+                if self.isVisible() and not self._syncing_parent_drag:
+                    if self._is_expanded:
+                        self.setGeometry(self._compute_expanded_rect())
+                    elif self._last_parent_pos is not None:
+                        delta = new_pos - self._last_parent_pos
+                        self.move(self._clamp_compact_pos(self.pos() + delta))
+                    else:
+                        self.move(self._clamp_compact_pos(self.pos()))
+                self._last_parent_pos = new_pos
+            elif etype == QEvent.Type.Resize:
+                self._last_parent_pos = parent.geometry().topLeft()
+                if self.isVisible() and not self._syncing_parent_drag:
+                    self._sync_with_parent()
+            elif etype == QEvent.Type.WindowStateChange:
+                self._last_parent_pos = parent.geometry().topLeft()
+                if self.isVisible() and not self._syncing_parent_drag:
+                    self._sync_with_parent()
+                    QTimer.singleShot(0, self._sync_with_parent)
+        elif watched is self._inspector_scroll.viewport() and etype == QEvent.Type.Resize:
             self._sync_inspector_width()
         elif watched is self and etype == QEvent.Type.WindowDeactivate:
             self._sync_close_icon(False)
@@ -2132,20 +2584,70 @@ class CompositionDeskWindow(QWidget):
         elif watched in (self._header, self._title_lbl):
             if etype == QEvent.Type.MouseButtonDblClick and isinstance(event, QMouseEvent):
                 if event.button() == Qt.MouseButton.LeftButton:
+                    self._header_press_global = None
+                    self._drag_offset = None
+                    self._parent_drag_offset = None
                     self._toggle_expand_window()
                     return True
             elif etype == QEvent.Type.MouseButtonPress and isinstance(event, QMouseEvent):
                 if event.button() == Qt.MouseButton.LeftButton:
-                    if self._is_expanded:
+                    gpos = event.globalPosition().toPoint()
+                    if self._is_expanded and parent is not None:
+                        self._header_press_global = gpos
+                        local_x = float(self.mapFromGlobal(gpos).x())
+                        self._header_press_frac_x = max(0.12, min(0.88, local_x / max(1.0, float(self.width()))))
+                        self._parent_drag_offset = (
+                            None if parent.isMaximized() else (gpos - parent.frameGeometry().topLeft())
+                        )
                         return True
-                    self._drag_offset = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
+                    self._drag_offset = gpos - self.frameGeometry().topLeft()
                     return True
             elif etype == QEvent.Type.MouseMove and isinstance(event, QMouseEvent):
-                if not self._is_expanded and self._drag_offset is not None and (event.buttons() & Qt.MouseButton.LeftButton):
-                    self.move(event.globalPosition().toPoint() - self._drag_offset)
-                    return True
+                if event.buttons() & Qt.MouseButton.LeftButton:
+                    gpos = event.globalPosition().toPoint()
+                    if self._is_expanded and parent is not None:
+                        if parent.isMaximized():
+                            if (
+                                self._header_press_global is not None
+                                and (gpos - self._header_press_global).manhattanLength() >= 6
+                            ):
+                                self._syncing_parent_drag = True
+                                try:
+                                    ng = parent.normalGeometry()
+                                    parent.showNormal()
+                                    pw = ng.width() if (ng.isValid() and ng.width() > 200) else parent.width()
+                                    nx = int(gpos.x() - pw * self._header_press_frac_x)
+                                    ny = gpos.y() - 22
+                                    scr = self.screen() or parent.screen() or QApplication.primaryScreen()
+                                    if scr is not None:
+                                        av = scr.availableGeometry()
+                                        ny = max(av.top(), min(av.bottom() - 60, ny))
+                                    parent.move(nx, ny)
+                                    self._last_parent_pos = parent.geometry().topLeft()
+                                    self._parent_drag_offset = gpos - parent.frameGeometry().topLeft()
+                                    self.setGeometry(self._compute_expanded_rect())
+                                    self._header_press_global = None
+                                finally:
+                                    self._syncing_parent_drag = False
+                                QTimer.singleShot(0, self._sync_with_parent)
+                            return True
+                        if self._parent_drag_offset is not None:
+                            self._syncing_parent_drag = True
+                            try:
+                                parent.move(gpos - self._parent_drag_offset)
+                                self._last_parent_pos = parent.geometry().topLeft()
+                                self.setGeometry(self._compute_expanded_rect())
+                            finally:
+                                self._syncing_parent_drag = False
+                            return True
+                        return True
+                    if not self._is_expanded and self._drag_offset is not None:
+                        self.move(self._clamp_compact_pos(gpos - self._drag_offset))
+                        return True
             elif etype == QEvent.Type.MouseButtonRelease:
                 self._drag_offset = None
+                self._parent_drag_offset = None
+                self._header_press_global = None
                 return True
         return super().eventFilter(watched, event)
 
@@ -2156,7 +2658,12 @@ class CompositionDeskWindow(QWidget):
         self._export_btn.setText(tr("comp_desk.export_png"))
         self._clear_btn.setText(tr("comp_desk.clear"))
         self._guides_chk.setText(tr("comp_desk.guides"))
-        self._hint_lbl.setText(tr("comp_desk.hint_3d_nav"))
+        for tk, tb in self._tool_btns.items():
+            tb.setText(tr(f"comp_desk.tool_{tk}"))
+            tb.setToolTip(tr(f"comp_desk.tool_{tk}_tip"))
+        self._hint_lbl.setText(
+            tr("comp_desk.hint_3d_move" if self._viewfinder.tool_mode() == "move" else "comp_desk.hint_3d_nav")
+        )
         self._sum_title.setText(tr("comp_desk.summary_title"))
         self._bm_title.setText(tr("comp_desk.blocking_title"))
         self._bm_tip.setText(tr("comp_desk.blocking_hint"))
@@ -2170,8 +2677,18 @@ class CompositionDeskWindow(QWidget):
         self._nf_cam_yaw.set_label(tr("comp_desk.cam.yaw"))
         self._nf_cam_roll.set_label(tr("comp_desk.cam.roll"))
         self._nf_cam_focal.set_label(tr("comp_desk.cam.focal"))
+        self._nf_duration.set_label(tr("comp_desk.duration"))
+        self._inherit_btn.setText(tr("comp_desk.inherit_prev"))
+        self._inherit_btn.setToolTip(tr("comp_desk.inherit_prev_tip"))
         self._aim_btn.setText(tr("comp_desk.aim_actor"))
         self._gm_lbl.setText(tr("comp_desk.cam.guide_mode"))
+        self._motion_lbl.setText(tr("comp_desk.cam.motion"))
+        self._light_lbl.setText(tr("comp_desk.cam.lighting"))
+        for mk, mb in self._motion_btns.items():
+            mb.setText(tr(f"comp_desk.motion.{mk}"))
+        for lk, lb in self._light_btns.items():
+            lb.setText(tr(f"comp_desk.light.{lk}"))
+        self._sync_shot_nav()
         self._env_lbl.setText(tr("comp_desk.env_label"))
         self._env_edit.setPlaceholderText(tr("comp_desk.env_placeholder"))
         self._actor_pos_lbl.setText(tr("comp_desk.actor.pos_group"))
@@ -2239,28 +2756,37 @@ class CompositionDeskWindow(QWidget):
             btn.setMinimumHeight(min_seg_h)
         for btn in self.findChildren(QToolButton, "CompExprPill"):
             btn.setMinimumHeight(min_expr_h)
-        for btn in (self._undo_btn, self._redo_btn, self._expand_btn):
+        for btn in (self._undo_btn, self._redo_btn, self._expand_btn, self._prev_shot_btn, self._next_shot_btn):
             btn.setFixedSize(hdr_btn_sz, hdr_btn_sz)
         self._aim_btn.setMinimumHeight(s(24, 21))
+        self._inherit_btn.setMinimumHeight(s(24, 21))
 
-        bar_font = max(9.5, min(11.5, 10.5 * theme_manager.scale))
-        bar_pad_x = max(3, min(6, s(5, 3)))
-        bar_pad_y = max(1, min(3, s(2, 1)))
-        for btn in list(self._ar_btns.values()) + list(self._lens_btns.values()):
+        bar_font = max(9.0, min(10.8, 10.2 * theme_manager.scale))
+        bar_pad_x = 3 if theme_manager.scale >= 1.25 else max(3, min(5, s(5, 3)))
+        bar_pad_y = max(1, min(2, s(2, 1)))
+        self._tb_row.setSpacing(3 if theme_manager.scale >= 1.25 else 5)
+        from PySide6.QtGui import QFont as _QFont, QFontMetrics as _QFontMetrics
+        _bf = _QFont()
+        _bf.setFamilies(["Microsoft YaHei UI", "Yu Gothic UI", "Segoe UI"])
+        _bf.setPixelSize(int(round(bar_font)))
+        _bf.setWeight(_QFont.Weight.DemiBold)
+        _bfm = _QFontMetrics(_bf)
+        for btn in list(self._ar_btns.values()) + list(self._lens_btns.values()) + list(self._tool_btns.values()):
             btn.setStyleSheet(
                 f"QToolButton {{ padding: {bar_pad_y}px {bar_pad_x}px; font-size: {bar_font:.1f}px; }}"
             )
             btn.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
             btn.setMinimumWidth(
-                btn.fontMetrics().horizontalAdvance(btn.text())
+                _bfm.horizontalAdvance(btn.text())
                 + bar_pad_x * 2
-                + (8 if ":" in btn.text() and "." in btn.text() else 4)
+                + (6 if ":" in btn.text() and "." in btn.text() else 4)
             )
             btn.updateGeometry()
         self._bm_tip.setStyleSheet(f"font-size: {min(10.5, 10.0 * theme_manager.scale):.1f}px;")
 
         self._icon_lbl.setPixmap(get_icon("composition", p.comp_tag_text, 16, self).pixmap(QSize(16, 16)))
         self._sync_undo_redo_btns()
+        self._sync_shot_nav()
         self._sync_expand_icon()
         self._sync_close_icon(self.isVisible() and self._close_btn.underMouse())
         self._sync_controls_from_spec()
@@ -2275,6 +2801,12 @@ class CompositionDeskWindow(QWidget):
         super().closeEvent(event)
 
     def dispose(self) -> None:
+        parent = self.parentWidget()
+        if parent is not None:
+            try:
+                parent.removeEventFilter(self)
+            except RuntimeError:
+                pass
         for sig, slot in (
             (i18n.language_changed, self.retranslate_ui),
             (theme_manager.theme_changed, self.apply_theme),

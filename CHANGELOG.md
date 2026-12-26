@@ -2,6 +2,19 @@
 
 All notable changes to **XiyunScriptDesk（熙云剧本台）** will be documented in this file.
 
+## [1.7.0] - 2026-12-26
+
+### Added
+- **Composition Desk Shot Navigation, Inherit Stage & Shortcuts**: Added `‹ 2/6 ›` shot-to-shot navigation (`←` / `→`, `[` / `]`), **Inherit Previous Stage** (`沿用上镜布景`, copying actors, props, environment & lighting while preserving current camera), a Blender-style bottom-left shortcut status bar (`#CompDeskStatusBar`), and single-key shortcuts (`1` / `2` / `3` tabs, `F` aim actor, `R` reset view, `G` toggle move mode, `Esc` deselect / exit move mode).
+- **8 Camera Motions & 6 Studio Key Lightings**: Added `static`, `dolly_in`, `dolly_out`, `truck_left`, `truck_right`, `tilt_up`, `tilt_down`, and `orbit` camera motions plus `front`, `left_key`, `right_key`, `top`, `backlight` (with rim highlight), and `low_key` studio lighting profiles with live 3D shading, top-right HUD badge, top-down blocking map motion arrows, and compact `[构图台]` / AI summary output.
+- **Storyboard Overview & PNG Sheet Export (`分镜表`)**: Added frameless `StoryboardDialog` with scene filtering, 3/4 column layout toggle, optional caption display, direct `3D 构图` jump, frosted-glass backdrop blur, and 2400px multi-column storyboard PNG sheet export with **Open Folder**.
+- **Shot Duration Planning (`duration_sec`)**: Added duration pills on `camera` / `composition` cards, a `ScrubNumberField` inside the Composition Desk (covered by internal Undo/Redo), scene header and bottom status bar total durations, and lossless `.xiyun.md` round-trip serialization.
+- **Character Sidebar Drag-and-Drop Reordering**: Drag character cards to reorder the cast list (preserving external Explorer image-file drop) with single-step `Ctrl+Z` undo.
+
+### Improved
+- **`View / Move` Dual Mode & Selection Clarity in Composition Desk**: Default Left-drag orbits the camera even when starting over an actor or prop (preventing accidental model drags); pure click selects; `Alt+Left-drag` or `G` moves entities on the floor. Clicking empty space in either the 3D viewfinder or top-down blocking map—or pressing `Esc`—clears the selection highlight cleanly and preserves empty selection across Undo/Redo. Added a Blender-style 3D amber silhouette outline and a top-left Selection / Bound Character Card HUD.
+- **Locked Frame Coupling & Preview Backdrop Blur**: Expanded Composition Desk stays locked 1:1 to `MainWindow` and dragging its title bar moves `MainWindow` and the desk together (auto-restoring a maximized `MainWindow` while remaining flush); compact mode tracks `MainWindow` moves and stays clamped inside its boundary. Added frosted-glass backdrop blur behind `CompositionPreviewDialog` with seamless handoff to `CompositionDeskWindow`.
+
 ## [1.6.0] - 2026-12-25
 
 ### Added

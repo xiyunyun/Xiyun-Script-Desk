@@ -228,10 +228,27 @@ class _SceneGroupCard(QFrame):
             self.style().polish(self)
         self._update_quick_add_visibility()
 
-    def update_meta(self, visible_count: int, total_count: int, dialogue_only: bool) -> None:
+    def update_meta(
+        self,
+        visible_count: int,
+        total_count: int,
+        dialogue_only: bool,
+        shot_count: int = 0,
+        total_duration_sec: float = 0.0,
+    ) -> None:
         self._dialogue_only = dialogue_only
         shown = visible_count if dialogue_only else total_count
-        self.count_lbl.setText(tr("scene.block_count", count=shown))
+        if total_duration_sec > 0.0 and not dialogue_only:
+            dur_txt = (
+                f"{int(round(total_duration_sec))}s"
+                if abs(total_duration_sec - round(total_duration_sec)) < 1e-4
+                else f"{total_duration_sec:.1f}s"
+            )
+            self.count_lbl.setText(
+                tr("scene.block_count_dur", count=shown, shots=shot_count, dur=dur_txt)
+            )
+        else:
+            self.count_lbl.setText(tr("scene.block_count", count=shown))
         self.empty_lbl.setVisible(total_count == 0 and not dialogue_only and not self._collapsed)
         self._update_quick_add_visibility()
 

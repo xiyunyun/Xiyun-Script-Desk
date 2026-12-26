@@ -46,6 +46,7 @@ from ui.theme import get_character_color, theme_manager
 from ui.widgets.auto_text_edit import AutoTextEdit
 from ui.widgets.avatar_label import AvatarLabel, render_avatar_pixmap
 from ui.widgets.composition_thumb import CompositionPreviewDialog, CompositionThumbWidget
+from ui.widgets.custom_dialogs import StyledInputDialog
 from ui.widgets.find_replace_bar import raw_span_to_doc_span
 from ui.widgets.hover_button import HoverIconButton
 from ui.widgets.persistent_popup import PersistentMenu
@@ -246,6 +247,7 @@ class BlockCard(QFrame):
     move_down_requested = Signal(str)
     insert_after_requested = Signal(str, str)
     composition_edit_requested = Signal(str)
+    duration_changed = Signal(str, float)
     activated = Signal(str)
 
     def __init__(
@@ -278,6 +280,7 @@ class BlockCard(QFrame):
         self.type_pill: Optional[QToolButton] = None
         self.camera_pill: Optional[_CameraTagPill] = None
         self.composition_pill: Optional[_CameraTagPill] = None
+        self.duration_btn: Optional[QToolButton] = None
         self.comp_thumb: Optional[CompositionThumbWidget] = None
         self.scene_pill: Optional[QLabel] = None
         self.scene_location_edit: Optional[QLineEdit] = None
@@ -589,6 +592,15 @@ class BlockCard(QFrame):
         self.camera_pill.edit.installEventFilter(self)
         inner.addWidget(self.camera_pill, 0, Qt.AlignmentFlag.AlignTop)
 
+        self.duration_btn = QToolButton(self)
+        self.duration_btn.setObjectName("BlockDurationPill")
+        self.duration_btn.setProperty("hasDuration", "false")
+        self.duration_btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.duration_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.duration_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.duration_btn.clicked.connect(self._show_duration_menu)
+        inner.addWidget(self.duration_btn, 0, Qt.AlignmentFlag.AlignTop)
+
         self.comp_thumb = CompositionThumbWidget(self)
         self.comp_thumb.clicked.connect(self._open_composition_preview)
         self.comp_thumb.hide()
@@ -634,6 +646,15 @@ class BlockCard(QFrame):
         self.composition_pill.preset_menu_requested.connect(self._show_composition_presets)
         self.composition_pill.edit.installEventFilter(self)
         inner.addWidget(self.composition_pill, 0, Qt.AlignmentFlag.AlignTop)
+
+        self.duration_btn = QToolButton(self)
+        self.duration_btn.setObjectName("BlockDurationPill")
+        self.duration_btn.setProperty("hasDuration", "false")
+        self.duration_btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.duration_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.duration_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.duration_btn.clicked.connect(self._show_duration_menu)
+        inner.addWidget(self.duration_btn, 0, Qt.AlignmentFlag.AlignTop)
 
         self.comp_thumb = CompositionThumbWidget(self)
         self.comp_thumb.clicked.connect(self._open_composition_preview)
@@ -1123,6 +1144,73 @@ class BlockCard(QFrame):
         if self.scene_pill is not None:
             self.scene_pill.setText(f"S{num:02d}")
 
+    def refresh_duration_pill(self) -> None:
+        if self.duration_btn is None:
+            return
+        dur = float(self.block.duration_sec or 0.0)
+        has_dur = dur > 0.0
+        prop_val = "true" if has_dur else "false"
+        if self.duration_btn.property("hasDuration") != prop_val:
+            self.duration_btn.setProperty("hasDuration", prop_val)
+            self.duration_btn.style().unpolish(self.duration_btn)
+            self.duration_btn.style().polish(self.duration_btn)
+        p = theme_manager.palette
+        ic_sz = theme_manager.scaled(11, 10)
+        self.duration_btn.setIconSize(QSize(ic_sz, ic_sz))
+        self.duration_btn.setIcon(
+            get_icon("clock", p.camera_bar if has_dur else p.text_muted, ic_sz, self)
+        )
+        if has_dur:
+            txt = f"{int(round(dur))}s" if abs(dur - round(dur)) < 1e-4 else f"{dur:.1f}s"
+            self.duration_btn.setText(f" {txt}")
+        else:
+            self.duration_btn.setText("")
+        self.duration_btn.setToolTip(tr("block.duration_tip"))
+
+    def _show_duration_menu(self) -> None:
+        if self.duration_btn is None:
+            return
+        self.activated.emit(self.block.id)
+        cur = round(float(self.block.duration_sec or 0.0), 1)
+        presets = (1.0, 1.5, 2.0, 2.5, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0)
+
+        def _pick(sec: float) -> None:
+            self.duration_changed.emit(self.block.id, round(max(0.0, min(600.0, float(sec))), 1))
+
+        def _custom() -> None:
+            raw, ok = StyledInputDialog.get_text(
+                self.window(),
+                tr("block.duration_dialog_title"),
+                tr("block.duration_dialog_label"),
+                text=("" if cur <= 0.0 else (str(int(round(cur))) if abs(cur - round(cur)) < 1e-4 else f"{cur:.1f}")),
+            )
+            if not ok:
+                return
+            txt = raw.strip().rstrip("sS").strip()
+            if not txt:
+                _pick(0.0)
+                return
+            try:
+                _pick(float(txt))
+            except ValueError:
+                return
+
+        def _populate(menu: PersistentMenu) -> None:
+            for val in presets:
+                lbl = f"{int(round(val))}s" if abs(val - round(val)) < 1e-4 else f"{val:.1f}s"
+                menu.add_item(
+                    lbl,
+                    callback=lambda v=val: _pick(v),
+                    checkable=True,
+                    checked=(abs(cur - val) < 1e-3),
+                )
+            menu.add_separator()
+            menu.add_item(tr("block.duration_custom"), callback=_custom)
+            if cur > 0.0:
+                menu.add_item(tr("block.duration_clear"), callback=lambda: _pick(0.0), danger=True)
+
+        PersistentMenu.toggle_for(self.duration_btn, _populate, prefer_above=False, min_width=136)
+
     def refresh_composition_thumb(self) -> None:
         if self.comp_thumb is None:
             return
@@ -1142,16 +1230,33 @@ class BlockCard(QFrame):
             return
         from core.models import ScriptProject
 
+        win = self.window()
         temp_proj = ScriptProject(id="", title="", characters=list(self._characters_provider()))
         dlg = CompositionPreviewDialog(
             self.block.composition_spec,
             temp_proj,
             self._chars_map(),
             self._resolve_image_path,
-            parent=self.window(),
+            parent=win,
         )
-        dlg.edit_requested.connect(lambda: self.composition_edit_requested.emit(self.block.id))
-        dlg.exec()
+        opened_desk = False
+
+        def _on_edit() -> None:
+            nonlocal opened_desk
+            opened_desk = True
+            self.composition_edit_requested.emit(self.block.id)
+
+        dlg.edit_requested.connect(_on_edit)
+        has_blur = win is not None and hasattr(win, "set_backdrop_blur")
+        if has_blur:
+            win.set_backdrop_blur(True)
+        try:
+            dlg.exec()
+        finally:
+            if has_blur and not opened_desk:
+                desk = getattr(win, "_comp_desk", None)
+                if not (desk is not None and desk.isVisible()):
+                    win.set_backdrop_blur(False)
 
     def refresh_character_display(self, refresh_pills: bool = True) -> None:
         if refresh_pills and self.text_edit is not None:
@@ -1434,6 +1539,7 @@ class BlockCard(QFrame):
             if self.camera_pill is not None:
                 self.camera_pill.retranslate_ui()
             self._populate_camera_pill()
+            self.refresh_duration_pill()
             if self.text_edit is not None:
                 self.text_edit.setPlaceholderText(tr("block.placeholder.camera"))
         elif self.block.type == "composition":
@@ -1442,6 +1548,7 @@ class BlockCard(QFrame):
             if self.composition_pill is not None:
                 self.composition_pill.retranslate_ui()
             self._populate_composition_pill()
+            self.refresh_duration_pill()
             if self.text_edit is not None:
                 self.text_edit.setPlaceholderText(tr("block.placeholder.composition"))
         elif self.block.type == "scene":
@@ -1508,6 +1615,7 @@ class BlockCard(QFrame):
                 self.type_pill.setIcon(get_icon("camera", p.camera_tag_text, ic_sz, self))
             if self.camera_pill is not None:
                 self.camera_pill.apply_theme()
+            self.refresh_duration_pill()
             if self.comp_thumb is not None:
                 self.comp_thumb.apply_scale()
                 self.refresh_composition_thumb()
@@ -1523,6 +1631,7 @@ class BlockCard(QFrame):
                 self.type_pill.setIcon(get_icon("composition", p.comp_tag_text, ic_sz, self))
             if self.composition_pill is not None:
                 self.composition_pill.apply_theme()
+            self.refresh_duration_pill()
             if self.comp_thumb is not None:
                 self.comp_thumb.apply_scale()
                 self.refresh_composition_thumb()
