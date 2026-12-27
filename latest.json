@@ -1,10 +1,10 @@
 {
-  "version": "1.9.0",
-  "tagName": "v1.9.0",
-  "name": "XiyunScriptDesk v1.9.0",
-  "publishedAt": "2026-12-26T16:56:03.246677Z",
-  "htmlUrl": "https://github.com/xiyunyun/Xiyun-Script-Desk/releases/tag/v1.9.0",
-  "notes": "### 更新亮点 / Highlights\n\n**简体中文**\n- **绿色便携版一键自动升级**：在可写的便携版目录下，更新弹窗支持「立即退出并自动升级」——退出后自动校验 ZIP（防路径穿越）、备份替换 `_internal/`（失败回滚）并覆盖程序文件（严格保留 `ScriptData/`、`app_config.json`、`updates/`），完成后清理临时文件与压缩包并自动重启新版本；同时保留「打开更新包目录」作为备选。\n- **分镜批量导出单镜 PNG 序列 + 13 列 CSV 制片表**：`分镜表` 新增「导出序列 PNG」（1280px，按 `S01-01_近景_推镜.png` 命名，无 3D 构图自动生成占位图）与「导出 CSV」（原子写入 UTF-8 BOM，Excel 打开中文不乱码），支持按当前场次筛选并在完成后一键打开文件夹。\n- **构图台「我的布景预设」跨剧本复用**：镜头页新增可折叠「我的布景预设」板块（带数量徽章并记忆展开状态），支持保存当前布景（自动剥离项目角色 ID 以便跨剧本通用）、一键套用（保留当前镜头角色槽位并纳入撤回/重做）、覆盖、重命名与删除。\n- **3D 构图穿帮/出画告警 & `AGENTS.md` 精确光学基准**：\n  - 自动投影头顶/眼部/左右肩至 NDC 空间，对 `头顶裁切(y=...)` / `肩部出框` / `过近(仅露局部头部)` / `画外` / `前景角色画外` 生成告警（10 个内置默认模板零误报），同时写入 `<!-- 3D构图[...] -->` 注释供 AI 读回自检修正，并在构图台摘要栏实时标红提示。\n  - `AGENTS.md` 第 4 节补全 6 种姿态灰模实测高度、按画幅裁切的真实相机光学公式（`16:9` 下 `sw=36mm, sh=20.25mm`）、4 档安全景别物距表、显式朝向与反打左右镜像公式、`props.y` 底面离地说明及经验证的 `over_shoulder` 示例。\n  - 人物身高缩放 `actors.scale` 范围放宽至 `0.50–1.35`（同步更新构图台滑块与 `S` 键缩放），避免误用 `actor.y` 模拟 Q 版/儿童体型。\n- **长剧本性能优化 & 构图台模块化**：折叠场次改为展开时懒挂载与延迟重排，构图缩略图启用 O(1) 缓存快路径与每 tick 最多 3 张的可见区域分帧调度；`ui/composition_desk.py` 从 3,782 行精简拆分为 4 个职责清晰模块。\n\n**English**\n- **One-Click Auto-Upgrade for Portable ZIP**: Writable portable installs now support seamless quit-and-auto-upgrade with Zip-Slip checks, rollback-safe `_internal/` replacement, strict preservation of `ScriptData/` and `app_config.json`, automatic cleanup, and relaunch (while keeping **Open Folder** as an alternative).\n- **Storyboard Batch PNG Sequence & CSV Export**: Added **Export PNG Seq** (1280px frames with placeholders for non-3D shots) and **Export CSV** (atomic UTF-8 BOM 13-column production sheet) to the Storyboard Overview dialog, honoring scene filters with **Open Folder**.\n- **Saved Stage & Camera Presets**: Added cross-project custom presets in the Composition Desk (strips `character_id` on save, preserves active cast slots on apply, undoable), supporting Save, Apply, Overwrite, Rename, and Delete.\n- **3D AI Framing Warnings, Exact `AGENTS.md` Benchmarks & Widened `scale`**: Added NDC clipping/offscreen warnings (zero false positives across all 10 templates) to both `<!-- 3D构图[...] -->` mirror notes and the Composition Desk summary bar; added exact mannequin heights, true cropped cinema sensor math (`16:9` `sh=20.25mm`), safe shot-size distances, facing/reverse-shot mirror rules, and a verified `over_shoulder` example to `AGENTS.md`; widened `actors.scale` to `0.50–1.35`.\n- **Long-Script Performance & Modularization**: Added lazy mounting/reflow skipping for collapsed scenes, O(1) thumbnail cache fast path with viewport-prioritized budgeted rendering (3/tick), and split `ui/composition_desk.py` cleanly into focused modules.\n\n### 安装包说明 / Assets\n- **`XiyunScriptDesk-v1.9.0-win64-setup.exe`** — Windows 64 位安装版（免管理员权限，显示中文名「熙云剧本台」，卸载保留 `ScriptData/`）\n- **`XiyunScriptDesk-v1.9.0-win64-portable.zip`** — Windows 64 位绿色便携版（解压即用，零注册表，支持一键自动升级）",
+  "version": "1.9.1",
+  "tagName": "v1.9.1",
+  "name": "XiyunScriptDesk v1.9.1",
+  "publishedAt": "2026-12-27T14:01:35.619062Z",
+  "htmlUrl": "https://github.com/xiyunyun/Xiyun-Script-Desk/releases/tag/v1.9.1",
+  "notes": "### 更新亮点 / Highlights\n\n**简体中文**\n- **俯视调度图预览比例滑块与平移**：构图台右侧「俯视调度图」新增 `50%–400%` 预览比例滑块与一键 `100%` 居中重置按钮（偏好自动记忆到 `app_config.json`），支持画布上滚轮以鼠标为中心缩放、左键拖空白处或中键平移、双击空白处快速复位；网格与左下角比例尺随倍率自适应（放大后自动浮现 `0.5m` 细分网格，比例尺在 `0.5m / 1m / 2m / 5m` 间动态切换），多角色与多景物布景不再挤成一团。\n- **单实例运行保护 & 已有窗口自动唤醒**：新增基于 Windows 原生内核互斥体 + 命名管道的单开保护（零额外依赖，崩溃自动释放不留残留锁）。同一存档目录已在运行时再次启动不会多开导致存档错乱，而是自动将原有窗口（含最小化与隐藏在系统托盘中的窗口）直接拉到前台；同时正式打包版与源码本地测试按运行模式与存档路径独立隔离，可安全共存。\n- **修复构图台快捷键失效与焦点切回**：补齐 `ui/composition_desk.py` 缺失的 `QLineEdit` 导入，恢复构图台内 `G / R / S / F / Esc / 1 / 2 / 3 / ← / →` 及 `Ctrl+Z / Ctrl+Y` 全部快捷键，同时为 3D 取景框与俯视调度图开启点击切焦并支持小键盘 `1 / 2 / 3` 切页。\n\n**English**\n- **Top-Down Blocking Map Zoom Slider & Pan**: Added a `50%–400%` preview scale slider and one-click `100%` reset button beneath the Composition Desk Top-Down Map (persisted in `app_config.json`), plus cursor-centered wheel zoom, empty-space/middle-drag panning, double-click reset, adaptive `0.5m` sub-grid at close zoom, and dynamic metric scale bar (`0.5m / 1m / 2m / 5m`) to keep crowded scenes spacious and readable.\n- **Single-Instance Guard & Existing-Window Wake-Up**: Added native Win32 Kernel Mutex + Named Pipe single-instance protection (zero extra dependencies, crash-safe) scoped by runtime mode (`prod` vs `dev`) and storage directory. Re-launching while already running restores and foregrounds the existing window (including minimized or tray-hidden) to prevent save corruption, while keeping packaged builds and local source test runs coexistent.\n- **Composition Desk Shortcuts & Focus Fix**: Fixed a missing `QLineEdit` import in `ui/composition_desk.py` that broke `G / R / S / F / Esc / 1 / 2 / 3 / ← / →` and `Ctrl+Z / Ctrl+Y`, added `ClickFocus` to the 3D viewfinder and top-down map, and enabled numpad `1 / 2 / 3` tab switching.\n\n### 安装包说明 / Assets\n- **`XiyunScriptDesk-v1.9.1-win64-setup.exe`** — Windows 64 位安装版（免管理员权限，显示中文名「熙云剧本台」，卸载保留 `ScriptData/`）\n- **`XiyunScriptDesk-v1.9.1-win64-portable.zip`** — Windows 64 位绿色便携版（解压即用，零注册表，支持一键自动升级）",
   "mirrors": [
     "https://ghfast.top/",
     "https://gh-proxy.com/",
@@ -13,16 +13,16 @@
   ],
   "assets": {
     "installer": {
-      "name": "XiyunScriptDesk-v1.9.0-win64-setup.exe",
-      "size": 20633498,
-      "sha256": "256c27482333f57fa402263dda8928776c3b83ef1de1af63f2145da9bb958932",
-      "downloadUrl": "https://github.com/xiyunyun/Xiyun-Script-Desk/releases/download/v1.9.0/XiyunScriptDesk-v1.9.0-win64-setup.exe"
+      "name": "XiyunScriptDesk-v1.9.1-win64-setup.exe",
+      "size": 20644825,
+      "sha256": "f3d96232bbc7efc7ebdfd2225b754975fc5bb7b405e53f639f494512de93419b",
+      "downloadUrl": "https://github.com/xiyunyun/Xiyun-Script-Desk/releases/download/v1.9.1/XiyunScriptDesk-v1.9.1-win64-setup.exe"
     },
     "portable": {
-      "name": "XiyunScriptDesk-v1.9.0-win64-portable.zip",
-      "size": 26593687,
-      "sha256": "73588a3bd3720366b0744a48f124ff7dc546da2c852c49a99aa1e6b258f205df",
-      "downloadUrl": "https://github.com/xiyunyun/Xiyun-Script-Desk/releases/download/v1.9.0/XiyunScriptDesk-v1.9.0-win64-portable.zip"
+      "name": "XiyunScriptDesk-v1.9.1-win64-portable.zip",
+      "size": 26604558,
+      "sha256": "ba40bc2f6aee3add505d7ba9db83722c6e77f5cf1aae99977368a2c2a58fbfe8",
+      "downloadUrl": "https://github.com/xiyunyun/Xiyun-Script-Desk/releases/download/v1.9.1/XiyunScriptDesk-v1.9.1-win64-portable.zip"
     }
   }
 }

@@ -56,6 +56,7 @@ class AppConfig:
     director_custom_prompt: str = ""
     comp_desk_expanded: bool = False
     comp_desk_sections: Dict[str, bool] = field(default_factory=dict)
+    comp_desk_blocking_zoom: float = 1.0
 
     @classmethod
     def from_dict(cls, data: dict) -> "AppConfig":
@@ -127,6 +128,14 @@ class AppConfig:
             if isinstance(raw_secs, dict)
             else {}
         )
+        raw_bm_zoom = data.get("comp_desk_blocking_zoom", 1.0)
+        try:
+            comp_desk_blocking_zoom = (
+                float(raw_bm_zoom) if not isinstance(raw_bm_zoom, bool) else 1.0
+            )
+        except (TypeError, ValueError):
+            comp_desk_blocking_zoom = 1.0
+        comp_desk_blocking_zoom = round(max(0.50, min(4.00, comp_desk_blocking_zoom)), 2)
 
         return cls(
             storage_dir=str(data.get("storage_dir", "") or ""),
@@ -160,6 +169,7 @@ class AppConfig:
             director_custom_prompt=director_custom,
             comp_desk_expanded=bool(data.get("comp_desk_expanded", False)),
             comp_desk_sections=comp_desk_sections,
+            comp_desk_blocking_zoom=comp_desk_blocking_zoom,
         )
 
 

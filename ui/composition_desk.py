@@ -16,10 +16,12 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QPushButton,
     QScrollArea,
     QSizeGrip,
     QSizePolicy,
+    QSlider,
     QStackedWidget,
     QToolButton,
     QVBoxLayout,
@@ -120,6 +122,7 @@ class CompositionDeskWindow(QWidget):
     backdrop_focus_changed = Signal(bool)
     expanded_changed = Signal(bool)
     sections_state_changed = Signal(dict)
+    blocking_zoom_changed = Signal(float)
     shot_navigated = Signal(str)
     duration_updated = Signal(str)
 
@@ -131,6 +134,7 @@ class CompositionDeskWindow(QWidget):
     ) -> None:
         super().__init__(parent, Qt.WindowType.Window | Qt.WindowType.FramelessWindowHint)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
         self._resolve_image_path = resolve_image_path
         self._preset_store = CompositionPresetStore(presets_path_provider)
         self._custom_preset_btns: Dict[str, QToolButton] = {}
@@ -147,6 +151,9 @@ class CompositionDeskWindow(QWidget):
         self._coalesce_timer = QTimer(self)
         self._coalesce_timer.setSingleShot(True)
         self._coalesce_timer.timeout.connect(self._end_coalesce)
+        self._bm_zoom_save_timer = QTimer(self)
+        self._bm_zoom_save_timer.setSingleShot(True)
+        self._bm_zoom_save_timer.timeout.connect(self._emit_blocking_zoom_changed)
         self._is_expanded = False
         self._normal_geometry: Optional[QRect] = None
         self._normal_size: Optional[QSize] = None
@@ -366,6 +373,7 @@ class CompositionDeskWindow(QWidget):
         tb_row.addStretch(1)
         self._guides_chk = QCheckBox(tr("comp_desk.guides"), body)
         self._guides_chk.setChecked(True)
+        self._guides_chk.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self._guides_chk.toggled.connect(self._on_guides_toggled)
         tb_row.addWidget(self._guides_chk, 0)
         left.addLayout(tb_row)
@@ -375,6 +383,7 @@ class CompositionDeskWindow(QWidget):
         vf_lay = QVBoxLayout(vf_frame)
         vf_lay.setContentsMargins(4, 4, 4, 4)
         self._viewfinder = _Interactive3DViewfinder(vf_frame)
+        self._viewfinder.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
         self._viewfinder.camera_changed.connect(self._on_3d_camera_dragged)
         self._viewfinder.entity_moved.connect(self._on_3d_entity_moved)
         self._viewfinder.entity_selected.connect(self._on_entity_selected)
@@ -459,13 +468,47 @@ class CompositionDeskWindow(QWidget):
         bm_lay = QVBoxLayout(bm_frame)
         bm_lay.setContentsMargins(2, 2, 2, 2)
         self._blocking_map = BlockingMapWidget(bm_frame)
+        self._blocking_map.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
+        self._blocking_map.setToolTip(tr("comp_desk.blocking_zoom_tip"))
         self._blocking_map.stage_changed.connect(self._on_blocking_map_changed)
         self._blocking_map.entity_selected.connect(self._on_entity_selected)
         self._blocking_map.selection_cleared.connect(self._on_selection_cleared)
         self._blocking_map.interaction_started.connect(self._on_interaction_started)
         self._blocking_map.interaction_finished.connect(self._on_interaction_finished)
+        self._blocking_map.zoom_changed.connect(self._on_blocking_map_zoom_changed)
         bm_lay.addWidget(self._blocking_map)
         pane_lay.addWidget(bm_frame, 0)
+
+        bm_zoom_row = QHBoxLayout()
+        bm_zoom_row.setContentsMargins(2, 0, 2, 0)
+        bm_zoom_row.setSpacing(6)
+        self._bm_zoom_lbl = QLabel(tr("comp_desk.blocking_zoom"), self._inspector_pane)
+        self._bm_zoom_lbl.setObjectName("CompHintLabel")
+        bm_zoom_row.addWidget(self._bm_zoom_lbl, 0)
+
+        self._bm_zoom_slider = QSlider(Qt.Orientation.Horizontal, self._inspector_pane)
+        self._bm_zoom_slider.setObjectName("CompBlockingZoomSlider")
+        self._bm_zoom_slider.setRange(
+            int(round(BlockingMapWidget.MIN_ZOOM * 100)),
+            int(round(BlockingMapWidget.MAX_ZOOM * 100)),
+        )
+        self._bm_zoom_slider.setSingleStep(5)
+        self._bm_zoom_slider.setPageStep(25)
+        self._bm_zoom_slider.setValue(int(round(BlockingMapWidget.DEFAULT_ZOOM * 100)))
+        self._bm_zoom_slider.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._bm_zoom_slider.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._bm_zoom_slider.setToolTip(tr("comp_desk.blocking_zoom_tip"))
+        self._bm_zoom_slider.valueChanged.connect(self._on_blocking_zoom_slider_changed)
+        bm_zoom_row.addWidget(self._bm_zoom_slider, 1)
+
+        self._bm_zoom_reset_btn = QPushButton("100%", self._inspector_pane)
+        self._bm_zoom_reset_btn.setObjectName("CompBlockingZoomBtn")
+        self._bm_zoom_reset_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._bm_zoom_reset_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._bm_zoom_reset_btn.setToolTip(tr("comp_desk.blocking_zoom_reset_tip"))
+        self._bm_zoom_reset_btn.clicked.connect(self._on_blocking_zoom_reset)
+        bm_zoom_row.addWidget(self._bm_zoom_reset_btn, 0)
+        pane_lay.addLayout(bm_zoom_row)
 
         # 3-Tab Segmented Bar
         tab_track = QFrame(self._inspector_pane)
@@ -492,6 +535,7 @@ class CompositionDeskWindow(QWidget):
         # Width-Locked Scrollable Stack
         self._inspector_scroll = QScrollArea(self._inspector_pane)
         self._inspector_scroll.setObjectName("TransparentScroll")
+        self._inspector_scroll.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self._inspector_scroll.setWidgetResizable(True)
         self._inspector_scroll.setFrameShape(QFrame.Shape.NoFrame)
         self._inspector_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -570,6 +614,48 @@ class CompositionDeskWindow(QWidget):
         for k, sec in self._sections.items():
             sec.set_expanded(merged.get(k, False), emit_signal=False)
         self._sync_inspector_width()
+
+    def set_blocking_zoom(self, zoom: float, emit_signal: bool = False) -> None:
+        clamped = round(max(BlockingMapWidget.MIN_ZOOM, min(BlockingMapWidget.MAX_ZOOM, float(zoom))), 2)
+        pct = int(round(clamped * 100))
+        self._blocking_map.set_zoom(clamped, emit_signal=False)
+        self._bm_zoom_slider.blockSignals(True)
+        self._bm_zoom_slider.setValue(pct)
+        self._bm_zoom_slider.blockSignals(False)
+        self._bm_zoom_reset_btn.setText(f"{pct}%")
+        if emit_signal:
+            self._schedule_blocking_zoom_save()
+
+    def _on_blocking_zoom_slider_changed(self, value: int) -> None:
+        zoom = round(value / 100.0, 2)
+        self._blocking_map.set_zoom(zoom, emit_signal=False)
+        self._bm_zoom_reset_btn.setText(f"{value}%")
+        self._schedule_blocking_zoom_save()
+
+    def _on_blocking_map_zoom_changed(self, zoom: float) -> None:
+        pct = int(round(zoom * 100))
+        self._bm_zoom_slider.blockSignals(True)
+        self._bm_zoom_slider.setValue(pct)
+        self._bm_zoom_slider.blockSignals(False)
+        self._bm_zoom_reset_btn.setText(f"{pct}%")
+        self._schedule_blocking_zoom_save()
+
+    def _on_blocking_zoom_reset(self) -> None:
+        prev_zoom = self._blocking_map.zoom()
+        self._blocking_map.reset_view(reset_zoom=True, emit_signal=False)
+        pct = int(round(BlockingMapWidget.DEFAULT_ZOOM * 100))
+        self._bm_zoom_slider.blockSignals(True)
+        self._bm_zoom_slider.setValue(pct)
+        self._bm_zoom_slider.blockSignals(False)
+        self._bm_zoom_reset_btn.setText(f"{pct}%")
+        if abs(prev_zoom - BlockingMapWidget.DEFAULT_ZOOM) >= 1e-4:
+            self._schedule_blocking_zoom_save()
+
+    def _schedule_blocking_zoom_save(self) -> None:
+        self._bm_zoom_save_timer.start(220)
+
+    def _emit_blocking_zoom_changed(self) -> None:
+        self.blocking_zoom_changed.emit(self._blocking_map.zoom())
 
     def _build_camera_page(self) -> QWidget:
         return build_camera_page(self)
@@ -872,6 +958,7 @@ class CompositionDeskWindow(QWidget):
             self._spec = normalize_spec(block.composition_spec, block.composition_tag)
 
         self._selected = ("actor", self._spec["actors"][0]["id"]) if self._spec["actors"] else None
+        self._blocking_map.reset_pan()
         self._undo_stack.clear()
         self._redo_stack.clear()
         self._gesture_snapshot = None
@@ -898,6 +985,7 @@ class CompositionDeskWindow(QWidget):
         self.show()
         self.raise_()
         self.activateWindow()
+        self.setFocus(Qt.FocusReason.ActiveWindowFocusReason)
         QTimer.singleShot(0, self._sync_inspector_width)
         self.backdrop_focus_changed.emit(True)
 
@@ -1654,6 +1742,7 @@ class CompositionDeskWindow(QWidget):
         self._persist_spec()
 
     def _on_reset_view(self) -> None:
+        self._blocking_map.reset_pan()
         self._set_template(self._spec["template"])
 
     def _on_env_changed(self, text: str) -> None:
@@ -2108,7 +2197,8 @@ class CompositionDeskWindow(QWidget):
             return
 
         fw = QApplication.focusWidget()
-        if event.modifiers() == Qt.KeyboardModifier.NoModifier and event.key() == Qt.Key.Key_Escape:
+        plain_mods = event.modifiers() & ~Qt.KeyboardModifier.KeypadModifier
+        if plain_mods == Qt.KeyboardModifier.NoModifier and event.key() == Qt.Key.Key_Escape:
             if isinstance(fw, QLineEdit):
                 if fw.objectName() == "CompScrubEdit":
                     super().keyPressEvent(event)
@@ -2121,7 +2211,7 @@ class CompositionDeskWindow(QWidget):
         if isinstance(fw, QLineEdit):
             super().keyPressEvent(event)
             return
-        if event.modifiers() == Qt.KeyboardModifier.NoModifier:
+        if plain_mods == Qt.KeyboardModifier.NoModifier:
             k = event.key()
             if k == Qt.Key.Key_1:
                 self._set_active_tab("camera")
@@ -2314,6 +2404,10 @@ class CompositionDeskWindow(QWidget):
         self._sync_summary_chrome()
         self._bm_title.setText(tr("comp_desk.blocking_title"))
         self._bm_tip.setText(tr("comp_desk.blocking_hint"))
+        self._blocking_map.setToolTip(tr("comp_desk.blocking_zoom_tip"))
+        self._bm_zoom_lbl.setText(tr("comp_desk.blocking_zoom"))
+        self._bm_zoom_slider.setToolTip(tr("comp_desk.blocking_zoom_tip"))
+        self._bm_zoom_reset_btn.setToolTip(tr("comp_desk.blocking_zoom_reset_tip"))
         for skey, title_key in self._section_title_keys.items():
             self._sections[skey].set_title(tr(title_key))
         self._cam_pos_lbl.setText(tr("comp_desk.cam.pos_group"))
@@ -2439,6 +2533,8 @@ class CompositionDeskWindow(QWidget):
         self._mode_badge.setMinimumHeight(s(22, 19))
         self._mode_badge.setMinimumWidth(s(66, 54))
         self._bm_tip.setStyleSheet(f"font-size: {min(10.5, 10.0 * theme_manager.scale):.1f}px;")
+        self._bm_zoom_lbl.setStyleSheet(f"font-size: {min(10.5, 10.0 * theme_manager.scale):.1f}px;")
+        self._bm_zoom_reset_btn.setMinimumWidth(s(50, 44))
 
         self._icon_lbl.setPixmap(get_icon("composition", p.comp_tag_text, 16, self).pixmap(QSize(16, 16)))
         self._sync_undo_redo_btns()

@@ -14,6 +14,7 @@ from PySide6.QtGui import (
     QPainterPath,
     QPen,
     QPolygonF,
+    QWheelEvent,
 )
 from PySide6.QtWidgets import QSizePolicy, QWidget
 
@@ -25,22 +26,34 @@ from ui.theme import theme_manager
 class BlockingMapWidget(QWidget):
     """Top-down metric blueprint for dragging camera, aim target, actors, facing & props."""
 
+    MIN_ZOOM = 0.5
+    MAX_ZOOM = 4.0
+    DEFAULT_ZOOM = 1.0
+
     stage_changed = Signal()
     entity_selected = Signal(str, str)  # ("actor"|"prop", entity_id)
     selection_cleared = Signal()
     interaction_started = Signal()
     interaction_finished = Signal()
+    zoom_changed = Signal(float)
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         self._spec: Dict[str, Any] = create_default_spec()
         self._characters_map: Dict[str, CharacterAsset] = {}
         self._selected: Optional[Tuple[str, str]] = None
-        self._drag_mode: Optional[str] = None  # "camera"|"target"|"actor"|"actor_yaw"|"prop"|"prop_yaw"
+        self._drag_mode: Optional[str] = None  # "camera"|"target"|"actor"|"actor_yaw"|"prop"|"prop_yaw"|"pan_pending"|"pan"
         self._drag_id: Optional[str] = None
         self._drag_offset = (0.0, 0.0)
         self._hover_kind: Optional[str] = None
         self._hover_id: Optional[str] = None
+
+        # User-controlled preview zoom & pan offsets (in world meters)
+        self._zoom: float = self.DEFAULT_ZOOM
+        self._pan_x: float = 0.0
+        self._pan_z: float = 0.0
+        self._pan_press_pos: Optional[QPointF] = None
+        self._pan_start_offset: Tuple[float, float] = (0.0, 0.0)
 
         # Cached mapping transform (updated in paintEvent & _compute_view)
         self._scale = 26.0
@@ -51,6 +64,39 @@ class BlockingMapWidget(QWidget):
         self.setMinimumHeight(theme_manager.scaled(148, 134))
         self.setMaximumHeight(theme_manager.scaled(174, 154))
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+
+    def zoom(self) -> float:
+        return self._zoom
+
+    def is_panned(self) -> bool:
+        return abs(self._pan_x) > 1e-3 or abs(self._pan_z) > 1e-3
+
+    def set_zoom(self, zoom: float, emit_signal: bool = True) -> None:
+        clamped = round(max(self.MIN_ZOOM, min(self.MAX_ZOOM, float(zoom))), 2)
+        if abs(clamped - self._zoom) < 1e-4:
+            return
+        self._zoom = clamped
+        self.update()
+        if emit_signal:
+            self.zoom_changed.emit(self._zoom)
+
+    def reset_pan(self) -> None:
+        if self._pan_x == 0.0 and self._pan_z == 0.0:
+            return
+        self._pan_x = 0.0
+        self._pan_z = 0.0
+        self.update()
+
+    def reset_view(self, reset_zoom: bool = True, emit_signal: bool = True) -> None:
+        self._pan_x = 0.0
+        self._pan_z = 0.0
+        zoom_changed = False
+        if reset_zoom and abs(self._zoom - self.DEFAULT_ZOOM) >= 1e-4:
+            self._zoom = self.DEFAULT_ZOOM
+            zoom_changed = True
+        self.update()
+        if zoom_changed and emit_signal:
+            self.zoom_changed.emit(self._zoom)
 
     def set_state(
         self,
@@ -68,7 +114,7 @@ class BlockingMapWidget(QWidget):
         self.setMaximumHeight(theme_manager.scaled(174, 154))
         self.update()
 
-    def _compute_view(self) -> Tuple[float, float, float]:
+    def _compute_base_view(self) -> Tuple[float, float, float]:
         # Keep 1:1 metric scale encompassing stage center + camera/actors/props comfortably
         xs = [-3.6, 3.6]
         zs = [-3.6, 4.2]
@@ -91,6 +137,11 @@ class BlockingMapWidget(QWidget):
         scale = min(avail_w / max(4.0, span_x), avail_h / max(4.0, span_z))
         scale = max(12.0, min(42.0, scale))
         return (scale, cx, cz)
+
+    def _compute_view(self) -> Tuple[float, float, float]:
+        base_scale, base_cx, base_cz = self._compute_base_view()
+        scale = max(6.0, min(140.0, base_scale * self._zoom))
+        return (scale, base_cx + self._pan_x, base_cz + self._pan_z)
 
     def _w2s(self, wx: float, wz: float) -> QPointF:
         sx = self.width() * 0.5 + (wx - self._cx) * self._scale
@@ -161,12 +212,22 @@ class BlockingMapWidget(QWidget):
 
     def mousePressEvent(self, event: QMouseEvent) -> None:  # type: ignore[override]
         pos = event.position()
+        if event.button() == Qt.MouseButton.MiddleButton:
+            self._drag_mode = "pan"
+            self._drag_id = None
+            self._pan_press_pos = pos
+            self._pan_start_offset = (self._pan_x, self._pan_z)
+            self.setCursor(Qt.CursorShape.ClosedHandCursor)
+            event.accept()
+            return
+
         hit_kind, hit_id = self._hit_test(pos)
         if hit_kind is None:
-            if event.button() == Qt.MouseButton.LeftButton and self._selected is not None:
-                self._selected = None
-                self.selection_cleared.emit()
-                self.update()
+            if event.button() == Qt.MouseButton.LeftButton:
+                self._drag_mode = "pan_pending"
+                self._drag_id = None
+                self._pan_press_pos = pos
+                self._pan_start_offset = (self._pan_x, self._pan_z)
                 event.accept()
                 return
             super().mousePressEvent(event)
@@ -231,6 +292,25 @@ class BlockingMapWidget(QWidget):
             super().mouseMoveEvent(event)
             return
 
+        if self._drag_mode == "pan_pending":
+            if self._pan_press_pos is not None:
+                if math.hypot(pos.x() - self._pan_press_pos.x(), pos.y() - self._pan_press_pos.y()) >= 3.5:
+                    self._drag_mode = "pan"
+                else:
+                    event.accept()
+                    return
+
+        if self._drag_mode == "pan":
+            self.setCursor(Qt.CursorShape.ClosedHandCursor)
+            if self._pan_press_pos is not None and self._scale > 1e-3:
+                dx_w = (float(pos.x()) - float(self._pan_press_pos.x())) / self._scale
+                dz_w = (float(pos.y()) - float(self._pan_press_pos.y())) / self._scale
+                self._pan_x = max(-10.0, min(10.0, self._pan_start_offset[0] - dx_w))
+                self._pan_z = max(-10.0, min(10.0, self._pan_start_offset[1] - dz_w))
+                self.update()
+            event.accept()
+            return
+
         self.setCursor(Qt.CursorShape.ClosedHandCursor)
         wx, wz = self._s2w(pos)
         snap = bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier)
@@ -281,17 +361,78 @@ class BlockingMapWidget(QWidget):
         event.accept()
 
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:  # type: ignore[override]
+        if self._drag_mode == "pan_pending":
+            self._drag_mode = None
+            self._pan_press_pos = None
+            if self._selected is not None:
+                self._selected = None
+                self.selection_cleared.emit()
+                self.update()
+            event.accept()
+            return
+        if self._drag_mode == "pan":
+            self._drag_mode = None
+            self._pan_press_pos = None
+            self.setCursor(Qt.CursorShape.OpenHandCursor if self._hover_kind else Qt.CursorShape.ArrowCursor)
+            event.accept()
+            return
         if self._drag_mode is not None:
             self._drag_mode = None
             self._drag_id = None
             self.interaction_finished.emit()
             self.setCursor(Qt.CursorShape.OpenHandCursor if self._hover_kind else Qt.CursorShape.ArrowCursor)
+            self.update()
             event.accept()
             return
         super().mouseReleaseEvent(event)
 
+    def mouseDoubleClickEvent(self, event: QMouseEvent) -> None:  # type: ignore[override]
+        if event.button() == Qt.MouseButton.LeftButton:
+            hit_kind, _hit_id = self._hit_test(event.position())
+            if hit_kind is None:
+                self.reset_view(reset_zoom=True, emit_signal=True)
+                event.accept()
+                return
+        super().mouseDoubleClickEvent(event)
+
+    def wheelEvent(self, event: QWheelEvent) -> None:  # type: ignore[override]
+        delta_y = event.angleDelta().y()
+        if delta_y == 0:
+            super().wheelEvent(event)
+            return
+        steps = delta_y / 120.0
+        factor = 1.15 ** steps
+        target = self._zoom * factor
+        # Snap gently to clean 5% steps while guaranteeing movement when not clamped
+        snapped = round(target * 20.0) / 20.0
+        if abs(snapped - self._zoom) < 1e-4:
+            snapped = self._zoom + (0.05 if delta_y > 0 else -0.05)
+        new_zoom = round(max(self.MIN_ZOOM, min(self.MAX_ZOOM, snapped)), 2)
+        if abs(new_zoom - self._zoom) < 1e-4:
+            event.accept()
+            return
+
+        pos = event.position()
+        base_scale, base_cx, base_cz = self._compute_base_view()
+        old_scale = max(6.0, min(140.0, base_scale * self._zoom))
+        old_cx = base_cx + self._pan_x
+        old_cz = base_cz + self._pan_z
+        wx = old_cx + (float(pos.x()) - self.width() * 0.5) / old_scale
+        wz = old_cz + (float(pos.y()) - self.height() * 0.5) / old_scale
+
+        self._zoom = new_zoom
+        new_scale = max(6.0, min(140.0, base_scale * self._zoom))
+        new_cx = wx - (float(pos.x()) - self.width() * 0.5) / new_scale
+        new_cz = wz - (float(pos.y()) - self.height() * 0.5) / new_scale
+        self._pan_x = max(-10.0, min(10.0, new_cx - base_cx))
+        self._pan_z = max(-10.0, min(10.0, new_cz - base_cz))
+        self.update()
+        self.zoom_changed.emit(self._zoom)
+        event.accept()
+
     def paintEvent(self, event) -> None:  # type: ignore[override]
-        self._scale, self._cx, self._cz = self._compute_view()
+        if self._drag_mode not in ("camera", "target", "actor", "actor_yaw", "prop", "prop_yaw"):
+            self._scale, self._cx, self._cz = self._compute_view()
         is_dark = (theme_manager.theme == "dark")
 
         painter = QPainter(self)
@@ -310,13 +451,32 @@ class BlockingMapWidget(QWidget):
         grid_col = QColor(255, 255, 255, 22) if is_dark else QColor(30, 41, 59, 24)
         axis_x_col = QColor(224, 82, 82, 130 if is_dark else 115)
         axis_y_col = QColor(69, 176, 107, 130 if is_dark else 115)
-        for g in range(-8, 9):
-            p0 = self._w2s(float(g), -9.0)
-            p1 = self._w2s(float(g), 9.0)
+        wx_min, wz_min = self._s2w(QPointF(0.0, 0.0))
+        wx_max, wz_max = self._s2w(QPointF(float(self.width()), float(self.height())))
+
+        if self._scale >= 36.0:
+            sub_col = QColor(255, 255, 255, 11) if is_dark else QColor(30, 41, 59, 12)
+            painter.setPen(QPen(sub_col, 0.6))
+            for gx2 in range(int(math.floor(wx_min * 2.0)), int(math.ceil(wx_max * 2.0)) + 1):
+                if gx2 % 2 != 0:
+                    painter.drawLine(self._w2s(gx2 * 0.5, wz_min), self._w2s(gx2 * 0.5, wz_max))
+            for gz2 in range(int(math.floor(wz_min * 2.0)), int(math.ceil(wz_max * 2.0)) + 1):
+                if gz2 % 2 != 0:
+                    painter.drawLine(self._w2s(wx_min, gz2 * 0.5), self._w2s(wx_max, gz2 * 0.5))
+
+        step = 2 if self._scale < 10.5 else 1
+        gx_start = int(math.floor(wx_min / step)) * step
+        gx_end = int(math.ceil(wx_max / step)) * step
+        for g in range(gx_start, gx_end + 1, step):
+            p0 = self._w2s(float(g), wz_min)
+            p1 = self._w2s(float(g), wz_max)
             painter.setPen(QPen(axis_y_col if g == 0 else grid_col, 1.25 if g == 0 else 0.75))
             painter.drawLine(p0, p1)
-            q0 = self._w2s(-9.0, float(g))
-            q1 = self._w2s(9.0, float(g))
+        gz_start = int(math.floor(wz_min / step)) * step
+        gz_end = int(math.ceil(wz_max / step)) * step
+        for g in range(gz_start, gz_end + 1, step):
+            q0 = self._w2s(wx_min, float(g))
+            q1 = self._w2s(wx_max, float(g))
             painter.setPen(QPen(axis_x_col if g == 0 else grid_col, 1.25 if g == 0 else 0.75))
             painter.drawLine(q0, q1)
 
@@ -509,8 +669,16 @@ class BlockingMapWidget(QWidget):
         painter.drawPolygon(QPolygonF([QPointF(-3.5, 4.0), QPointF(3.5, 4.0), QPointF(5.5, 9.0), QPointF(-5.5, 9.0)]))
         painter.restore()
 
-        # 7. Subtle 1m scale bar (bottom-left)
-        bar_px = self._scale
+        # 7. Subtle adaptive metric scale bar (bottom-left)
+        if self._scale >= 54.0:
+            bar_m, bar_label = 0.5, "0.5m"
+        elif self._scale >= 13.0:
+            bar_m, bar_label = 1.0, "1m"
+        elif self._scale >= 6.5:
+            bar_m, bar_label = 2.0, "2m"
+        else:
+            bar_m, bar_label = 5.0, "5m"
+        bar_px = self._scale * bar_m
         bx, by = 10.0, self.height() - 10.0
         sc_col = QColor(220, 228, 240, 150) if is_dark else QColor(45, 55, 72, 145)
         painter.setPen(QPen(sc_col, 1.3))
@@ -518,6 +686,6 @@ class BlockingMapWidget(QWidget):
         painter.drawLine(QPointF(bx, by - 3), QPointF(bx, by + 2))
         painter.drawLine(QPointF(bx + bar_px, by - 3), QPointF(bx + bar_px, by + 2))
         painter.setFont(font)
-        painter.drawText(QPointF(bx + bar_px + 4.0, by + 2.0), "1m")
+        painter.drawText(QPointF(bx + bar_px + 4.0, by + 2.0), bar_label)
 
         painter.end()

@@ -2,6 +2,15 @@
 
 All notable changes to **XiyunScriptDesk（熙云剧本台）** will be documented in this file.
 
+## [1.9.1] - 2026-12-27
+
+### Added
+- **Top-Down Blocking Map Preview Zoom & Pan**: Added a `50%–400%` preview scale slider and one-click `100%` reset button beneath the Composition Desk top-down blocking map (persisted as `comp_desk_blocking_zoom` in `app_config.json`), along with cursor-centered wheel zoom, empty-space left-drag / middle-drag panning, double-click reset, adaptive `0.5m` sub-grid at close zoom, and dynamic metric scale bar (`0.5m / 1m / 2m / 5m`) so crowded multi-actor/prop layouts stay spacious and readable.
+- **Single-Instance Guard & Existing-Window Wake-Up**: Added `core/single_instance.py` using native Win32 Kernel Mutex + Named Pipe IPC (zero `QtNetwork` dependency, automatic OS cleanup on crash) scoped by runtime mode (`prod` vs `dev`) and resolved storage directory. Launching the app while already running restores and focuses the existing window (including from system tray or minimized state) to prevent save corruption, while allowing packaged builds and local source test runs to coexist cleanly.
+
+### Fixed
+- **Composition Desk Keyboard Shortcuts & Focus**: Fixed a missing `QLineEdit` import in `ui/composition_desk.py` that caused `G / R / S / F / Esc / 1 / 2 / 3 / ← / →` and `Ctrl+Z / Ctrl+Y` shortcuts to fail silently. Also enabled `ClickFocus` on the 3D viewfinder and top-down blocking map, prevented the guides checkbox and inspector scroll area from stealing arrow/space keys, and added numpad `1 / 2 / 3` support.
+
 ## [1.9.0] - 2026-12-27
 
 ### Added

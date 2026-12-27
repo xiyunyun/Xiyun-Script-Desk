@@ -32,9 +32,52 @@ class ChangelogEntry:
 
 _RAW_CHANGELOG: Tuple[Dict[str, object], ...] = (
     {
-        "version": "1.9.0",
+        "version": "1.9.1",
         "date": "2026-12-27",
         "is_latest": True,
+        "headline": {
+            "zh": "俯视调度图比例调节与平移、单开防存档错乱自动唤起，以及构图台快捷键修复",
+            "en": "Top-Down Map Zoom & Pan, Single-Instance Protection & Composition Desk Shortcut Fix",
+            "ja": "俯瞰マップの倍率調整・移動、多重起動防止と自動復帰、構図デスクのショートカット修正",
+        },
+        "groups": (
+            (
+                "added",
+                {
+                    "zh": (
+                        "构图台「俯视调度图」新增预览比例滑块（50%–400%）与一键居中重置，支持滚轮缩放、拖空白处或中键平移，并随倍率自适应显示精细网格与比例尺，多人与多道具布景不再挤在一起",
+                        "新增单实例运行保护：程序已在运行时再次启动不会多开导致存档错乱，而是自动把原有窗口（包括最小化或隐藏在托盘中的窗口）直接拉到前台",
+                    ),
+                    "en": (
+                        "Added a 50%–400% preview scale slider and one-click reset to the Composition Desk Top-Down Map, with wheel zoom, empty-space/middle-drag panning, and adaptive metric grid & scale bar so crowded scenes stay uncluttered",
+                        "Added single-instance protection: launching the app while it is already running now restores and brings the existing window (including minimized or tray-hidden) straight to the front instead of opening a duplicate window",
+                    ),
+                    "ja": (
+                        "構図デスクの俯瞰マップに 50%〜400% の倍率スライダーとワンクリック中央戻しを追加。ホイール拡縮・空白ドラッグ移動・自動グリッド／スケール表示で要素が多い場面も見やすく調整できます",
+                        "多重起動防止を追加：すでに起動中に再実行した場合は二重起動せず、最小化やトレイ格納中の既存ウィンドウを自動で前面に復帰させます",
+                    ),
+                },
+            ),
+            (
+                "fixed",
+                {
+                    "zh": (
+                        "修复构图台内移动（G）、旋转（R）、缩放（S）、聚焦（F）、数字切页（1/2/3）、切镜（←/→）与撤销/重做快捷键失效的问题，并优化输入框与画布之间的点击切焦体验",
+                    ),
+                    "en": (
+                        "Fixed Composition Desk shortcuts (G move, R rotate, S scale, F focus, 1/2/3 tabs, ←/→ shot navigation, Esc, and Undo/Redo) and improved focus switching between text inputs and the 3D/top-down canvases",
+                    ),
+                    "ja": (
+                        "構図デスクのショートカット（G 移動 / R 回転 / S 拡縮 / F 注視 / 1・2・3 タブ切替 / ←・→ カット移動 / 元に戻す）が効かない不具合を修正し、入力欄からキャンバスへのフォーカス復帰を改善しました",
+                    ),
+                },
+            ),
+        ),
+    },
+    {
+        "version": "1.9.0",
+        "date": "2026-12-27",
+        "is_latest": False,
         "headline": {
             "zh": "便携版一键自动升级、分镜序列图/表格导出、自定义布景预设、长剧本加速与 3D 构图穿帮自检",
             "en": "Portable Auto-Upgrade, Storyboard Batch/CSV Export, Custom Presets, Faster Long Scripts & 3D Framing Warnings",

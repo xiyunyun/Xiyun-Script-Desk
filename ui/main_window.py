@@ -6,6 +6,7 @@ from datetime import datetime
 import hashlib
 import os
 from pathlib import Path
+import sys
 from typing import List, Optional, Tuple
 
 from PySide6.QtCore import QEvent, QFileSystemWatcher, QRect, Qt, QTimer
@@ -902,10 +903,12 @@ class MainWindow(QMainWindow):
             self._comp_desk.backdrop_focus_changed.connect(self.set_backdrop_blur)
             self._comp_desk.expanded_changed.connect(self._on_comp_desk_expanded_changed)
             self._comp_desk.sections_state_changed.connect(self._on_comp_desk_sections_changed)
+            self._comp_desk.blocking_zoom_changed.connect(self._on_comp_desk_blocking_zoom_changed)
             self._comp_desk.shot_navigated.connect(self._on_comp_desk_shot_navigated)
             self._comp_desk.duration_updated.connect(self._on_comp_spec_updated)
             self._comp_desk.set_expanded(self.cfg.comp_desk_expanded, emit_signal=False)
             self._comp_desk.apply_sections_state(self.cfg.comp_desk_sections)
+            self._comp_desk.set_blocking_zoom(self.cfg.comp_desk_blocking_zoom, emit_signal=False)
         self._comp_desk.open_for_block(self.project, blk, idx + 1)
         self._sync_comp_desk_btn(bid)
 
@@ -921,6 +924,10 @@ class MainWindow(QMainWindow):
 
     def _on_comp_desk_sections_changed(self, state: Dict[str, bool]) -> None:
         self.cfg.comp_desk_sections = {str(k): bool(v) for k, v in state.items()}
+        self.config_manager.save()
+
+    def _on_comp_desk_blocking_zoom_changed(self, zoom: float) -> None:
+        self.cfg.comp_desk_blocking_zoom = round(max(0.50, min(4.00, float(zoom))), 2)
         self.config_manager.save()
 
     def _on_comp_spec_updated(self, block_id: str) -> None:
@@ -1177,13 +1184,72 @@ class MainWindow(QMainWindow):
         ):
             self.restore_from_tray()
 
-    def restore_from_tray(self) -> None:
-        if self._was_maximized_before_tray:
-            self.showMaximized()
+    def bring_to_front(self) -> None:
+        """Restore window from tray/minimized state and reliably bring it to foreground."""
+        if not self.isVisible():
+            if self._was_maximized_before_tray:
+                self.showMaximized()
+            else:
+                self.showNormal()
+        elif self.isMinimized():
+            was_max = bool(self.windowState() & Qt.WindowState.WindowMaximized)
+            self.setWindowState(
+                (self.windowState() & ~Qt.WindowState.WindowMinimized)
+                | Qt.WindowState.WindowActive
+            )
+            if was_max:
+                self.showMaximized()
+            else:
+                self.showNormal()
         else:
-            self.showNormal()
+            self.show()
+
         self.raise_()
         self.activateWindow()
+
+        if sys.platform == "win32":
+            try:
+                import ctypes
+                from ctypes import wintypes
+
+                hwnd = int(self.winId())
+                user32 = ctypes.WinDLL("user32", use_last_error=True)
+                user32.IsIconic.argtypes = [wintypes.HWND]
+                user32.IsIconic.restype = wintypes.BOOL
+                user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+                user32.ShowWindow.restype = wintypes.BOOL
+                user32.SetForegroundWindow.argtypes = [wintypes.HWND]
+                user32.SetForegroundWindow.restype = wintypes.BOOL
+                user32.GetForegroundWindow.argtypes = []
+                user32.GetForegroundWindow.restype = wintypes.HWND
+                user32.SetWindowPos.argtypes = [
+                    wintypes.HWND,
+                    wintypes.HWND,
+                    ctypes.c_int,
+                    ctypes.c_int,
+                    ctypes.c_int,
+                    ctypes.c_int,
+                    wintypes.UINT,
+                ]
+                user32.SetWindowPos.restype = wintypes.BOOL
+
+                if user32.IsIconic(hwnd):
+                    user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+                user32.SetForegroundWindow(hwnd)
+                if user32.GetForegroundWindow() != hwnd:
+                    flags = 0x0001 | 0x0002 | 0x0040  # SWP_NOSIZE | SWP_NOMOVE | SWP_SHOWWINDOW
+                    user32.SetWindowPos(hwnd, wintypes.HWND(-1), 0, 0, 0, 0, flags)
+                    user32.SetWindowPos(hwnd, wintypes.HWND(-2), 0, 0, 0, 0, flags)
+                    user32.SetForegroundWindow(hwnd)
+            except Exception:
+                pass
+
+        if self._comp_desk is not None and self._comp_desk.isVisible():
+            self._comp_desk.raise_()
+            self._comp_desk.activateWindow()
+
+    def restore_from_tray(self) -> None:
+        self.bring_to_front()
 
     def quit_application(self) -> None:
         self._force_quit = True

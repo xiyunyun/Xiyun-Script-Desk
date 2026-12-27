@@ -397,6 +397,44 @@ def build_panels_qss(
         background-color: transparent;
         border: none;
     }}
+    #CompBlockingZoomSlider {{
+        min-height: {max(18, slider_min_h - 2)}px;
+        background: transparent;
+    }}
+    #CompBlockingZoomSlider::groove:horizontal {{
+        height: 4px;
+        background: {p.divider};
+        border-radius: 2px;
+    }}
+    #CompBlockingZoomSlider::sub-page:horizontal {{
+        background: {p.comp_tag_text};
+        border-radius: 2px;
+    }}
+    #CompBlockingZoomSlider::handle:horizontal {{
+        width: {max(8, handle_inner - 2)}px;
+        height: {max(8, handle_inner - 2)}px;
+        margin: {min(-2, handle_margin + 1)}px 0;
+        border-radius: {max(6, handle_radius - 1)}px;
+        background: {p.surface_bg};
+        border: 2px solid {p.comp_tag_text};
+    }}
+    #CompBlockingZoomSlider::handle:horizontal:hover {{
+        background: {p.comp_tag_text};
+    }}
+    #CompBlockingZoomBtn {{
+        background-color: transparent;
+        border: 1px solid transparent;
+        border-radius: {s(5, 3)}px;
+        padding: {s(1)}px {s(4, 2)}px;
+        color: {p.text_secondary};
+        font-size: {sf(10.5)};
+        font-weight: 600;
+    }}
+    #CompBlockingZoomBtn:hover {{
+        background-color: {p.comp_bg};
+        border-color: {p.comp_border};
+        color: {p.comp_tag_text};
+    }}
     QToolButton#CompActorPill {{
         background-color: {p.surface_bg};
         color: {p.text_secondary};
