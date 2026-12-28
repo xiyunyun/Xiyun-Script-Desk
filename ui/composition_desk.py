@@ -154,6 +154,9 @@ class CompositionDeskWindow(QWidget):
         self._bm_zoom_save_timer = QTimer(self)
         self._bm_zoom_save_timer.setSingleShot(True)
         self._bm_zoom_save_timer.timeout.connect(self._emit_blocking_zoom_changed)
+        self._copy_png_flash_timer = QTimer(self)
+        self._copy_png_flash_timer.setSingleShot(True)
+        self._copy_png_flash_timer.timeout.connect(self._restore_copy_png_btn)
         self._is_expanded = False
         self._normal_geometry: Optional[QRect] = None
         self._normal_size: Optional[QSize] = None
@@ -192,6 +195,9 @@ class CompositionDeskWindow(QWidget):
         self._sc_redo_sz = QShortcut(QKeySequence("Ctrl+Shift+Z"), self)
         self._sc_redo_sz.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         self._sc_redo_sz.activated.connect(self._on_shortcut_redo)
+        self._sc_copy_png = QShortcut(QKeySequence("Ctrl+Shift+C"), self)
+        self._sc_copy_png.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        self._sc_copy_png.activated.connect(self._on_copy_png)
 
         i18n.language_changed.connect(self.retranslate_ui)
         theme_manager.theme_changed.connect(self.apply_theme)
@@ -291,6 +297,13 @@ class CompositionDeskWindow(QWidget):
         self._reset_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self._reset_btn.clicked.connect(self._on_reset_view)
         h_lay.addWidget(self._reset_btn, 0)
+
+        self._copy_png_btn = QPushButton(tr("comp_desk.copy_png"), self._header)
+        self._copy_png_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._copy_png_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._copy_png_btn.setToolTip(tr("comp_desk.copy_png_tip"))
+        self._copy_png_btn.clicked.connect(self._on_copy_png)
+        h_lay.addWidget(self._copy_png_btn, 0)
 
         self._export_btn = QPushButton(tr("comp_desk.export_png"), self._header)
         self._export_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -2034,7 +2047,25 @@ class CompositionDeskWindow(QWidget):
         self._refresh_views()
         self._persist_spec()
 
-    # Export / Clear
+    # Export / Copy / Clear
+    def _restore_copy_png_btn(self) -> None:
+        self._copy_png_btn.setText(tr("comp_desk.copy_png"))
+
+    def _on_copy_png(self) -> None:
+        img = render_composition_qimage(
+            self._spec,
+            self._chars_map(),
+            self._resolve_image_path,
+            width=1280,
+            show_labels=True,
+            lang=i18n.language,
+        )
+        clipboard = QApplication.clipboard()
+        if clipboard is not None and not img.isNull():
+            clipboard.setImage(img)
+            self._copy_png_btn.setText(tr("comp_desk.copied_png"))
+            self._copy_png_flash_timer.start(1400)
+
     def _on_export_png(self) -> None:
         default_name = f"composition_3d_{self._spec['template']}.png"
         path_str, _ = QFileDialog.getSaveFileName(
@@ -2386,6 +2417,9 @@ class CompositionDeskWindow(QWidget):
         self._refresh_header_title()
         self._autosave_badge.setText(tr("comp_desk.autosaved"))
         self._reset_btn.setText(tr("comp_desk.reset_view"))
+        self._copy_png_flash_timer.stop()
+        self._copy_png_btn.setText(tr("comp_desk.copy_png"))
+        self._copy_png_btn.setToolTip(tr("comp_desk.copy_png_tip"))
         self._export_btn.setText(tr("comp_desk.export_png"))
         self._clear_btn.setText(tr("comp_desk.clear"))
         self._guides_chk.setText(tr("comp_desk.guides"))

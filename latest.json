@@ -1,10 +1,10 @@
 {
-  "version": "1.9.1",
-  "tagName": "v1.9.1",
-  "name": "XiyunScriptDesk v1.9.1",
-  "publishedAt": "2026-12-27T14:01:35.619062Z",
-  "htmlUrl": "https://github.com/xiyunyun/Xiyun-Script-Desk/releases/tag/v1.9.1",
-  "notes": "### 更新亮点 / Highlights\n\n**简体中文**\n- **俯视调度图预览比例滑块与平移**：构图台右侧「俯视调度图」新增 `50%–400%` 预览比例滑块与一键 `100%` 居中重置按钮（偏好自动记忆到 `app_config.json`），支持画布上滚轮以鼠标为中心缩放、左键拖空白处或中键平移、双击空白处快速复位；网格与左下角比例尺随倍率自适应（放大后自动浮现 `0.5m` 细分网格，比例尺在 `0.5m / 1m / 2m / 5m` 间动态切换），多角色与多景物布景不再挤成一团。\n- **单实例运行保护 & 已有窗口自动唤醒**：新增基于 Windows 原生内核互斥体 + 命名管道的单开保护（零额外依赖，崩溃自动释放不留残留锁）。同一存档目录已在运行时再次启动不会多开导致存档错乱，而是自动将原有窗口（含最小化与隐藏在系统托盘中的窗口）直接拉到前台；同时正式打包版与源码本地测试按运行模式与存档路径独立隔离，可安全共存。\n- **修复构图台快捷键失效与焦点切回**：补齐 `ui/composition_desk.py` 缺失的 `QLineEdit` 导入，恢复构图台内 `G / R / S / F / Esc / 1 / 2 / 3 / ← / →` 及 `Ctrl+Z / Ctrl+Y` 全部快捷键，同时为 3D 取景框与俯视调度图开启点击切焦并支持小键盘 `1 / 2 / 3` 切页。\n\n**English**\n- **Top-Down Blocking Map Zoom Slider & Pan**: Added a `50%–400%` preview scale slider and one-click `100%` reset button beneath the Composition Desk Top-Down Map (persisted in `app_config.json`), plus cursor-centered wheel zoom, empty-space/middle-drag panning, double-click reset, adaptive `0.5m` sub-grid at close zoom, and dynamic metric scale bar (`0.5m / 1m / 2m / 5m`) to keep crowded scenes spacious and readable.\n- **Single-Instance Guard & Existing-Window Wake-Up**: Added native Win32 Kernel Mutex + Named Pipe single-instance protection (zero extra dependencies, crash-safe) scoped by runtime mode (`prod` vs `dev`) and storage directory. Re-launching while already running restores and foregrounds the existing window (including minimized or tray-hidden) to prevent save corruption, while keeping packaged builds and local source test runs coexistent.\n- **Composition Desk Shortcuts & Focus Fix**: Fixed a missing `QLineEdit` import in `ui/composition_desk.py` that broke `G / R / S / F / Esc / 1 / 2 / 3 / ← / →` and `Ctrl+Z / Ctrl+Y`, added `ClickFocus` to the 3D viewfinder and top-down map, and enabled numpad `1 / 2 / 3` tab switching.\n\n### 安装包说明 / Assets\n- **`XiyunScriptDesk-v1.9.1-win64-setup.exe`** — Windows 64 位安装版（免管理员权限，显示中文名「熙云剧本台」，卸载保留 `ScriptData/`）\n- **`XiyunScriptDesk-v1.9.1-win64-portable.zip`** — Windows 64 位绿色便携版（解压即用，零注册表，支持一键自动升级）",
+  "version": "1.9.2",
+  "tagName": "v1.9.2",
+  "name": "XiyunScriptDesk v1.9.2",
+  "publishedAt": "2026-12-28T15:52:32.361318Z",
+  "htmlUrl": "https://github.com/xiyunyun/Xiyun-Script-Desk/releases/tag/v1.9.2",
+  "notes": "### 更新亮点 / Highlights\n\n**简体中文**\n- **素材栏双击查看高清原图 & 顶部提示小字**：在左侧素材列表上方新增紧凑提示「双击查看原图 · 右键更多功能」；双击任意素材卡片（或右键「查看原图」）即可在毛玻璃灯箱弹窗中查看导入时保留的完整高清原图，支持滚轮以鼠标为中心缩放、拖拽平移、双击切换适配/100%、透明 PNG 自动垫轻微棋盘格、`← / →` 连续翻看全部素材、一键「复制图片」（`Ctrl+C`）、「编辑头像」与「打开所在目录」。\n- **素材栏剪贴板快捷流、实时筛选与引用查找**：\n  - **一键复制原图**：右键素材卡片新增「复制原图」，同时写入高清位图与本地文件 URL，切到网页生图工具、微信/QQ、PS 或资源管理器可直接 `Ctrl+V`。\n  - **剪贴板直接粘贴导入素材（`Ctrl+Shift+V`）**：支持全局 `Ctrl+Shift+V`、侧边栏内 `Ctrl+V`、右上角剪贴板粘贴按钮及右键空白处粘贴，自动识别剪贴板图片文件或截图位图并快速命名入库（支持撤回）。\n  - **实时筛选框**：侧边栏顶部新增筛选输入框，支持按名称与简称即时过滤，实时显示 `已筛选/总数`，`Esc` 一键清空。\n  - **查找所有引用**：右键素材卡片「查找所有引用」直接打开查找栏角色模式并高亮跳转全部出现处。\n- **剧本块与构图台效率快捷键 + 底边栏提示同步**：\n  - **`Ctrl+D` 一键复制当前块**（及块右键「复制此块」）：完整深拷贝当前块（含 3D 构图数据与时长）插入到下一行，支持单步撤回。\n  - **`Alt + ↑ / ↓` 微调块顺序**：键盘快速上下挪动当前块（同时兼容保留 `Ctrl+Shift+↑/↓`）。\n  - **构图台 / 构图预览一键「复制画面」（`Ctrl+Shift+C`）**：直接将 1280px 高清 3D 构图拷入剪贴板。\n  - **底边栏快捷键提示同步更新**：主窗口与构图台底边栏同步补全最新快捷键提示（鼠标悬停主底边栏可看完整快捷键速查表）。\n- **修复角色查找引用重复计数与高亮缺失**：同镜头块正文已有 `@角色` 时不再将 3D 构图重复计入一次匹配（纯 3D 构图镜头仍可命中，全部替换仍同步更新 3D 构图），并为台词说话人与 3D 构图缩略图补齐琥珀金高亮边框。\n\n**English**\n- **Original Asset Image Lightbox & Sidebar Hint**: Added a subtle usage hint above the sidebar asset list; double-click any asset card (or right-click **View Original Image**) to inspect the preserved full-resolution original image with cursor-anchored wheel zoom, drag pan, Fit/100% double-click toggle, subtle alpha checkerboard, `← / →` browsing across all assets, **Copy Image** (`Ctrl+C`), **Edit Avatar**, and **Open Folder**.\n- **Sidebar Clipboard Workflows, Live Filter & Find References**: Added **Copy Original Image** in card context menus, global `Ctrl+Shift+V` / sidebar `Ctrl+V` / header paste button / blank-area right-click to paste clipboard images directly as assets, a live name/alias filter box (`Esc` to clear), and **Find All References** jumping straight to Character Mode search.\n- **Block & Composition Desk Productivity Shortcuts + Status Bar Hints**: Added `Ctrl+D` to duplicate the active block (including 3D composition & duration), `Alt+↑/↓` to move blocks up/down (alongside `Ctrl+Shift+↑/↓`), one-click **Copy Image** (`Ctrl+Shift+C`) in the Composition Desk and preview dialog, and synced bottom status bar shortcut hints across `zh` / `en` / `ja`.\n- **Character Reference Search Fix**: Deduplicated camera shots that matched the same character in both inline `@` pills and 3D `composition_spec` (while keeping pure 3D-only hits and Replace All syncing intact), and added clear amber highlights for dialogue speaker badges and 3D composition thumbnails.\n\n### 安装包说明 / Assets\n- **`XiyunScriptDesk-v1.9.2-win64-setup.exe`** — Windows 64 位安装版（免管理员权限，显示中文名「熙云剧本台」，卸载保留 `ScriptData/`）\n- **`XiyunScriptDesk-v1.9.2-win64-portable.zip`** — Windows 64 位绿色便携版（解压即用，零注册表，支持一键自动升级）",
   "mirrors": [
     "https://ghfast.top/",
     "https://gh-proxy.com/",
@@ -13,16 +13,16 @@
   ],
   "assets": {
     "installer": {
-      "name": "XiyunScriptDesk-v1.9.1-win64-setup.exe",
-      "size": 20644825,
-      "sha256": "f3d96232bbc7efc7ebdfd2225b754975fc5bb7b405e53f639f494512de93419b",
-      "downloadUrl": "https://github.com/xiyunyun/Xiyun-Script-Desk/releases/download/v1.9.1/XiyunScriptDesk-v1.9.1-win64-setup.exe"
+      "name": "XiyunScriptDesk-v1.9.2-win64-setup.exe",
+      "size": 20663699,
+      "sha256": "c44c91ebc43c615ebc889f299af500a141a187b8ae9d6e86d4e41ef54b551e46",
+      "downloadUrl": "https://github.com/xiyunyun/Xiyun-Script-Desk/releases/download/v1.9.2/XiyunScriptDesk-v1.9.2-win64-setup.exe"
     },
     "portable": {
-      "name": "XiyunScriptDesk-v1.9.1-win64-portable.zip",
-      "size": 26604558,
-      "sha256": "ba40bc2f6aee3add505d7ba9db83722c6e77f5cf1aae99977368a2c2a58fbfe8",
-      "downloadUrl": "https://github.com/xiyunyun/Xiyun-Script-Desk/releases/download/v1.9.1/XiyunScriptDesk-v1.9.1-win64-portable.zip"
+      "name": "XiyunScriptDesk-v1.9.2-win64-portable.zip",
+      "size": 26624736,
+      "sha256": "b1f6599db10f90830b5fbecb5d11ce3ecaa3e3481b3746e3de85753529f7816f",
+      "downloadUrl": "https://github.com/xiyunyun/Xiyun-Script-Desk/releases/download/v1.9.2/XiyunScriptDesk-v1.9.2-win64-portable.zip"
     }
   }
 }

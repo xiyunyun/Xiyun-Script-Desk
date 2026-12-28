@@ -555,6 +555,40 @@ def build_panels_qss(
         border-color: {p.accent};
         background-color: {p.accent_soft};
     }}
+    #SidebarPasteBtn {{
+        background-color: {p.surface_bg};
+        border: 1px solid {p.divider};
+        border-radius: {s(6, 4)}px;
+        padding: {s(3)}px;
+    }}
+    #SidebarPasteBtn:hover {{
+        border-color: {p.accent};
+        background-color: {p.accent_soft};
+    }}
+    #SidebarSearchBox {{
+        background-color: {p.surface_bg};
+        border: 1px solid {p.divider};
+        border-radius: {s(7, 4)}px;
+    }}
+    #SidebarSearchBox:hover {{
+        border-color: {p.shadow_border};
+    }}
+    #SidebarSearchEdit {{
+        background-color: transparent;
+        border: none;
+        color: {p.text_primary};
+        font-size: {sf(11.5)};
+        padding: 0;
+    }}
+    #SidebarSearchClearBtn {{
+        background-color: transparent;
+        border: none;
+        border-radius: {s(4, 2)}px;
+        padding: 2px;
+    }}
+    #SidebarSearchClearBtn:hover {{
+        background-color: {p.surface_hover};
+    }}
     #SidebarImportBtn {{
         background-color: {p.surface_bg};
         border: 1px solid {p.divider};

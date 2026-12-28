@@ -32,9 +32,58 @@ class ChangelogEntry:
 
 _RAW_CHANGELOG: Tuple[Dict[str, object], ...] = (
     {
+        "version": "1.9.2",
+        "date": "2026-12-28",
+        "is_latest": True,
+        "headline": {
+            "zh": "素材双击原图预览、剪贴板粘贴/复制图片、侧边栏筛选与引用查找、块快捷复制移序及构图一键复制",
+            "en": "Original Image Lightbox, Clipboard Paste/Copy, Asset Filter, Block Duplicate/Move & Copy Composition",
+            "ja": "素材の原画プレビュー、クリップボード貼付/コピー、素材絞り込み、ブロック複製・移動と構図コピー",
+        },
+        "groups": (
+            (
+                "added",
+                {
+                    "zh": (
+                        "左侧素材栏支持双击查看高清原图（顶部新增「双击查看原图 · 右键更多功能」小字提示）：原图灯箱支持滚轮缩放、拖拽平移、透明棋盘格、左右键连续翻看全部素材、一键复制图片（Ctrl+C）、编辑头像与定位文件目录",
+                        "素材栏新增剪贴板快速工作流：随时按 Ctrl+Shift+V（或点侧栏顶部粘贴按钮 / 右键空白处）直接把截图或复制的图片导入为素材；右键素材卡片可一键「复制原图」或「查找所有引用」",
+                        "素材栏顶部新增实时筛选框，支持按名称与简称快速定位角色、场景和道具素材（Esc 一键清空）",
+                        "编辑器新增 Ctrl+D 一键复制当前块（完整保留 3D 构图与时长）以及 Alt+↑/↓ 键盘微调块顺序；构图台与构图大图预览新增一键「复制画面」（Ctrl+Shift+C），底边栏快捷键提示已同步更新",
+                    ),
+                    "en": (
+                        "Double-click any sidebar asset card to open its full-resolution original image in a lightbox viewer (with a subtle usage hint above the list), supporting wheel zoom, pan, transparency checkerboard, ←/→ navigation, Copy Image (Ctrl+C), Edit Avatar, and Open Folder",
+                        "Added sidebar clipboard workflows: press Ctrl+Shift+V (or click the header paste button / right-click blank space) to import copied images or screenshots directly; right-click any card to Copy Original Image or Find All References",
+                        "Added a real-time filter box above the sidebar list to quickly locate characters, scenes, and props by name or alias (press Esc to clear)",
+                        "Added Ctrl+D to duplicate the active block (preserving 3D composition & duration), Alt+↑/↓ to reorder blocks, and one-click Copy Image (Ctrl+Shift+C) in the Composition Desk and preview dialog, with updated bottom-bar shortcut hints",
+                    ),
+                    "ja": (
+                        "左サイドバーの素材カードをダブルクリックして高解像度の原画をプレビュー可能に（一覧上部にヒント表示を追加）：ホイール拡縮・ドラッグ移動・透過市松模様・←/→切替・画像コピー（Ctrl+C）・アイコン編集・フォルダ表示に対応",
+                        "クリップボード連携を追加：Ctrl+Shift+V（または上部ボタン／余白右クリック）でスクリーンショットやコピー画像を直接素材に追加、カード右クリックから「原画をコピー」「すべての引用を検索」が可能に",
+                        "サイドバー上部にリアルタイム絞り込み欄を追加し、キャラ・背景・小物を名前や略称ですばやく検索可能に（Esc でクリア）",
+                        "Ctrl+D で現在のブロックを 3D 構図・尺ごと複製、Alt+↑/↓ で順序移動、構図デスクとプレビューにワンクリック「画像をコピー」（Ctrl+Shift+C）を追加し、下部バーのショートカット案内を更新",
+                    ),
+                },
+            ),
+            (
+                "fixed",
+                {
+                    "zh": (
+                        "修复角色查找引用时同一镜头块因同时存在正文引用与 3D 构图绑定而被重复计数的问题，并为台词说话人与纯 3D 构图匹配补齐醒目高亮边框（全部替换仍会同步更新 3D 构图角色）",
+                    ),
+                    "en": (
+                        "Fixed Character Mode reference search double-counting shots that referenced the same character in both text and 3D composition, and added clear highlight borders for dialogue speaker and 3D-only matches while keeping Replace All synced",
+                    ),
+                    "ja": (
+                        "キャラクター検索で本文引用と 3D 構図の両方に含まれるカットが二重カウントされる問題を修正し、発言者や 3D 構図のみのヒットにもハイライト枠を追加（一括置換は引き続き 3D 構図も同期更新）",
+                    ),
+                },
+            ),
+        ),
+    },
+    {
         "version": "1.9.1",
         "date": "2026-12-27",
-        "is_latest": True,
+        "is_latest": False,
         "headline": {
             "zh": "俯视调度图比例调节与平移、单开防存档错乱自动唤起，以及构图台快捷键修复",
             "en": "Top-Down Map Zoom & Pan, Single-Instance Protection & Composition Desk Shortcut Fix",

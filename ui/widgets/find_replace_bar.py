@@ -541,6 +541,21 @@ class FindReplaceBar(QFrame):
         self._replace_row.setVisible(self._replace_expanded)
         self.apply_theme()
 
+    def select_source_character(self, char_id: str, include_all_slots: bool = True) -> bool:
+        """Select *char_id* in Character Mode and emit `char_query_changed`."""
+        idx = self.find_char_combo.findData(char_id)
+        if idx < 0:
+            return False
+        self.find_char_combo.blockSignals(True)
+        self.find_char_combo.setCurrentIndex(idx)
+        self.find_char_combo.blockSignals(False)
+        if include_all_slots and not self.char_all_slots_btn.isChecked():
+            self.char_all_slots_btn.blockSignals(True)
+            self.char_all_slots_btn.setChecked(True)
+            self.char_all_slots_btn.blockSignals(False)
+        self.char_query_changed.emit(char_id, self.char_all_slots_btn.isChecked())
+        return True
+
     def open_bar(
         self,
         with_replace: bool = False,

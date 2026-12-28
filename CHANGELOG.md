@@ -2,6 +2,24 @@
 
 All notable changes to **XiyunScriptDesk（熙云剧本台）** will be documented in this file.
 
+## [1.9.2] - 2026-12-28
+
+### Added
+- **Original Asset Image Lightbox Preview & Sidebar Hint**: Added `ui/widgets/asset_image_preview_dialog.py` so double-clicking any character/reference card in the left sidebar (or selecting **View Original Image** from its context menu) opens the preserved full-resolution original image in a frameless frosted-glass lightbox supporting cursor-anchored wheel zoom, drag panning, double-click Fit/100% toggle, subtle transparency checkerboard for alpha PNGs, `← / →` flipping across all assets, one-click **Copy Image** (`Ctrl+C`), **Edit Avatar**, and **Open Folder**. Added a subtle usage hint line (`双击查看原图 · 右键更多功能`) above the sidebar asset list.
+- **Sidebar Clipboard Workflows, Live Filter & Reference Lookup**:
+  - **Copy Original Image**: Added **Copy Original Image** to asset card context menus (copies both full-res bitmap and local file URL for pasting directly into web AI tools, editors, or Explorer).
+  - **Paste Clipboard Image (`Ctrl+Shift+V`)**: Added global `Ctrl+Shift+V`, sidebar `Ctrl+V`, a compact header paste button, and empty-area right-click paste to import copied image files or screenshots directly into the asset library (with quick naming dialog and Undo support).
+  - **Live Asset Filter**: Added an inline search box above the sidebar list to filter characters/assets by name or alias in real time (`Esc` to clear, shows `shown/total` count).
+  - **Find All References**: Added **Find All References** to asset card context menus, opening the Find bar directly in Character Mode for that asset.
+- **Script Block & Composition Desk Productivity Shortcuts**:
+  - **Duplicate Block (`Ctrl+D`)**: Deep-copies the active block (including 3D `composition_spec` and `duration_sec`) right below with single-step Undo, also available in the block context menu.
+  - **Move Block (`Alt+↑ / ↓`)**: Reorders the active block up or down cleanly (while preserving `Ctrl+Shift+↑/↓` compatibility).
+  - **Copy Composition Image (`Ctrl+Shift+C`)**: Added a one-click **Copy Image** button (1280px High-DPI PNG to clipboard) in both the Composition Desk header (`Ctrl+Shift+C`) and `CompositionPreviewDialog` (`Ctrl+C`).
+  - **Updated Bottom Status Bar Hints**: Synced main window and Composition Desk bottom shortcut hint strips (plus full hover tooltip) across `zh` / `en` / `ja` to reflect all new shortcuts.
+
+### Fixed
+- **Character Reference Search Deduplication & Highlights**: Fixed Character Mode search double-counting camera blocks that referenced the same character in both inline `@` pills and 3D `composition_spec` (pure 3D-only bindings are still found, and Replace/Replace All still syncs 3D actors cleanly). Added visible amber highlights for matched dialogue speaker badges and 3D composition thumbnails.
+
 ## [1.9.1] - 2026-12-27
 
 ### Added

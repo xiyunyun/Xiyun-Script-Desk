@@ -10,8 +10,9 @@ from typing import Callable, Dict, List, OrderedDict as OrderedDictType, Optiona
 import weakref
 
 from PySide6.QtCore import QEasingCurve, QRectF, Qt, QTimer, QVariantAnimation, Signal
-from PySide6.QtGui import QColor, QMouseEvent, QPainter, QPen, QPixmap
+from PySide6.QtGui import QColor, QKeyEvent, QKeySequence, QMouseEvent, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
+    QApplication,
     QFileDialog,
     QHBoxLayout,
     QLabel,
@@ -154,6 +155,7 @@ class CompositionThumbWidget(QWidget):
         self._render_queued = False
         self._hovered = False
         self._pressed = False
+        self._search_highlighted = False
         self._hover_scale = 0.86
 
         self.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -167,6 +169,13 @@ class CompositionThumbWidget(QWidget):
         self._anim.valueChanged.connect(self._on_anim_value)
 
         self.apply_scale()
+
+    def set_search_highlighted(self, highlighted: bool) -> None:
+        val = bool(highlighted)
+        if self._search_highlighted == val:
+            return
+        self._search_highlighted = val
+        self.update()
 
     def _on_anim_value(self, value) -> None:
         self._hover_scale = float(value)
@@ -310,14 +319,18 @@ class CompositionThumbWidget(QWidget):
 
         painter.drawPixmap(target, pm, QRectF(0, 0, pm.width(), pm.height()))
 
-        if self._hovered:
+        if self._search_highlighted or self._hovered:
             norm = normalize_spec(self._spec)
             frame = fit_frame_rect(
                 target.adjusted(1.5, 1.5, -1.5, -1.5),
                 norm["aspect_ratio"],
             )
             p = theme_manager.palette
-            painter.setPen(QPen(QColor(p.comp_tag_text), 1.6))
+            if self._search_highlighted:
+                bd = QColor("#F5C451" if theme_manager.theme == "dark" else "#D98A16")
+                painter.setPen(QPen(bd, 2.2))
+            else:
+                painter.setPen(QPen(QColor(p.comp_tag_text), 1.6))
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.drawRoundedRect(frame, 4.5, 4.5)
         painter.end()
@@ -425,6 +438,16 @@ class CompositionPreviewDialog(BaseStyledDialog):
         btn_row.setSpacing(8)
         btn_row.addStretch(1)
 
+        self._copy_flash_timer = QTimer(self)
+        self._copy_flash_timer.setSingleShot(True)
+        self._copy_flash_timer.timeout.connect(self._restore_copy_btn_label)
+
+        self._copy_btn = QPushButton(tr("comp_desk.copy_png"), self)
+        self._copy_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._copy_btn.setToolTip(tr("comp_desk.copy_png_tip"))
+        self._copy_btn.clicked.connect(self._on_copy_png)
+        btn_row.addWidget(self._copy_btn)
+
         self._export_btn = QPushButton(tr("comp_desk.export_png"), self)
         self._export_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._export_btn.clicked.connect(self._on_export_png)
@@ -446,6 +469,35 @@ class CompositionPreviewDialog(BaseStyledDialog):
     def _on_edit(self) -> None:
         self.accept()
         self.edit_requested.emit()
+
+    def _restore_copy_btn_label(self) -> None:
+        self._copy_btn.setText(tr("comp_desk.copy_png"))
+
+    def _on_copy_png(self) -> None:
+        norm = normalize_spec(self._spec)
+        img = render_composition_qimage(
+            norm,
+            self._characters_map,
+            self._resolve_image_path,
+            width=1280,
+            show_labels=True,
+            lang=i18n.language,
+        )
+        clipboard = QApplication.clipboard()
+        if clipboard is not None and not img.isNull():
+            clipboard.setImage(img)
+            self._copy_btn.setText(tr("comp_desk.copied_png"))
+            self._copy_flash_timer.start(1400)
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:  # type: ignore[override]
+        if event.matches(QKeySequence.StandardKey.Copy) or (
+            bool(event.modifiers() & Qt.KeyboardModifier.ControlModifier)
+            and event.key() == Qt.Key.Key_C
+        ):
+            self._on_copy_png()
+            event.accept()
+            return
+        super().keyPressEvent(event)
 
     def _on_export_png(self) -> None:
         norm = normalize_spec(self._spec)

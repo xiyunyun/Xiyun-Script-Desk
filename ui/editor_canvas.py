@@ -985,6 +985,7 @@ class EditorCanvas(QWidget):
         card.type_change_requested.connect(self.change_block_type)
         card.character_change_requested.connect(self.set_block_character)
         card.delete_requested.connect(self._on_delete_block_requested)
+        card.duplicate_requested.connect(self.duplicate_block)
         card.move_up_requested.connect(lambda bid: self.move_block(bid, -1))
         card.move_down_requested.connect(lambda bid: self.move_block(bid, 1))
         card.insert_after_requested.connect(self._on_insert_after)
@@ -1219,6 +1220,13 @@ class EditorCanvas(QWidget):
             self._find_bar.set_characters(self._project.characters, self._resolve_image_path)
         self._find_bar.open_bar(with_replace=with_replace, initial_query=initial, mode=mode)
 
+    def open_find_for_character(self, char_id: str) -> None:
+        if self._project is None or not char_id:
+            return
+        self._find_bar.set_characters(self._project.characters, self._resolve_image_path)
+        self._find_bar.open_bar(with_replace=False, mode="character")
+        self._find_bar.select_source_character(char_id, include_all_slots=True)
+
     def close_find_bar(self) -> None:
         self._find_bar.close_bar()
 
@@ -1256,12 +1264,17 @@ class EditorCanvas(QWidget):
             for blk in self._project.blocks:
                 if self._dialogue_only and blk.type != "dialogue":
                     continue
+                pill_spans = find_pill_matches_by_char_id(blk.content, src_id)
                 if include_all and blk.type == "dialogue" and blk.character_id == src_id:
                     self._search_matches.append((blk.id, "speaker", 0, 0))
-                if include_all and composition_spec_uses_char(blk.composition_spec, src_id):
-                    self._search_matches.append((blk.id, "composition", 0, 0))
-                for s, e in find_pill_matches_by_char_id(blk.content, src_id):
+                for s, e in pill_spans:
                     self._search_matches.append((blk.id, "content", s, e))
+                if (
+                    include_all
+                    and not pill_spans
+                    and composition_spec_uses_char(blk.composition_spec, src_id)
+                ):
+                    self._search_matches.append((blk.id, "composition", 0, 0))
         else:
             query = self._find_bar.query()
             case_sensitive = self._find_bar.case_sensitive()
@@ -1455,6 +1468,19 @@ class EditorCanvas(QWidget):
                     changed = True
                     if card is not None:
                         card.reload_field_from_block("content")
+                if (
+                    changed
+                    and self._find_bar.include_all_char_slots()
+                    and not find_pill_matches_by_char_id(blk.content, src_id)
+                    and composition_spec_uses_char(blk.composition_spec, src_id)
+                ):
+                    new_spec, spec_changed = replace_char_in_composition_spec(
+                        blk.composition_spec, src_id, dst_id
+                    )
+                    if spec_changed:
+                        blk.composition_spec = new_spec
+                        if card is not None:
+                            card.refresh_composition_thumb()
         finally:
             self._suppress_triggers = False
         if not changed:
@@ -1485,6 +1511,12 @@ class EditorCanvas(QWidget):
                 comp_ids.append(block_id)
             elif field_name == "content":
                 pill_spans.setdefault(block_id, []).append((start, end))
+        if self._find_bar.include_all_char_slots():
+            for blk in self._project.blocks:
+                if self._dialogue_only and blk.type != "dialogue":
+                    continue
+                if blk.id not in comp_ids and composition_spec_uses_char(blk.composition_spec, src_id):
+                    comp_ids.append(blk.id)
 
         total_replaced = len(self._search_matches)
         self.before_structural_change.emit()
@@ -1803,6 +1835,61 @@ class EditorCanvas(QWidget):
             self.apply_view_filters()
         self.project_modified.emit()
         return True
+
+    def duplicate_block(
+        self,
+        block_id: Optional[str] = None,
+        record_history: bool = True,
+    ) -> Optional[ScriptBlock]:
+        """Deep-copy *block_id* (or active block) and insert it right below with a fresh ID."""
+        if self._project is None:
+            return None
+        target_id = block_id or self._active_block_id
+        if not target_id:
+            return None
+        idx = next((i for i, b in enumerate(self._project.blocks) if b.id == target_id), -1)
+        if idx < 0:
+            return None
+        src = self._project.blocks[idx]
+
+        if record_history:
+            self.before_structural_change.emit()
+        self.hide_popups()
+
+        dup = src.clone()
+        dup.id = f"blk_{uuid.uuid4().hex[:10]}"
+        insert_idx = idx + 1
+        self._project.blocks.insert(insert_idx, dup)
+        card = self._create_card(dup)
+        self._cards.insert(insert_idx, card)
+        self._cards_by_id[dup.id] = card
+
+        if dup.type != "scene":
+            for back_i in range(insert_idx - 1, -1, -1):
+                if self._project.blocks[back_i].type == "scene":
+                    self._collapsed_scenes.discard(self._project.blocks[back_i].id)
+                    break
+
+        self._sync_scene_groups()
+        self.refresh_scene_numbers()
+        self._update_empty_hint()
+        self.apply_view_filters()
+        self._refresh_add_bar_hint()
+        card.recalculate_height()
+
+        appended_at_end = (insert_idx == len(self._project.blocks) - 1)
+        self.set_active_block(dup.id)
+        QTimer.singleShot(
+            20 if appended_at_end else 0,
+            lambda c=card, end=appended_at_end: self._focus_and_reveal(c, smooth_to_end=end),
+        )
+        self.project_modified.emit()
+        return dup
+
+    def move_active_block(self, delta: int) -> bool:
+        if not self._active_block_id:
+            return False
+        return self.move_block(self._active_block_id, delta)
 
     def move_block(self, block_id: str, delta: int, record_history: bool = True) -> bool:
         if self._project is None or delta == 0:

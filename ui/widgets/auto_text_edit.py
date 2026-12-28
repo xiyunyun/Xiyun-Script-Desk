@@ -42,6 +42,7 @@ class AutoTextEdit(QTextEdit):
     height_changed = Signal(int)
     move_up_requested = Signal()
     move_down_requested = Signal()
+    duplicate_requested = Signal()       # Ctrl+D
     focused_in = Signal()
     new_block_requested = Signal()       # Ctrl+Enter
     tab_pressed = Signal(bool)           # shift_held
@@ -210,8 +211,14 @@ class AutoTextEdit(QTextEdit):
             event.accept()
             return
 
-        # 3. Block reorder (Ctrl+Shift+Up/Down)
-        if ctrl and shift and not alt:
+        # 3. Duplicate current block (Ctrl+D)
+        if ctrl and not shift and not alt and key == Qt.Key.Key_D:
+            self.duplicate_requested.emit()
+            event.accept()
+            return
+
+        # 3b. Block reorder (Alt+Up/Down or Ctrl+Shift+Up/Down)
+        if (alt and not ctrl and not shift) or (ctrl and shift and not alt):
             if key == Qt.Key.Key_Up:
                 self.move_up_requested.emit()
                 event.accept()

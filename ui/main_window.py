@@ -201,6 +201,11 @@ class MainWindow(QMainWindow):
         self._external_status_timer.setInterval(4000)
         self._external_status_timer.timeout.connect(self._restore_saved_status_after_sync)
 
+        self._status_notice_timer = QTimer(self)
+        self._status_notice_timer.setSingleShot(True)
+        self._status_notice_timer.timeout.connect(self._clear_status_notice)
+        self._active_status_notice: str = ""
+
         self.setMinimumSize(640, 480)
         self._build_ui()
         self._setup_system_tray()
@@ -346,6 +351,10 @@ class MainWindow(QMainWindow):
         self.sidebar.character_ref_insert_requested.connect(self._on_char_ref_insert_requested)
         self.sidebar.character_insert_requested.connect(self._on_char_insert_requested)
         self.sidebar.character_focus_toggled.connect(self._on_char_focus_toggled)
+        self.sidebar.character_find_refs_requested.connect(
+            lambda cid: self.editor_canvas.open_find_for_character(cid)
+        )
+        self.sidebar.status_notice.connect(self.show_status_notice)
         self.sidebar.character_renamed.connect(self._on_char_renamed)
         self.sidebar.character_alias_changed.connect(self._on_char_alias_changed)
         self.sidebar.character_color_changed.connect(self._on_char_color_changed)
@@ -486,6 +495,60 @@ class MainWindow(QMainWindow):
         self._replace_shortcut.activated.connect(
             lambda: self.editor_canvas.open_find_bar(with_replace=True)
         )
+
+        self._duplicate_block_shortcut = QShortcut(QKeySequence("Ctrl+D"), self)
+        self._duplicate_block_shortcut.setContext(Qt.ShortcutContext.WindowShortcut)
+        self._duplicate_block_shortcut.activated.connect(self._on_shortcut_duplicate_block)
+
+        self._move_block_up_shortcut = QShortcut(QKeySequence("Alt+Up"), self)
+        self._move_block_up_shortcut.setContext(Qt.ShortcutContext.WindowShortcut)
+        self._move_block_up_shortcut.activated.connect(lambda: self._on_shortcut_move_block(-1))
+
+        self._move_block_down_shortcut = QShortcut(QKeySequence("Alt+Down"), self)
+        self._move_block_down_shortcut.setContext(Qt.ShortcutContext.WindowShortcut)
+        self._move_block_down_shortcut.activated.connect(lambda: self._on_shortcut_move_block(1))
+
+        self._paste_asset_shortcut = QShortcut(QKeySequence("Ctrl+Shift+V"), self)
+        self._paste_asset_shortcut.setContext(Qt.ShortcutContext.WindowShortcut)
+        self._paste_asset_shortcut.activated.connect(self.sidebar.paste_from_clipboard)
+
+    def _is_focus_in_non_editor_input(self) -> bool:
+        fw = QApplication.focusWidget()
+        if fw is None:
+            return False
+        if self.sidebar.isAncestorOf(fw):
+            return True
+        if hasattr(self, "ai_panel") and self.ai_panel.isAncestorOf(fw):
+            return True
+        if hasattr(self.editor_canvas, "_find_bar") and self.editor_canvas._find_bar.isAncestorOf(fw):
+            return True
+        return False
+
+    def _on_shortcut_duplicate_block(self) -> None:
+        if self._is_focus_in_non_editor_input():
+            return
+        self.editor_canvas.duplicate_block()
+
+    def _on_shortcut_move_block(self, delta: int) -> None:
+        if self._is_focus_in_non_editor_input():
+            return
+        self.editor_canvas.move_active_block(delta)
+
+    def show_status_notice(self, message: str, duration_ms: int = 2600) -> None:
+        msg = (message or "").strip()
+        if not msg:
+            return
+        self._active_status_notice = msg
+        self.status_hint_label.setText(msg)
+        self.status_hint_label.setVisible(True)
+        self._status_notice_timer.start(max(800, int(duration_ms)))
+
+    def _clear_status_notice(self) -> None:
+        self._active_status_notice = ""
+        self.status_hint_label.setText(tr("stats.shortcuts_hint"))
+        self.status_hint_label.setToolTip(tr("stats.shortcuts_tooltip"))
+        s = theme_manager.scaled
+        self.status_hint_label.setVisible(self.width() >= s(1060, 880))
 
     def _toggle_maximize_restore(self) -> None:
         if self.isMaximized():
@@ -742,7 +805,7 @@ class MainWindow(QMainWindow):
             compact=(width < s(self.COMPACT_TOPBAR_WIDTH, 820)),
             ultra_compact=(width < s(self.ULTRA_COMPACT_TOPBAR_WIDTH, 620)),
         )
-        self.status_hint_label.setVisible(width >= s(1060, 880))
+        self.status_hint_label.setVisible(bool(self._active_status_notice) or width >= s(1060, 880))
         sidebar_changed = False
 
         if width < self.AUTO_COLLAPSE_WIDTH:
@@ -844,7 +907,11 @@ class MainWindow(QMainWindow):
             self.status_stats_label.setText(f"{summary}  |  {focus_part}")
         else:
             self.status_stats_label.setText(summary)
-        self.status_hint_label.setText(tr("stats.shortcuts_hint"))
+        if self._active_status_notice:
+            self.status_hint_label.setText(self._active_status_notice)
+        else:
+            self.status_hint_label.setText(tr("stats.shortcuts_hint"))
+        self.status_hint_label.setToolTip(tr("stats.shortcuts_tooltip"))
         self.scale_slider.setToolTip(tr("scale.tooltip"))
         self.scale_value_btn.setToolTip(tr("scale.reset_tip"))
         self.scale_value_btn.setText(f"{int(round(theme_manager.scale * 100))}%")
@@ -2021,6 +2088,7 @@ class MainWindow(QMainWindow):
         self._stats_timer.stop()
         self._mirror_reload_timer.stop()
         self._external_status_timer.stop()
+        self._status_notice_timer.stop()
         PersistentOverlay.close_all()
         if hasattr(self, "ai_panel"):
             self.ai_panel.dispose()

@@ -243,6 +243,7 @@ class BlockCard(QFrame):
     type_change_requested = Signal(str, str)
     character_change_requested = Signal(str, object)
     delete_requested = Signal(str)
+    duplicate_requested = Signal(str)
     move_up_requested = Signal(str)
     move_down_requested = Signal(str)
     insert_after_requested = Signal(str, str)
@@ -268,6 +269,7 @@ class BlockCard(QFrame):
         self._parent_hovered = False
         self._dimmed = False
         self._speaker_highlighted = False
+        self._speaker_search_highlighted = False
         self._syncing = False
         self._avatar_pressed = False
         self._char_style_key: Optional[tuple] = None
@@ -351,6 +353,7 @@ class BlockCard(QFrame):
         edit.cursorPositionChanged.connect(lambda: self.text_trigger_changed.emit(self.block.id))
         edit.move_up_requested.connect(lambda: self.move_up_requested.emit(self.block.id))
         edit.move_down_requested.connect(lambda: self.move_down_requested.emit(self.block.id))
+        edit.duplicate_requested.connect(lambda: self.duplicate_requested.emit(self.block.id))
         edit.focused_in.connect(lambda: self.activated.emit(self.block.id))
         edit.new_block_requested.connect(lambda: self.new_block_requested.emit(self.block.id))
         edit.tab_pressed.connect(lambda rev: self.tab_cycle_requested.emit(self.block.id, rev))
@@ -824,7 +827,10 @@ class BlockCard(QFrame):
             ):
                 self.redo_requested.emit()
                 return True
-            if ctrl and shift and not alt:
+            if ctrl and not shift and not alt and key == Qt.Key.Key_D:
+                self.duplicate_requested.emit(self.block.id)
+                return True
+            if (alt and not ctrl and not shift) or (ctrl and shift and not alt):
                 if key == Qt.Key.Key_Up:
                     self.move_up_requested.emit(self.block.id)
                     return True
@@ -1093,6 +1099,11 @@ class BlockCard(QFrame):
                 )
 
             menu.add_separator()
+            menu.add_item(
+                tr("block.duplicate"),
+                callback=lambda: self.duplicate_requested.emit(self.block.id),
+                icon=get_icon("copy", p.text_primary, 14, self),
+            )
             menu.add_item(tr("block.move_up"), callback=lambda: self.move_up_requested.emit(self.block.id))
             menu.add_item(tr("block.move_down"), callback=lambda: self.move_down_requested.emit(self.block.id))
             menu.add_separator()
@@ -1326,6 +1337,8 @@ class BlockCard(QFrame):
             s(7),
             font_px,
             self._dimmed,
+            self._speaker_search_highlighted,
+            theme_manager.theme,
         )
         if style_key != self._char_style_key:
             self._char_style_key = style_key
@@ -1335,13 +1348,24 @@ class BlockCard(QFrame):
                     f"border-bottom-left-radius: 7px; border: none;"
                 )
             if self.char_btn is not None:
-                self.char_btn.setStyleSheet(
-                    f"QToolButton#BlockCharBtn {{ background-color: {pill_bg}; color: {pill_fg}; "
-                    f"border: 1px solid {_hex_with_alpha(hex_color, border_alpha)}; border-radius: {s(5, 3)}px; "
-                    f"padding: {s(2)}px {s(7)}px; font-size: {font_px:g}px; font-weight: 600; }}"
-                    f"QToolButton#BlockCharBtn:hover {{ background-color: {_hex_with_alpha(hex_color, bg_alpha + 0.14)}; "
-                    f"border-color: {hex_color}; }}"
-                )
+                if self._speaker_search_highlighted:
+                    is_dark = theme_manager.theme == "dark"
+                    hi_bg = "#785319" if is_dark else "#FFE699"
+                    hi_fg = "#FFFFFF" if is_dark else "#1F2329"
+                    hi_bd = "#F5C451" if is_dark else "#D98A16"
+                    self.char_btn.setStyleSheet(
+                        f"QToolButton#BlockCharBtn {{ background-color: {hi_bg}; color: {hi_fg}; "
+                        f"border: 2px solid {hi_bd}; border-radius: {s(5, 3)}px; "
+                        f"padding: {s(1)}px {s(6)}px; font-size: {font_px:g}px; font-weight: 700; }}"
+                    )
+                else:
+                    self.char_btn.setStyleSheet(
+                        f"QToolButton#BlockCharBtn {{ background-color: {pill_bg}; color: {pill_fg}; "
+                        f"border: 1px solid {_hex_with_alpha(hex_color, border_alpha)}; border-radius: {s(5, 3)}px; "
+                        f"padding: {s(2)}px {s(7)}px; font-size: {font_px:g}px; font-weight: 600; }}"
+                        f"QToolButton#BlockCharBtn:hover {{ background-color: {_hex_with_alpha(hex_color, bg_alpha + 0.14)}; "
+                        f"border-color: {hex_color}; }}"
+                    )
 
     def recalculate_height(self) -> None:
         if self.text_edit is not None:
@@ -1428,6 +1452,11 @@ class BlockCard(QFrame):
             self.scene_location_edit.setFocus(Qt.FocusReason.OtherFocusReason)
 
     def clear_search_highlight(self) -> None:
+        if self._speaker_search_highlighted:
+            self._speaker_search_highlighted = False
+            self.refresh_character_display(refresh_pills=False)
+        if self.comp_thumb is not None:
+            self.comp_thumb.set_search_highlighted(False)
         if self.text_edit is not None:
             self.text_edit.setExtraSelections([])
         for le in (self.emotion_edit, self.scene_location_edit, self.scene_time_edit):
@@ -1441,7 +1470,13 @@ class BlockCard(QFrame):
         raw_end: int,
     ) -> None:
         self.clear_search_highlight()
-        if field_name in ("speaker", "composition"):
+        if field_name == "speaker":
+            self._speaker_search_highlighted = True
+            self.refresh_character_display(refresh_pills=False)
+            return
+        if field_name == "composition":
+            if self.comp_thumb is not None:
+                self.comp_thumb.set_search_highlighted(True)
             return
         if field_name == "scene_location" and self.scene_location_edit is not None:
             self.scene_location_edit.setSelection(raw_start, max(0, raw_end - raw_start))
