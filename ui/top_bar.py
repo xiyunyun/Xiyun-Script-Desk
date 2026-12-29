@@ -25,14 +25,13 @@ from core.paths import get_resource_path
 from core.storage import ProjectSummary
 from ui.icons import get_icon
 from ui.theme import theme_manager
-from ui.widgets.persistent_popup import PersistentOverlay
-from ui.widgets.project_switcher import ProjectSwitcherPopup
 
 
 class TopBar(QFrame):
     """Frameless integrated title bar with adaptive wide Project Switcher and window controls."""
 
     toggle_sidebar_clicked = Signal()
+    open_project_manager_clicked = Signal()
     project_selected = Signal(str)
     project_switcher_about_to_open = Signal()
     new_project_clicked = Signal()
@@ -67,16 +66,6 @@ class TopBar(QFrame):
         self._active_project_title: str = ""
         self._update_badge_text: str = ""
         self._update_badge_ready: bool = False
-
-        self.switcher_popup = ProjectSwitcherPopup(self.window())
-        self.switcher_popup.hide()
-        self.switcher_popup.project_selected.connect(self.project_selected.emit)
-        self.switcher_popup.new_project_requested.connect(self.new_project_clicked.emit)
-        self.switcher_popup.import_project_requested.connect(self.import_project_clicked.emit)
-        self.switcher_popup.backups_project_requested.connect(self.backups_project_clicked.emit)
-        self.switcher_popup.duplicate_project_requested.connect(self.duplicate_project_clicked.emit)
-        self.switcher_popup.rename_project_requested.connect(self.rename_project_clicked.emit)
-        self.switcher_popup.delete_project_requested.connect(self.delete_project_clicked.emit)
 
         self._build_ui()
         self.retranslate_ui()
@@ -126,15 +115,14 @@ class TopBar(QFrame):
         self.sidebar_btn.clicked.connect(self.toggle_sidebar_clicked.emit)
         layout.addWidget(self.sidebar_btn)
 
-        # Wide adaptive Project Switcher button replacing cramped QComboBox
+        # Wide adaptive Project Manager launcher button
         self.project_btn = QPushButton(self)
         self.project_btn.setObjectName("ProjectSwitcherBtn")
         self.project_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.project_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.project_btn.setMinimumWidth(140)
         self.project_btn.setMaximumWidth(340)
-        self.project_btn.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
-        self.project_btn.setIconSize(QSize(13, 13))
+        self.project_btn.setIconSize(QSize(14, 14))
         self.project_btn.clicked.connect(self._open_project_switcher)
         layout.addWidget(self.project_btn)
 
@@ -210,13 +198,7 @@ class TopBar(QFrame):
         layout.addWidget(self.close_btn)
 
     def _open_project_switcher(self) -> None:
-        if not self.switcher_popup.isVisible() and not PersistentOverlay.was_just_toggled_closed(
-            self.project_btn
-        ):
-            self.project_switcher_about_to_open.emit()
-        self.switcher_popup.toggle_for_anchor(
-            self._projects, self._active_project_id, self.project_btn
-        )
+        self.open_project_manager_clicked.emit()
 
     def _refresh_project_btn_text(self) -> None:
         title = self._active_project_title or tr("app.untitled")
@@ -443,7 +425,7 @@ class TopBar(QFrame):
             wb.setIconSize(QSize(sz_sm, sz_sm))
 
         self.sidebar_btn.setIcon(get_icon("sidebar", p.text_primary, sz_lg, self))
-        self.project_btn.setIcon(get_icon("chevron_down", p.text_secondary, sz_sm, self))
+        self.project_btn.setIcon(get_icon("folder", p.accent, sz_md, self))
         self.new_project_btn.setIcon(get_icon("plus", p.text_primary, sz_lg, self))
         self.dialogue_only_btn.setIcon(get_icon("filter", p.text_primary, sz_md, self))
         self.comp_desk_btn.setIcon(

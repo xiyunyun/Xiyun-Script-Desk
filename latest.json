@@ -1,10 +1,10 @@
 {
-  "version": "1.9.2",
-  "tagName": "v1.9.2",
-  "name": "XiyunScriptDesk v1.9.2",
-  "publishedAt": "2026-12-28T15:52:32.361318Z",
-  "htmlUrl": "https://github.com/xiyunyun/Xiyun-Script-Desk/releases/tag/v1.9.2",
-  "notes": "### 更新亮点 / Highlights\n\n**简体中文**\n- **素材栏双击查看高清原图 & 顶部提示小字**：在左侧素材列表上方新增紧凑提示「双击查看原图 · 右键更多功能」；双击任意素材卡片（或右键「查看原图」）即可在毛玻璃灯箱弹窗中查看导入时保留的完整高清原图，支持滚轮以鼠标为中心缩放、拖拽平移、双击切换适配/100%、透明 PNG 自动垫轻微棋盘格、`← / →` 连续翻看全部素材、一键「复制图片」（`Ctrl+C`）、「编辑头像」与「打开所在目录」。\n- **素材栏剪贴板快捷流、实时筛选与引用查找**：\n  - **一键复制原图**：右键素材卡片新增「复制原图」，同时写入高清位图与本地文件 URL，切到网页生图工具、微信/QQ、PS 或资源管理器可直接 `Ctrl+V`。\n  - **剪贴板直接粘贴导入素材（`Ctrl+Shift+V`）**：支持全局 `Ctrl+Shift+V`、侧边栏内 `Ctrl+V`、右上角剪贴板粘贴按钮及右键空白处粘贴，自动识别剪贴板图片文件或截图位图并快速命名入库（支持撤回）。\n  - **实时筛选框**：侧边栏顶部新增筛选输入框，支持按名称与简称即时过滤，实时显示 `已筛选/总数`，`Esc` 一键清空。\n  - **查找所有引用**：右键素材卡片「查找所有引用」直接打开查找栏角色模式并高亮跳转全部出现处。\n- **剧本块与构图台效率快捷键 + 底边栏提示同步**：\n  - **`Ctrl+D` 一键复制当前块**（及块右键「复制此块」）：完整深拷贝当前块（含 3D 构图数据与时长）插入到下一行，支持单步撤回。\n  - **`Alt + ↑ / ↓` 微调块顺序**：键盘快速上下挪动当前块（同时兼容保留 `Ctrl+Shift+↑/↓`）。\n  - **构图台 / 构图预览一键「复制画面」（`Ctrl+Shift+C`）**：直接将 1280px 高清 3D 构图拷入剪贴板。\n  - **底边栏快捷键提示同步更新**：主窗口与构图台底边栏同步补全最新快捷键提示（鼠标悬停主底边栏可看完整快捷键速查表）。\n- **修复角色查找引用重复计数与高亮缺失**：同镜头块正文已有 `@角色` 时不再将 3D 构图重复计入一次匹配（纯 3D 构图镜头仍可命中，全部替换仍同步更新 3D 构图），并为台词说话人与 3D 构图缩略图补齐琥珀金高亮边框。\n\n**English**\n- **Original Asset Image Lightbox & Sidebar Hint**: Added a subtle usage hint above the sidebar asset list; double-click any asset card (or right-click **View Original Image**) to inspect the preserved full-resolution original image with cursor-anchored wheel zoom, drag pan, Fit/100% double-click toggle, subtle alpha checkerboard, `← / →` browsing across all assets, **Copy Image** (`Ctrl+C`), **Edit Avatar**, and **Open Folder**.\n- **Sidebar Clipboard Workflows, Live Filter & Find References**: Added **Copy Original Image** in card context menus, global `Ctrl+Shift+V` / sidebar `Ctrl+V` / header paste button / blank-area right-click to paste clipboard images directly as assets, a live name/alias filter box (`Esc` to clear), and **Find All References** jumping straight to Character Mode search.\n- **Block & Composition Desk Productivity Shortcuts + Status Bar Hints**: Added `Ctrl+D` to duplicate the active block (including 3D composition & duration), `Alt+↑/↓` to move blocks up/down (alongside `Ctrl+Shift+↑/↓`), one-click **Copy Image** (`Ctrl+Shift+C`) in the Composition Desk and preview dialog, and synced bottom status bar shortcut hints across `zh` / `en` / `ja`.\n- **Character Reference Search Fix**: Deduplicated camera shots that matched the same character in both inline `@` pills and 3D `composition_spec` (while keeping pure 3D-only hits and Replace All syncing intact), and added clear amber highlights for dialogue speaker badges and 3D composition thumbnails.\n\n### 安装包说明 / Assets\n- **`XiyunScriptDesk-v1.9.2-win64-setup.exe`** — Windows 64 位安装版（免管理员权限，显示中文名「熙云剧本台」，卸载保留 `ScriptData/`）\n- **`XiyunScriptDesk-v1.9.2-win64-portable.zip`** — Windows 64 位绿色便携版（解压即用，零注册表，支持一键自动升级）",
+  "version": "1.9.3",
+  "tagName": "v1.9.3",
+  "name": "XiyunScriptDesk v1.9.3",
+  "publishedAt": "2026-12-29T08:02:24.529129Z",
+  "htmlUrl": "https://github.com/xiyunyun/Xiyun-Script-Desk/releases/tag/v1.9.3",
+  "notes": "### 更新亮点 / Highlights\n\n**简体中文**\n- **全新独立左右分栏「剧本工程管理」窗口（`Ctrl+O`）**：取代原本狭小的下拉切换框，点击顶栏剧本名或按 `Ctrl+O` 即可打开独立可缩放窗口（附毛玻璃聚焦背景）：\n  - **左栏（工程卡片库 + 检索筛选排序）**：内置多关键词实时搜索（`Ctrl+F`，同时匹配剧本名、场景、正文与角色素材）、6 种排序方式（最近修改 / 最早修改 / 名称 A→Z / 场景最多 / 内容最多 / 参考图最多）以及 5 个剧本专属快捷筛选胶囊（`全部` / `近 7 天` / `含参考图` / `含 3D 构图` / `含台词`）；每份剧本以清晰独立的卡片呈现，支持单击预览、双击/`Enter` 打开、`↑/↓` 切换与右键快捷菜单。\n  - **右栏（工程详情预览面板）**：选中即展示场景数、台词数、镜头与 3D 构图数、预估总时长与字数明细，内置**参考图与角色素材画廊**（显示去重引用次数，点击任意图片直接打开原图灯箱翻看）、**场景结构概览**（`S01` / `S02`… 场次统计与开场摘录）、一键「打开目录」及固定底部操作栏（历史快照 / 复制 / 重命名 / 删除 / 打开剧本）。\n- **构图台全面升级（底图叠加、纯净底图、电影快操、实时运镜与舞台扩充）**：\n  - **参考底图叠加 & 纯净图模式**：镜头环境区可绑定左侧素材库原图作为背景并调节透明度（`10%–100%`）；取景器与大图预览新增 **纯净图** 勾选开关，一键隐藏网格、辅助线、选框与悬浮标牌，直接用于实时预览、复制画面（`Ctrl+Shift+C`）与导出干净的 AI 图生图参考底图。\n  - **视听快捷操作 & 实时运镜预览**：新增 **平拍 / 仰拍 / 俯拍 / 倾斜** 机位预设、180° 轴线安全 **⇄ 一键反打**、**⇋ 左右镜像**、人物 **面向镜头 / 看向对方**，以及 **▶ 运镜（`Space`）** 在 3D 取景器与俯视调度图上同步动态预览全部 8 种运镜轨迹。\n  - **舞台容量与新 3D 景物**：上限扩充至 **6 人 / 8 景物**，新增 **沙发 / 栏杆 / 台阶** 3 种 3D 灰模景物与俯视轮廓，支持 **`Shift+D` 复制**与 **`Delete` 删除**选中对象。\n  - **俯视调度图增强**：自动绘制双人 **180° 琥珀虚线轴线**、光轴实时米距胶囊（如 `2.4m`）与视野外人物出画虚线提示。\n- **构图台 UI 细节修复与重构**：\n  - 修复折叠卡片展开状态下悬停标题栏时，底部出现多余圆角缺口与平直分隔线不贴合的视觉问题。\n  - 重做「景物」与「人物」页顶部布局，将虚线「添加参考景物」生成区与实体「场内景物 / 场内人物」卡片彻底分离，并改用 3 列换行网格加颜色圆点与容量计数，彻底告别多景物被挤成省略号（`P...柱` / `P...阶`）的问题。\n\n**English**\n- **Standalone Master-Detail Project Manager Window (`Ctrl+O`)**: Replaced the narrow dropdown with a resizable frameless hub featuring frosted-glass backdrop focus, left-side independent project cards with multi-keyword search (`Ctrl+F`), 6 sort modes, and 5 script filter chips (All / Last 7 Days / With Images / With 3D / With Dialogue), plus a right-side live detail inspector showing scene/dialogue/shot/duration metrics, clickable reference image gallery (opening the full-res lightbox), scene outline (`S01` / `S02`…), Open Folder, and pinned quick actions.\n- **Major 3D Composition Desk Upgrades**:\n  - **Reference Backdrop & Clean Image Mode**: Bind sidebar reference images behind the 3D stage (`10%–100%` opacity) and toggle Clean Image in both the Composition Desk and preview dialog for label-free, grid-free AI img2img/ControlNet copies (`Ctrl+Shift+C`) and PNG exports.\n  - **Cinematography Quick Actions & Live Motion Preview**: Added Eye/Low/High/Dutch angle presets, 180°-safe Reverse Shot, Horizontal Mirror, actor Face Camera / Face Other, and `Space` / `▶ Motion` live playback of all 8 camera motions across both 3D and top-down views.\n  - **Expanded Stage, New Props & Blocking Overlays**: Expanded limits to 6 actors & 8 props, added Sofa / Railing / Stairs 3D props, added `Shift+D` duplicate & `Delete` shortcuts, and added a 180° action line, live metric distance pill, and out-of-FOV actor cue to the top-down map.\n- **Composition Desk UI Polish**: Fixed expanded collapsible section header hover corner radius against the flat divider, and redesigned Props & Actors tabs into clearly separated Add vs. On-Stage cards with non-truncating 3-column wrapping grids.\n\n### 安装包说明 / Assets\n- **`XiyunScriptDesk-v1.9.3-win64-setup.exe`** — Windows 64 位安装版（免管理员权限，显示中文名「熙云剧本台」，卸载保留 `ScriptData/`）\n- **`XiyunScriptDesk-v1.9.3-win64-portable.zip`** — Windows 64 位绿色便携版（解压即用，零注册表，支持一键自动升级）",
   "mirrors": [
     "https://ghfast.top/",
     "https://gh-proxy.com/",
@@ -13,16 +13,16 @@
   ],
   "assets": {
     "installer": {
-      "name": "XiyunScriptDesk-v1.9.2-win64-setup.exe",
-      "size": 20663699,
-      "sha256": "c44c91ebc43c615ebc889f299af500a141a187b8ae9d6e86d4e41ef54b551e46",
-      "downloadUrl": "https://github.com/xiyunyun/Xiyun-Script-Desk/releases/download/v1.9.2/XiyunScriptDesk-v1.9.2-win64-setup.exe"
+      "name": "XiyunScriptDesk-v1.9.3-win64-setup.exe",
+      "size": 20697643,
+      "sha256": "40a0f855793a9b2752de2f57d9fe54298e323ef864a40291f876ca031ba3a60c",
+      "downloadUrl": "https://github.com/xiyunyun/Xiyun-Script-Desk/releases/download/v1.9.3/XiyunScriptDesk-v1.9.3-win64-setup.exe"
     },
     "portable": {
-      "name": "XiyunScriptDesk-v1.9.2-win64-portable.zip",
-      "size": 26624736,
-      "sha256": "b1f6599db10f90830b5fbecb5d11ce3ecaa3e3481b3746e3de85753529f7816f",
-      "downloadUrl": "https://github.com/xiyunyun/Xiyun-Script-Desk/releases/download/v1.9.2/XiyunScriptDesk-v1.9.2-win64-portable.zip"
+      "name": "XiyunScriptDesk-v1.9.3-win64-portable.zip",
+      "size": 26566493,
+      "sha256": "6838b7c138e56714645d3ed736ea16cbd107bcf97e4b7ce98d5f479d63797225",
+      "downloadUrl": "https://github.com/xiyunyun/Xiyun-Script-Desk/releases/download/v1.9.3/XiyunScriptDesk-v1.9.3-win64-portable.zip"
     }
   }
 }

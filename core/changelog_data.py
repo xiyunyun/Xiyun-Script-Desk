@@ -32,9 +32,75 @@ class ChangelogEntry:
 
 _RAW_CHANGELOG: Tuple[Dict[str, object], ...] = (
     {
+        "version": "1.9.3",
+        "date": "2026-12-29",
+        "is_latest": True,
+        "headline": {
+            "zh": "独立左右分栏「剧本工程管理」窗口、构图台底图叠加与纯净底图、电影一键反打/运镜预览与 UI 细节打磨",
+            "en": "Master-Detail Project Manager Window, Composition Backdrop & Clean Mode, Reverse Shot / Live Motion Preview & UI Polish",
+            "ja": "独立した左右分割「台本プロジェクト管理」、構図デスク背景重ね合わせ・クリーン出力・切り返し／カメラワーク再生と UI 刷新",
+        },
+        "groups": (
+            (
+                "added",
+                {
+                    "zh": (
+                        "全新独立「剧本工程管理」弹窗（点击顶栏剧本名或按 Ctrl+O 打开）：采用左右分栏设计，左侧以独立卡片展示全部剧本，支持多关键词实时搜索（名称/场景/正文/角色）、6 种排序方式与 5 个快捷筛选胶囊（全部 / 近 7 天 / 含参考图 / 含 3D 构图 / 含台词）；右侧实时预览所选剧本的场景数、台词数、镜头与 3D 构图统计、预估时长、参考图画廊（含引用次数并支持点击查看大图）及场景结构概览，底栏常驻历史/复制/重命名/删除与打开操作",
+                        "构图台新增「参考底图叠加」与「纯净图」模式：可在镜头环境区绑定左侧素材库原图作为背景并调节透明度（10%–100%），勾选「纯净图」可隐藏网格、辅助线、标牌与参数条，直接用于实时预览、一键复制（Ctrl+Shift+C）与导出干净的 AI 图生图参考底图",
+                        "构图台新增视听语言快捷工具与实时运镜预览：支持一键平拍/仰拍/俯拍/倾斜机位、180° 轴线安全「一键反打」、整镜「左右镜像」、人物「面向镜头 / 看向对方」，以及按空格或点击「▶ 运镜」在 3D 取景器与俯视图上同步动态预览 8 种运镜轨迹",
+                        "构图台舞台容量与景物扩充：人物上限提升至 6 人、景物上限提升至 8 件，新增沙发、栏杆与台阶 3 种 3D 灰模景物，支持 Shift+D 快捷复制与 Delete 快速删除选中对象",
+                    ),
+                    "en": (
+                        "Replaced the cramped project dropdown with a standalone Master-Detail Project Manager window (click the project title or press Ctrl+O): browse distinct project cards on the left with multi-keyword search, 6 sort modes, and 5 script filter chips (All / Last 7 Days / With Images / With 3D / With Dialogue); inspect scene/dialogue/shot/duration metrics, clickable reference image gallery with ref counts, scene outline, and quick actions on the right",
+                        "Added Reference Backdrop overlay (bind any sidebar image behind the 3D stage with 10%–100% opacity) and Clean Image toggle in both the Composition Desk and preview dialog, hiding grids, guides, labels, and HUD overlays for clean AI img2img/ControlNet copy and PNG export",
+                        "Added cinematography quick actions and live motion preview in the Composition Desk: Eye/Low/High/Dutch angle presets, 180°-safe Reverse Shot, Horizontal Mirror, actor Face Camera / Face Other, and Spacebar / ▶ Motion playback animating all 8 camera motions across both 3D and top-down views",
+                        "Expanded stage capacity to 6 actors and 8 props, added 3 new 3D studio props (Sofa, Railing, Stairs), and added Shift+D duplicate and Delete remove shortcuts for selected stage items",
+                    ),
+                    "ja": (
+                        "従来の狭いプルダウンに代わり、独立した左右分割「台本プロジェクト管理」ウィンドウを追加（上部タイトルクリック／Ctrl+O）。左側に独立カード一覧・リアルタイム検索・6 種並び替え・5 種絞り込み（すべて／直近 7 日／参考画像あり／3D 構図あり／セリフあり）、右側にシーン・セリフ・カット・尺統計、原寸プレビュー可能な参考画像ギャラリー、シーン構成一覧と操作バーを備えます",
+                        "構図デスクに「背景参考画像の重ね合わせ」（透過率 10%〜100%）と「クリーン出力」モードを追加。グリッド・ガイド・ラベル・HUD を非表示にしたままプレビュー・コピー（Ctrl+Shift+C）・PNG 書き出しができ、AI 画像生成の下絵に最適です",
+                        "映像演出ショートカットとリアルタイムカメラワーク再生を追加：水平／アオリ／俯瞰／ダッチ角の 4 プリセット、180° ラインを守るワンクリック切り返し、左右反転、カメラ目線／相手を見る、および Space／「▶ 動き」で 8 種のカメラワークを 3D と俯瞰図で同時プレビューできます",
+                        "構図デスクの上限を人物 6 名・小物 8 点に拡張し、ソファ・手すり・階段の 3 種 3D 小物を追加。Shift+D で選択中の人物・小物を複製、Delete で削除できるようになりました",
+                    ),
+                },
+            ),
+            (
+                "improved",
+                {
+                    "zh": (
+                        "构图台俯视调度图专业增强：双人及以上自动绘制 180° 琥珀虚线轴线，光轴上实时显示机位到焦点的米距胶囊，处于画面视野外的人物自动变暗并标示虚线出画提示，沙发与台阶拥有专属俯视轮廓",
+                        "重做构图台「景物」与「人物」页分区布局：将「添加参考景物」与「场内景物」彻底分离为虚线生成区与独立实体卡片，已放置景物与人物统一采用 3 列换行网格并附带颜色圆点与数量计数，彻底告别多景物被挤成省略号的问题",
+                    ),
+                    "en": (
+                        "Enhanced the Top-Down Blocking Map with a dashed 180° action line between the first two actors, a live camera-to-target metric distance badge, dimmed dashed-ring cues for off-screen actors outside the camera FOV, and distinct 2D footprints for sofas and stairs",
+                        "Redesigned the Composition Desk Props and Actors panels to clearly separate the dashed Add Prop palette from the solid Stage Props / Stage Actors cards, using clean 3-column wrapping grids with color dots and capacity counters so labels never truncate",
+                    ),
+                    "ja": (
+                        "俯瞰マップを強化：2 名以上の場面で 180° ラインを表示し、カメラから注視点までの実距離バッジ、画角外キャラの半透明＋破線リング表示、ソファ・階段の専用シルエットを追加しました",
+                        "構図デスクの「小物」「人物」タブを再設計：破線の追加パレットと配置済みカードを明確に分離し、3 列折り返しグリッド＋カラー点・件数表示で項目が増えても文字が潰れなくなりました",
+                    ),
+                },
+            ),
+            (
+                "fixed",
+                {
+                    "zh": (
+                        "修复构图台折叠卡片在展开状态下鼠标悬停标题栏时，底部出现多余圆角缺口与平直分隔线不贴合的视觉问题",
+                    ),
+                    "en": (
+                        "Fixed a visual mismatch where hovering an expanded collapsible section header in the Composition Desk showed rounded bottom corners against the flat horizontal divider",
+                    ),
+                    "ja": (
+                        "構図デスクの折りたたみセクションを展開した状態でタイトルにホバーした際、下端に不要な角丸の隙間が出ていた表示を修正しました",
+                    ),
+                },
+            ),
+        ),
+    },
+    {
         "version": "1.9.2",
         "date": "2026-12-28",
-        "is_latest": True,
+        "is_latest": False,
         "headline": {
             "zh": "素材双击原图预览、剪贴板粘贴/复制图片、侧边栏筛选与引用查找、块快捷复制移序及构图一键复制",
             "en": "Original Image Lightbox, Clipboard Paste/Copy, Asset Filter, Block Duplicate/Move & Copy Composition",

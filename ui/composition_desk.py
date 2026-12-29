@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import math
 from pathlib import Path
+import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from PySide6.QtCore import QEvent, QPoint, QRect, QRectF, QSize, Qt, QTimer, Signal
@@ -41,8 +42,10 @@ from core.composition import (
     _pose_label,
     aim_camera_at,
     analyze_shot_metrics,
+    apply_camera_angle_preset,
     apply_camera_rotation,
     apply_camera_translation,
+    apply_reverse_shot,
     apply_shot_size_to_camera,
     blender_to_internal_xyz,
     build_composition_summary_parts,
@@ -50,13 +53,17 @@ from core.composition import (
     camera_to_blender_params,
     compute_camera_basis,
     create_default_spec,
+    evaluate_motion_camera,
     expression_label,
+    face_actor_toward_camera,
+    face_actor_toward_other,
     find_non_overlapping_actor_pos,
     find_non_overlapping_prop_pos,
     internal_to_blender_xyz,
     lighting_label,
     make_actor,
     make_prop,
+    mirror_spec_horizontal,
     normalize_spec,
     prop_kind_label,
     serialize_composition_for_ai,
@@ -131,11 +138,13 @@ class CompositionDeskWindow(QWidget):
         resolve_image_path: Callable[[CharacterAsset], Optional[Path]],
         parent: Optional[QWidget] = None,
         presets_path_provider: Optional[Callable[[], Path]] = None,
+        resolve_source_image_path: Optional[Callable[[CharacterAsset], Optional[Path]]] = None,
     ) -> None:
         super().__init__(parent, Qt.WindowType.Window | Qt.WindowType.FramelessWindowHint)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
         self._resolve_image_path = resolve_image_path
+        self._resolve_source_image_path = resolve_source_image_path or resolve_image_path
         self._preset_store = CompositionPresetStore(presets_path_provider)
         self._custom_preset_btns: Dict[str, QToolButton] = {}
         self._project: Optional[ScriptProject] = None
@@ -157,6 +166,11 @@ class CompositionDeskWindow(QWidget):
         self._copy_png_flash_timer = QTimer(self)
         self._copy_png_flash_timer.setSingleShot(True)
         self._copy_png_flash_timer.timeout.connect(self._restore_copy_png_btn)
+        self._motion_playing = False
+        self._motion_start_ts = 0.0
+        self._motion_timer = QTimer(self)
+        self._motion_timer.setInterval(30)
+        self._motion_timer.timeout.connect(self._on_motion_tick)
         self._is_expanded = False
         self._normal_geometry: Optional[QRect] = None
         self._normal_size: Optional[QSize] = None
@@ -383,7 +397,23 @@ class CompositionDeskWindow(QWidget):
         self._mode_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
         tb_row.addWidget(self._mode_badge, 0)
 
+        self._play_motion_btn = QToolButton(body)
+        self._play_motion_btn.setObjectName("CompMiniBtn")
+        self._play_motion_btn.setText(tr("comp_desk.play_motion"))
+        self._play_motion_btn.setToolTip(tr("comp_desk.play_motion_tip"))
+        self._play_motion_btn.setCheckable(True)
+        self._play_motion_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._play_motion_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._play_motion_btn.clicked.connect(self._toggle_motion_preview)
+        tb_row.addWidget(self._play_motion_btn, 0)
+
         tb_row.addStretch(1)
+        self._clean_chk = QCheckBox(tr("comp_desk.clean_export"), body)
+        self._clean_chk.setToolTip(tr("comp_desk.clean_export_tip"))
+        self._clean_chk.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._clean_chk.toggled.connect(self._on_clean_mode_toggled)
+        tb_row.addWidget(self._clean_chk, 0)
+
         self._guides_chk = QCheckBox(tr("comp_desk.guides"), body)
         self._guides_chk.setChecked(True)
         self._guides_chk.setFocusPolicy(Qt.FocusPolicy.NoFocus)
@@ -896,59 +926,78 @@ class CompositionDeskWindow(QWidget):
                 f"QToolButton {{ background-color: {hx}; border: 2px solid {border_on if sel else 'transparent'}; border-radius: 10px; }}"
             )
 
-    def _clear_strip(self, lay: QHBoxLayout) -> None:
+    def _clear_strip(self, lay: Any) -> None:
         while lay.count():
             item = lay.takeAt(0)
             w = item.widget()
             if w is not None:
+                w.hide()
                 w.setParent(None)
                 w.deleteLater()
 
     def _rebuild_actor_strip(self) -> None:
-        self._clear_strip(self._actor_strip)
+        self._clear_strip(self._actor_strip_grid)
         actors = self._spec.get("actors", [])
         cur_id = self._selected[1] if (self._selected and self._selected[0] == "actor") else None
+        cmap = self._chars_map()
+        min_h = theme_manager.scaled(25, 21)
         for idx, a in enumerate(actors):
             b = QToolButton(self._actors_page)
-            b.setObjectName("CompActorPill")
+            b.setObjectName("CompEntityItemBtn")
             b.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
             b.setIcon(_make_color_dot_icon(a["color"], filled=True, size=8))
             b.setIconSize(QSize(8, 8))
-            b.setText(f" B{idx + 1}")
+            ch = cmap.get(a.get("character_id") or "")
+            short_name = (ch.name or ch.alias) if ch is not None else ""
+            if short_name:
+                disp = short_name if len(short_name) <= 4 else (short_name[:3] + "…")
+                b.setText(f" B{idx + 1} {disp}")
+                b.setToolTip(f"B{idx + 1} · {short_name}")
+            else:
+                b.setText(f" B{idx + 1}")
+                b.setToolTip(f"B{idx + 1}")
             b.setCheckable(True)
             b.setChecked(a["id"] == cur_id)
-            b.setMinimumHeight(theme_manager.scaled(24, 20))
+            b.setMinimumWidth(0)
+            b.setMinimumHeight(min_h)
+            b.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
             b.setCursor(Qt.CursorShape.PointingHandCursor)
             b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             b.clicked.connect(lambda _c=False, aid=a["id"]: self._select_actor_pill(aid))
-            self._actor_strip.addWidget(b, 0)
-        self._actor_strip.addStretch(1)
-        if len(actors) < MAX_ACTORS:
-            add_b = QToolButton(self._actors_page)
-            add_b.setObjectName("CompMiniBtn")
-            add_b.setText(tr("comp_desk.actor.add"))
-            add_b.setMinimumHeight(theme_manager.scaled(24, 20))
-            add_b.setCursor(Qt.CursorShape.PointingHandCursor)
-            add_b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-            add_b.clicked.connect(self._on_add_actor)
-            self._actor_strip.addWidget(add_b, 0)
+            self._actor_strip_grid.addWidget(b, idx // 3, idx % 3)
+        self._actor_count_lbl.setText(f"{len(actors)} / {MAX_ACTORS}")
+        self._add_actor_btn.setEnabled(len(actors) < MAX_ACTORS)
 
     def _rebuild_prop_strip(self) -> None:
-        self._clear_strip(self._prop_strip)
+        self._clear_strip(self._prop_strip_grid)
         props = self._spec.get("props", [])
         cur_id = self._selected[1] if (self._selected and self._selected[0] == "prop") else None
+        lang = i18n.language
+        min_h = theme_manager.scaled(25, 21)
         for idx, p in enumerate(props):
             b = QToolButton(self._props_page)
-            b.setObjectName("CompActorPill")
-            b.setText(f"P{idx + 1} {prop_kind_label(p['kind'], i18n.language)}")
+            b.setObjectName("CompEntityItemBtn")
+            b.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+            b.setIcon(_make_color_dot_icon(p.get("color", "#64748B"), filled=True, size=7))
+            b.setIconSize(QSize(7, 7))
+            kind_lbl = prop_kind_label(p["kind"], lang)
+            custom_lbl = str(p.get("label") or "").strip()
+            base_lbl = custom_lbl or kind_lbl
+            short_lbl = base_lbl if len(base_lbl) <= 4 else (base_lbl[:3] + "…")
+            b.setText(f" P{idx + 1} {short_lbl}")
+            tip = f"P{idx + 1} · {kind_lbl}" + (f" ({custom_lbl})" if custom_lbl else "")
+            tip += f" · {p['w']:.1f}×{p['d']:.1f}×{p['h']:.1f}m"
+            b.setToolTip(tip)
             b.setCheckable(True)
             b.setChecked(p["id"] == cur_id)
-            b.setMinimumHeight(theme_manager.scaled(24, 20))
+            b.setMinimumWidth(0)
+            b.setMinimumHeight(min_h)
+            b.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
             b.setCursor(Qt.CursorShape.PointingHandCursor)
             b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             b.clicked.connect(lambda _c=False, pid=p["id"]: self._select_prop_pill(pid))
-            self._prop_strip.addWidget(b, 0)
-        self._prop_strip.addStretch(1)
+            self._prop_strip_grid.addWidget(b, idx // 3, idx % 3)
+        self._prop_count_lbl.setText(f"{len(props)} / {MAX_PROPS}")
         for btn in self._prop_add_btns.values():
             btn.setEnabled(len(props) < MAX_PROPS)
 
@@ -960,6 +1009,7 @@ class CompositionDeskWindow(QWidget):
         block_index_1based: int,
     ) -> None:
         self._viewfinder.cancel_modal()
+        self._stop_motion_preview()
         self._project = project
         self._block = block
         self._block_idx_1based = block_index_1based
@@ -1161,6 +1211,8 @@ class CompositionDeskWindow(QWidget):
         self._spec["camera_motion"] = motion
         for k, b in self._motion_btns.items():
             b.setChecked(k == motion)
+        self._sync_play_motion_btn()
+        self._sync_section_badges()
         self._refresh_views()
         self._persist_spec()
 
@@ -1210,6 +1262,7 @@ class CompositionDeskWindow(QWidget):
         self._coalesce_timer.start(750)
 
     def _on_interaction_started(self) -> None:
+        self._stop_motion_preview()
         self._gesture_snapshot = self._capture_snapshot()
 
     def _on_interaction_finished(self) -> None:
@@ -1456,11 +1509,28 @@ class CompositionDeskWindow(QWidget):
             for lk, btn in self._light_btns.items():
                 btn.setChecked(cur_light == lk)
             self._env_edit.setText(self._spec.get("environment", ""))
+            self._sync_play_motion_btn()
+
+            # Backdrop image picker & opacity slider
+            chars = list(self._project.characters) if self._project is not None else []
+            b_cid = str(self._spec.get("backdrop_char_id") or "").strip()
+            b_char = next((c for c in chars if c.id == b_cid), None) if b_cid else None
+            if b_char is not None:
+                _refresh_char_button(self._backdrop_btn, b_char.id, chars, self._resolve_image_path, self)
+                b_pct = int(round(float(self._spec.get("backdrop_opacity", 0.45)) * 100))
+                self._backdrop_op_slider.blockSignals(True)
+                self._backdrop_op_slider.setValue(max(10, min(100, b_pct)))
+                self._backdrop_op_slider.blockSignals(False)
+                self._backdrop_op_val_lbl.setText(f"{max(10, min(100, b_pct))}%")
+                self._backdrop_op_host.setVisible(True)
+            else:
+                self._backdrop_btn.setIcon(get_icon("image", theme_manager.palette.text_secondary, 15, self))
+                self._backdrop_btn.setText(f"  {tr('comp_desk.backdrop_none')}")
+                self._backdrop_op_host.setVisible(False)
 
             # Actor tab
             self._rebuild_actor_strip()
             act = self._active_actor()
-            chars = list(self._project.characters) if self._project is not None else []
             if act is not None:
                 _refresh_char_button(self._actor_char_btn, act.get("character_id"), chars, self._resolve_image_path, self)
                 for pk, b in self._pose_btns.items():
@@ -1473,6 +1543,8 @@ class CompositionDeskWindow(QWidget):
                 self._actor_action_edit.setText(act.get("action", ""))
                 self._refresh_swatches(self._actor_swatches, act["color"])
                 self._remove_actor_btn.setEnabled(len(self._spec["actors"]) > 1)
+                self._dup_actor_btn.setEnabled(len(self._spec["actors"]) < MAX_ACTORS)
+                self._face_other_btn.setEnabled(len(self._spec["actors"]) >= 2)
 
             # Prop tab
             self._rebuild_prop_strip()
@@ -1483,6 +1555,7 @@ class CompositionDeskWindow(QWidget):
             if prop is not None:
                 self._prop_name_edit.setText(prop.get("label", ""))
                 self._refresh_swatches(self._prop_swatches, prop["color"])
+                self._dup_prop_btn.setEnabled(len(self._spec["props"]) < MAX_PROPS)
 
             self._sync_numeric_fields_only()
             self._refresh_views()
@@ -1518,7 +1591,22 @@ class CompositionDeskWindow(QWidget):
         m_lbl = camera_motion_label(self._spec.get("camera_motion", "static"), lang)
         l_lbl = lighting_label(self._spec.get("lighting", "front"), lang)
         self._sections["cam.motion_light"].set_badge(f"{m_lbl} · {l_lbl}")
-        self._sections["cam.environment"].set_badge(self._spec.get("environment", "") or "—")
+        b_cid = str(self._spec.get("backdrop_char_id") or "").strip()
+        b_name = ""
+        if b_cid and self._project is not None:
+            bc = next((c for c in self._project.characters if c.id == b_cid), None)
+            if bc is not None:
+                b_name = bc.name or bc.alias
+        env_parts = [p for p in (self._spec.get("environment", ""), b_name) if p]
+        self._sections["cam.environment"].set_badge(" · ".join(env_parts) or "—")
+
+        roll_abs = abs(float(self._spec.get("camera", {}).get("roll_deg", 0.0)))
+        pitch_v = float(metrics.get("pitch_deg", 0.0))
+        cur_ang = "dutch" if roll_abs >= 5.0 else (
+            "low_angle" if pitch_v >= 10.0 else ("high_angle" if pitch_v <= -10.0 else "eye_level")
+        )
+        for ak, ab in self._angle_btns.items():
+            ab.setChecked(ak == cur_ang)
 
         act = self._active_actor()
         if act is not None:
@@ -1569,7 +1657,13 @@ class CompositionDeskWindow(QWidget):
 
     def _refresh_views(self) -> None:
         cmap = self._chars_map()
-        self._viewfinder.set_state(self._spec, cmap, self._resolve_image_path, self._selected)
+        self._viewfinder.set_state(
+            self._spec,
+            cmap,
+            self._resolve_image_path,
+            self._selected,
+            resolve_source_image_path=self._resolve_source_image_path,
+        )
         self._blocking_map.set_state(self._spec, cmap, self._selected)
         if self._project is not None:
             parts = build_composition_summary_parts(self._spec, self._project, lang=i18n.language)
@@ -1768,6 +1862,234 @@ class CompositionDeskWindow(QWidget):
         self._spec["environment"] = val
         self._refresh_views()
         self._persist_spec()
+
+    # ---- Clean Preview, Motion Playback, Quick Camera & Backdrop ----
+    def _on_clean_mode_toggled(self, checked: bool) -> None:
+        self._viewfinder.set_clean_mode(bool(checked))
+
+    def _sync_play_motion_btn(self) -> None:
+        if not hasattr(self, "_play_motion_btn"):
+            return
+        motion = str(self._spec.get("camera_motion") or "static")
+        has_motion = (motion != "static")
+        if not has_motion and self._motion_playing:
+            self._stop_motion_preview()
+        self._play_motion_btn.setEnabled(has_motion)
+        self._play_motion_btn.setChecked(self._motion_playing)
+        self._play_motion_btn.setText(
+            tr("comp_desk.stop_motion") if self._motion_playing else tr("comp_desk.play_motion")
+        )
+        self._play_motion_btn.setToolTip(
+            tr("comp_desk.play_motion_tip") if has_motion else tr("comp_desk.play_motion_disabled_tip")
+        )
+
+    def _toggle_motion_preview(self) -> None:
+        if self._motion_playing:
+            self._stop_motion_preview()
+            return
+        if str(self._spec.get("camera_motion") or "static") == "static":
+            self._sync_play_motion_btn()
+            return
+        self._viewfinder.cancel_modal()
+        self._motion_playing = True
+        self._motion_start_ts = time.monotonic()
+        self._motion_timer.start()
+        self._sync_play_motion_btn()
+        self._on_motion_tick()
+
+    def _stop_motion_preview(self) -> None:
+        was_playing = self._motion_playing
+        self._motion_playing = False
+        if hasattr(self, "_motion_timer"):
+            self._motion_timer.stop()
+        if was_playing:
+            self._viewfinder.set_motion_override(None, 0.0)
+            self._blocking_map.set_motion_override(None)
+            self._sync_play_motion_btn()
+
+    def _on_motion_tick(self) -> None:
+        if not self._motion_playing:
+            return
+        dur = float(self._block.duration_sec or 0.0) if self._block is not None else 0.0
+        move_dur = max(1.8, min(7.0, dur if dur > 0.4 else 3.0))
+        hold_start = 0.30
+        hold_end = 0.55
+        cycle = hold_start + move_dur + hold_end
+        elapsed = (time.monotonic() - self._motion_start_ts) % cycle
+        if elapsed < hold_start:
+            t_norm = 0.0
+        elif elapsed < hold_start + move_dur:
+            t_norm = (elapsed - hold_start) / move_dur
+        else:
+            t_norm = 1.0
+        anim_spec = evaluate_motion_camera(self._spec, t_norm)
+        self._viewfinder.set_motion_override(anim_spec, t_norm)
+        self._blocking_map.set_motion_override(anim_spec)
+
+    def _on_set_camera_angle(self, angle_key: str) -> None:
+        self._stop_motion_preview()
+        self._push_undo_snapshot()
+        sel_aid = self._selected[1] if (self._selected and self._selected[0] == "actor") else None
+        if apply_camera_angle_preset(self._spec, angle_key, actor_id=sel_aid):
+            self._sync_controls_from_spec()
+            self._persist_spec()
+
+    def _on_reverse_shot(self) -> None:
+        self._stop_motion_preview()
+        self._push_undo_snapshot()
+        sel_aid = self._selected[1] if (self._selected and self._selected[0] == "actor") else None
+        if apply_reverse_shot(self._spec, active_actor_id=sel_aid):
+            self._sync_controls_from_spec()
+            self._persist_spec()
+
+    def _on_mirror_horizontal(self) -> None:
+        self._stop_motion_preview()
+        self._push_undo_snapshot()
+        mirror_spec_horizontal(self._spec)
+        self._sync_controls_from_spec()
+        self._persist_spec()
+
+    def _on_face_camera(self) -> None:
+        act = self._active_actor()
+        if act is None:
+            return
+        self._stop_motion_preview()
+        self._push_undo_snapshot()
+        if face_actor_toward_camera(self._spec, act["id"]):
+            self._sync_controls_from_spec()
+            self._persist_spec()
+
+    def _on_face_other(self) -> None:
+        act = self._active_actor()
+        if act is None or len(self._spec.get("actors", [])) < 2:
+            return
+        self._stop_motion_preview()
+        self._push_undo_snapshot()
+        if face_actor_toward_other(self._spec, act["id"]):
+            self._sync_controls_from_spec()
+            self._persist_spec()
+
+    def _on_pick_backdrop(self) -> None:
+        if self._project is None:
+            return
+        cur_cid = str(self._spec.get("backdrop_char_id") or "").strip() or None
+        chars = list(self._project.characters)
+        from ui.widgets.avatar_label import render_avatar_pixmap
+
+        def _populate(menu: PersistentMenu) -> None:
+            dpr = max(1.0, float(self.devicePixelRatioF()))
+            menu.add_item(
+                tr("comp_desk.backdrop_none"),
+                callback=lambda: self._set_backdrop_char(None),
+                icon=get_icon("image", theme_manager.palette.text_secondary, 14, self),
+                checkable=True,
+                checked=(cur_cid is None),
+            )
+            if chars:
+                menu.add_separator()
+            for ch in chars:
+                pm = render_avatar_pixmap(
+                    self._resolve_image_path(ch),
+                    size=18,
+                    radius=5,
+                    dpr=dpr,
+                    fallback_color=get_character_color(ch.color_key),
+                    fallback_char=ch.name or ch.alias or "?",
+                )
+                lbl = f"{ch.name} ({ch.alias})" if ch.alias else ch.name
+                menu.add_item(
+                    lbl,
+                    callback=lambda cid=ch.id: self._set_backdrop_char(cid),
+                    icon=QIcon(pm),
+                    checkable=True,
+                    checked=(cur_cid == ch.id),
+                )
+
+        PersistentMenu.toggle_for(self._backdrop_btn, _populate, prefer_above=False, min_width=210)
+
+    def _set_backdrop_char(self, char_id: Optional[str]) -> None:
+        new_cid = str(char_id or "").strip()
+        if str(self._spec.get("backdrop_char_id") or "") == new_cid:
+            return
+        self._push_undo_snapshot()
+        self._spec["backdrop_char_id"] = new_cid
+        if new_cid and float(self._spec.get("backdrop_opacity", 0.0)) < 0.10:
+            self._spec["backdrop_opacity"] = 0.45
+        self._sync_controls_from_spec()
+        self._persist_spec()
+
+    def _on_backdrop_opacity_changed(self, value: int) -> None:
+        if self._syncing_ui:
+            return
+        op = round(max(0.10, min(1.0, value / 100.0)), 2)
+        self._backdrop_op_val_lbl.setText(f"{value}%")
+        if abs(float(self._spec.get("backdrop_opacity", 0.45)) - op) < 1e-4:
+            return
+        self._begin_coalesced_edit("backdrop_op")
+        self._spec["backdrop_opacity"] = op
+        self._refresh_views()
+        self._persist_spec()
+
+    def _on_duplicate_actor(self) -> None:
+        actors = self._spec["actors"]
+        act = self._active_actor()
+        if act is None or len(actors) >= MAX_ACTORS:
+            return
+        self._stop_motion_preview()
+        self._push_undo_snapshot()
+        existing = {a["id"] for a in actors}
+        k = len(actors) + 1
+        new_id = f"a{k}"
+        while new_id in existing:
+            k += 1
+            new_id = f"a{k}"
+        dup = copy.deepcopy(act)
+        dup["id"] = new_id
+        dup["x"] = round(max(-5.5, min(5.5, float(act["x"]) + 0.65)), 2)
+        dup["z"] = round(max(-6.5, min(5.5, float(act["z"]) + 0.25)), 2)
+        dup["color"] = ACTOR_DEFAULT_COLORS[(len(actors)) % len(ACTOR_DEFAULT_COLORS)]
+        actors.append(dup)
+        self._selected = ("actor", new_id)
+        self._sync_controls_from_spec()
+        self._persist_spec()
+
+    def _on_duplicate_prop(self) -> None:
+        props = self._spec["props"]
+        prop = self._active_prop()
+        if prop is None or len(props) >= MAX_PROPS:
+            return
+        self._stop_motion_preview()
+        self._push_undo_snapshot()
+        existing = {p["id"] for p in props}
+        k = len(props) + 1
+        new_id = f"p{k}"
+        while new_id in existing:
+            k += 1
+            new_id = f"p{k}"
+        dup = copy.deepcopy(prop)
+        dup["id"] = new_id
+        dup["x"] = round(max(-5.8, min(5.8, float(prop["x"]) + 0.60)), 2)
+        dup["z"] = round(max(-7.0, min(6.0, float(prop["z"]) + 0.30)), 2)
+        props.append(dup)
+        self._selected = ("prop", new_id)
+        self._sync_controls_from_spec()
+        self._persist_spec()
+
+    def _on_duplicate_selected(self) -> None:
+        if self._selected is None:
+            return
+        if self._selected[0] == "actor":
+            self._on_duplicate_actor()
+        elif self._selected[0] == "prop":
+            self._on_duplicate_prop()
+
+    def _on_delete_selected(self) -> None:
+        if self._selected is None:
+            return
+        if self._selected[0] == "actor":
+            self._on_remove_actor()
+        elif self._selected[0] == "prop":
+            self._on_remove_prop()
 
     # Actors
     def _select_actor_pill(self, actor_id: str) -> None:
@@ -2013,6 +2335,7 @@ class CompositionDeskWindow(QWidget):
             return
         self._begin_coalesced_edit("prop_label")
         prop["label"] = val
+        self._rebuild_prop_strip()
         self._refresh_views()
         self._persist_spec()
 
@@ -2043,9 +2366,13 @@ class CompositionDeskWindow(QWidget):
             return
         self._push_undo_snapshot()
         prop["color"] = hx
-        self._refresh_swatches(self._prop_swatches, hx)
+        self._set_prop_color_refresh_strip(hx)
         self._refresh_views()
         self._persist_spec()
+
+    def _set_prop_color_refresh_strip(self, hx: str) -> None:
+        self._refresh_swatches(self._prop_swatches, hx)
+        self._rebuild_prop_strip()
 
     # Export / Copy / Clear
     def _restore_copy_png_btn(self) -> None:
@@ -2059,6 +2386,8 @@ class CompositionDeskWindow(QWidget):
             width=1280,
             show_labels=True,
             lang=i18n.language,
+            clean_mode=self._clean_chk.isChecked(),
+            resolve_source_image_path=self._resolve_source_image_path,
         )
         clipboard = QApplication.clipboard()
         if clipboard is not None and not img.isNull():
@@ -2085,6 +2414,8 @@ class CompositionDeskWindow(QWidget):
             width=1280,
             show_labels=True,
             lang=i18n.language,
+            clean_mode=self._clean_chk.isChecked(),
+            resolve_source_image_path=self._resolve_source_image_path,
         )
         if img.save(path_str, "PNG"):
             StyledMessageDialog.info(self, tr("comp_desk.export_title"), tr("comp_desk.export_done", path=path_str))
@@ -2140,6 +2471,7 @@ class CompositionDeskWindow(QWidget):
 
     def hideEvent(self, event) -> None:  # type: ignore[override]
         self._viewfinder.cancel_modal()
+        self._stop_motion_preview()
         self._set_modal_app_filter(False)
         self._sync_close_icon(False)
         self.backdrop_focus_changed.emit(False)
@@ -2242,8 +2574,21 @@ class CompositionDeskWindow(QWidget):
         if isinstance(fw, QLineEdit):
             super().keyPressEvent(event)
             return
+        if plain_mods == Qt.KeyboardModifier.ShiftModifier and event.key() == Qt.Key.Key_D:
+            self._on_duplicate_selected()
+            event.accept()
+            return
         if plain_mods == Qt.KeyboardModifier.NoModifier:
             k = event.key()
+            if k in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace):
+                self._on_delete_selected()
+                event.accept()
+                return
+            if k == Qt.Key.Key_Space:
+                if str(self._spec.get("camera_motion") or "static") != "static" or self._motion_playing:
+                    self._toggle_motion_preview()
+                    event.accept()
+                    return
             if k == Qt.Key.Key_1:
                 self._set_active_tab("camera")
                 event.accept()
@@ -2423,6 +2768,9 @@ class CompositionDeskWindow(QWidget):
         self._export_btn.setText(tr("comp_desk.export_png"))
         self._clear_btn.setText(tr("comp_desk.clear"))
         self._guides_chk.setText(tr("comp_desk.guides"))
+        self._clean_chk.setText(tr("comp_desk.clean_export"))
+        self._clean_chk.setToolTip(tr("comp_desk.clean_export_tip"))
+        self._sync_play_motion_btn()
         self._mode_badge.setToolTip(tr("comp_desk.mode_tip"))
         self._on_modal_state_changed(
             self._viewfinder.modal_mode(),
@@ -2432,6 +2780,22 @@ class CompositionDeskWindow(QWidget):
         self._shot_size_lbl.setText(tr("comp_desk.shot_size_group"))
         for sk, sb in self._shot_size_btns.items():
             sb.setText(tr(f"comp_desk.shot_size.{sk}"))
+        self._cam_angle_lbl.setText(tr("comp_desk.cam.angle_group"))
+        for ak, ab in self._angle_btns.items():
+            ab.setText(tr(f"comp_desk.angle_preset.{ak}"))
+        self._reverse_shot_btn.setText(tr("comp_desk.reverse_shot"))
+        self._reverse_shot_btn.setToolTip(tr("comp_desk.reverse_shot_tip"))
+        self._mirror_h_btn.setText(tr("comp_desk.mirror_h"))
+        self._mirror_h_btn.setToolTip(tr("comp_desk.mirror_h_tip"))
+        self._backdrop_lbl.setText(tr("comp_desk.backdrop_label"))
+        self._backdrop_btn.setToolTip(tr("comp_desk.backdrop_tip"))
+        self._backdrop_op_lbl.setText(tr("comp_desk.backdrop_opacity"))
+        self._face_cam_btn.setText(tr("comp_desk.actor.face_camera"))
+        self._face_other_btn.setText(tr("comp_desk.actor.face_other"))
+        self._dup_actor_btn.setText(tr("comp_desk.dup_entity"))
+        self._dup_actor_btn.setToolTip(tr("comp_desk.dup_entity_tip"))
+        self._dup_prop_btn.setText(tr("comp_desk.dup_entity"))
+        self._dup_prop_btn.setToolTip(tr("comp_desk.dup_entity_tip"))
         self._sum_title.setText(tr("comp_desk.summary_title"))
         self._sum_cast_tag.setText(tr("comp_desk.sum_tag_cast"))
         self._sum_stage_tag.setText(tr("comp_desk.sum_tag_stage"))
@@ -2481,8 +2845,11 @@ class CompositionDeskWindow(QWidget):
         self._sync_undo_redo_btns()
         self._sync_expand_icon()
         self._actor_action_edit.setPlaceholderText(tr("comp_desk.pose_placeholder"))
+        self._actor_list_title_lbl.setText(tr("comp_desk.actor.stage_list"))
+        self._add_actor_btn.setText(tr("comp_desk.actor.add"))
         self._remove_actor_btn.setText(tr("comp_desk.actor.remove"))
         self._prop_add_lbl.setText(tr("comp_desk.prop.add_label"))
+        self._prop_list_title_lbl.setText(tr("comp_desk.prop.stage_list"))
         self._prop_empty_lbl.setText(tr("comp_desk.prop.empty"))
         self._prop_name_edit.setPlaceholderText(tr("comp_desk.prop.label_placeholder"))
         self._prop_pos_lbl.setText(tr("comp_desk.prop.pos_group"))
@@ -2566,6 +2933,7 @@ class CompositionDeskWindow(QWidget):
             btn.updateGeometry()
         self._mode_badge.setMinimumHeight(s(22, 19))
         self._mode_badge.setMinimumWidth(s(66, 54))
+        self._play_motion_btn.setMinimumHeight(s(22, 19))
         self._bm_tip.setStyleSheet(f"font-size: {min(10.5, 10.0 * theme_manager.scale):.1f}px;")
         self._bm_zoom_lbl.setStyleSheet(f"font-size: {min(10.5, 10.0 * theme_manager.scale):.1f}px;")
         self._bm_zoom_reset_btn.setMinimumWidth(s(50, 44))
@@ -2585,6 +2953,7 @@ class CompositionDeskWindow(QWidget):
 
     def closeEvent(self, event) -> None:  # type: ignore[override]
         self._viewfinder.cancel_modal()
+        self._stop_motion_preview()
         self._set_modal_app_filter(False)
         PersistentMenu.close_all()
         self._sync_close_icon(False)

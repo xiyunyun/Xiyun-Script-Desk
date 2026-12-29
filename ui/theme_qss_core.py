@@ -115,6 +115,299 @@ def build_core_base_qss(
         border: 1.5px solid {p.accent};
     }}
 
+    /* Standalone Master-Detail Project Manager Dialog */
+    #ProjectHeaderCount {{
+        background-color: {p.surface_hover};
+        color: {p.text_secondary};
+        border: 1px solid {p.divider};
+        border-radius: {s(9, 6)}px;
+        padding: {s(1, 1)}px {s(8, 6)}px;
+        font-size: {sf(11)};
+        font-weight: 600;
+    }}
+    QPushButton#ProjectHeaderBtn {{
+        background-color: {p.surface_bg};
+        border: 1px solid {p.divider};
+        border-radius: {s(7, 5)}px;
+        padding: {s(4, 3)}px {s(10, 7)}px;
+        font-size: {sf(11.5)};
+        font-weight: 600;
+        color: {p.text_primary};
+    }}
+    QPushButton#ProjectHeaderBtn:hover {{
+        background-color: {p.surface_hover};
+        border-color: {p.accent};
+        color: {p.accent};
+    }}
+    #ProjectHubSplitter::handle {{
+        background-color: transparent;
+    }}
+    #ProjectSearchBox {{
+        background-color: {p.input_bg};
+        border: 1px solid {p.input_border};
+        border-radius: {s(7, 5)}px;
+        min-height: {s(29, 25)}px;
+    }}
+    #ProjectSearchBox:hover {{
+        border-color: {p.shadow_border};
+    }}
+    QLineEdit#ProjectSearchEdit {{
+        background-color: transparent;
+        border: none;
+        padding: 0px;
+        font-size: {sf(12)};
+        color: {p.text_primary};
+    }}
+    QToolButton#ProjectFilterChip {{
+        background-color: {p.surface_bg};
+        border: 1px solid {p.divider};
+        border-radius: {s(11, 8)}px;
+        padding: {s(3, 2)}px {s(9, 6)}px;
+        font-size: {sf(11)};
+        font-weight: 600;
+        color: {p.text_secondary};
+    }}
+    QToolButton#ProjectFilterChip:hover {{
+        border-color: {p.accent};
+        color: {p.accent};
+        background-color: {p.accent_soft};
+    }}
+    QToolButton#ProjectFilterChip:checked {{
+        background-color: {p.accent};
+        border-color: {p.accent};
+        color: #FFFFFF;
+        font-weight: 700;
+    }}
+    #ProjectMatchCount {{
+        font-size: {sf(10.5)};
+        font-weight: 600;
+        color: {p.text_muted};
+    }}
+    #ProjectListTray {{
+        background-color: {p.canvas_bg};
+        border: 1px solid {p.divider};
+        border-radius: {s(10, 7)}px;
+    }}
+    #ProjectHubCard {{
+        background-color: {p.surface_bg};
+        border: 1px solid {p.divider};
+        border-radius: {s(10, 7)}px;
+    }}
+    #ProjectHubCard:hover {{
+        background-color: {p.surface_hover};
+        border-color: {p.shadow_border};
+    }}
+    #ProjectHubCard[selected="true"] {{
+        background-color: {p.accent_soft};
+        border: 1.5px solid {p.accent};
+    }}
+    #ProjectCardAccentBar {{
+        background-color: transparent;
+        border: none;
+        border-top-left-radius: {s(9, 6)}px;
+        border-bottom-left-radius: {s(9, 6)}px;
+    }}
+    #ProjectCardAccentBar[active="true"] {{
+        background-color: {p.comp_tag_text};
+    }}
+    #ProjectCardAccentBar[selected="true"] {{
+        background-color: {p.accent};
+    }}
+    #ProjectActiveBadge {{
+        background-color: {p.comp_bg};
+        color: {p.comp_tag_text};
+        border: 1px solid {p.comp_border};
+        border-radius: {s(5, 4)}px;
+        padding: {s(1, 0)}px {s(6, 4)}px;
+        font-size: {sf(10)};
+        font-weight: 700;
+    }}
+    #ProjectCardTitle {{
+        font-size: {sf(13)};
+        font-weight: 700;
+        color: {p.text_primary};
+    }}
+    #ProjectCardTitle[active="true"] {{
+        color: {p.accent};
+    }}
+    #ProjectCardTime {{
+        font-size: {sf(10.5)};
+        font-weight: 500;
+        color: {p.text_muted};
+    }}
+    #ProjectCardSnippet {{
+        font-size: {sf(11.5)};
+        color: {p.text_secondary};
+    }}
+    #ProjectCardSnippet[empty="true"] {{
+        color: {p.text_muted};
+    }}
+    #ProjectCardMoreChip {{
+        background-color: {p.surface_hover};
+        color: {p.text_secondary};
+        border: 1px solid {p.divider};
+        border-radius: {s(5, 3)}px;
+        padding: {s(1, 1)}px {s(5, 4)}px;
+        font-size: {sf(10)};
+        font-weight: 700;
+    }}
+    #ProjectCardMutedMeta, #ProjectCardStats {{
+        font-size: {sf(10.5)};
+        color: {p.text_muted};
+    }}
+    #ProjectHubDetailPane {{
+        background-color: {p.surface_bg};
+        border: 1px solid {p.divider};
+        border-radius: {s(10, 7)}px;
+    }}
+    #ProjectDetailTitle {{
+        font-size: {sf(16)};
+        font-weight: 700;
+        color: {p.text_primary};
+    }}
+    #ProjectDetailMeta {{
+        font-size: {sf(11)};
+        color: {p.text_secondary};
+    }}
+    #ProjectDetailSubline {{
+        font-size: {sf(11)};
+        color: {p.text_muted};
+    }}
+    QToolButton#ProjectFolderLinkBtn {{
+        background-color: transparent;
+        border: 1px solid transparent;
+        border-radius: {s(5, 4)}px;
+        padding: {s(2, 1)}px {s(6, 4)}px;
+        font-size: {sf(11)};
+        font-weight: 600;
+        color: {p.text_secondary};
+    }}
+    QToolButton#ProjectFolderLinkBtn:hover {{
+        background-color: {p.surface_hover};
+        border-color: {p.divider};
+        color: {p.accent};
+    }}
+    #ProjectStatTile {{
+        background-color: {p.canvas_bg};
+        border: 1px solid {p.divider};
+        border-radius: {s(8, 6)}px;
+    }}
+    #ProjectStatLabel {{
+        font-size: {sf(11)};
+        font-weight: 600;
+        color: {p.text_secondary};
+    }}
+    #ProjectStatValue {{
+        font-size: {sf(18)};
+        font-weight: 700;
+        color: {p.text_primary};
+    }}
+    #ProjectStatSub {{
+        font-size: {sf(10.5)};
+        font-weight: 600;
+        color: {p.comp_tag_text};
+    }}
+    #ProjectDetailSection {{
+        background-color: {p.canvas_bg};
+        border: 1px solid {p.divider};
+        border-radius: {s(9, 6)}px;
+    }}
+    #ProjectDetailSecTitle {{
+        font-size: {sf(12)};
+        font-weight: 700;
+        color: {p.text_primary};
+    }}
+    #ProjectDetailSecHint {{
+        font-size: {sf(10.5)};
+        color: {p.text_muted};
+    }}
+    #ProjectAssetTile {{
+        background-color: {p.surface_bg};
+        border: 1px solid {p.divider};
+        border-radius: {s(8, 5)}px;
+    }}
+    #ProjectAssetTile[clickable="true"]:hover {{
+        border-color: {p.accent};
+        background-color: {p.accent_soft};
+    }}
+    #ProjectAssetName {{
+        font-size: {sf(11)};
+        font-weight: 600;
+        color: {p.text_primary};
+    }}
+    #ProjectAssetRefBadge {{
+        font-size: {sf(9.5)};
+        font-weight: 600;
+        color: {p.text_muted};
+        background-color: {p.surface_hover};
+        border-radius: {s(4, 3)}px;
+        padding: 0px {s(5, 3)}px;
+    }}
+    #ProjectAssetRefBadge[used="true"] {{
+        background-color: {p.accent_soft};
+        color: {p.accent};
+    }}
+    #ProjectSceneRow {{
+        background-color: {p.surface_bg};
+        border: 1px solid {p.divider};
+        border-radius: {s(7, 5)}px;
+    }}
+    #ProjectSceneRowTitle {{
+        font-size: {sf(12)};
+        font-weight: 600;
+        color: {p.text_primary};
+    }}
+    #ProjectSceneRowMeta {{
+        font-size: {sf(10.5)};
+        color: {p.text_muted};
+    }}
+    #ProjectSceneRowSnippet {{
+        font-size: {sf(11)};
+        color: {p.text_secondary};
+    }}
+    #ProjectDetailFooter {{
+        background-color: {p.canvas_bg};
+        border-top: 1px solid {p.divider};
+        border-bottom-left-radius: {s(9, 6)}px;
+        border-bottom-right-radius: {s(9, 6)}px;
+    }}
+    QToolButton#ProjectDetailActionBtn {{
+        background-color: {p.surface_bg};
+        border: 1px solid {p.divider};
+        border-radius: {s(6, 4)}px;
+        padding: {s(5, 4)}px {s(9, 6)}px;
+        font-size: {sf(11.5)};
+        font-weight: 600;
+        color: {p.text_primary};
+    }}
+    QToolButton#ProjectDetailActionBtn:hover {{
+        background-color: {p.surface_hover};
+        border-color: {p.accent};
+        color: {p.accent};
+    }}
+    QToolButton#ProjectDetailActionBtn:disabled {{
+        color: {p.text_muted};
+    }}
+    QToolButton#ProjectDetailDangerBtn {{
+        background-color: {p.surface_bg};
+        border: 1px solid {p.divider};
+        border-radius: {s(6, 4)}px;
+        padding: {s(5, 4)}px {s(7, 5)}px;
+    }}
+    QToolButton#ProjectDetailDangerBtn:hover {{
+        background-color: {p.danger_soft};
+        border-color: {p.danger};
+    }}
+    #ProjectEmptyLabel {{
+        font-size: {sf(12)};
+        color: {p.text_muted};
+        padding: {s(6, 4)}px;
+    }}
+    #ProjectManagerHint {{
+        font-size: {sf(10.5)};
+        color: {p.text_muted};
+    }}
+
     /* HoverIconButton (unmistakable interactive feedback) */
     #HoverIconBtn {{
         background-color: transparent;

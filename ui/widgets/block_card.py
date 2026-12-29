@@ -1249,6 +1249,7 @@ class BlockCard(QFrame):
             self._chars_map(),
             self._resolve_image_path,
             parent=win,
+            resolve_source_image_path=getattr(win, "_resolve_character_source_image", None),
         )
         opened_desk = False
 

@@ -6,12 +6,14 @@ from typing import TYPE_CHECKING, Dict, List, Tuple
 
 from PySide6.QtCore import QSize, Qt
 from PySide6.QtWidgets import (
+    QFrame,
     QGridLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
     QPushButton,
     QSizePolicy,
+    QSlider,
     QToolButton,
     QVBoxLayout,
     QWidget,
@@ -21,6 +23,7 @@ from core.composition import (
     ACTOR_EXPRESSION_KEYS,
     ACTOR_POSE_KEYS,
     ALL_COMPOSITION_TEMPLATES,
+    CAMERA_ANGLE_PRESET_KEYS,
     CAMERA_MOTION_KEYS,
     GUIDE_MODE_KEYS,
     LIGHTING_KEY_KEYS,
@@ -118,6 +121,43 @@ def build_camera_page(desk: CompositionDeskWindow) -> QWidget:
         ss_lay.addWidget(sb, 1)
         desk._shot_size_btns[sk] = sb
     sec_frame.body_layout.addWidget(ss_track)
+
+    desk._cam_angle_lbl = QLabel(tr("comp_desk.cam.angle_group"), sec_frame)
+    desk._cam_angle_lbl.setObjectName("CompFieldLabel")
+    sec_frame.body_layout.addWidget(desk._cam_angle_lbl)
+    ang_track, ang_lay = make_seg_track(sec_frame)
+    desk._angle_btns = {}
+    for ak in CAMERA_ANGLE_PRESET_KEYS:
+        ab = make_track_btn(tr(f"comp_desk.angle_preset.{ak}"), ang_track, min_h=20)
+        ab.clicked.connect(lambda _c=False, a=ak: desk._on_set_camera_angle(a))
+        ang_lay.addWidget(ab, 1)
+        desk._angle_btns[ak] = ab
+    sec_frame.body_layout.addWidget(ang_track)
+
+    quick_cam_row = QHBoxLayout()
+    quick_cam_row.setSpacing(4)
+    desk._reverse_shot_btn = QToolButton(sec_frame)
+    desk._reverse_shot_btn.setObjectName("CompMiniBtn")
+    desk._reverse_shot_btn.setText(tr("comp_desk.reverse_shot"))
+    desk._reverse_shot_btn.setToolTip(tr("comp_desk.reverse_shot_tip"))
+    desk._reverse_shot_btn.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+    desk._reverse_shot_btn.setMinimumHeight(theme_manager.scaled(22, 19))
+    desk._reverse_shot_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+    desk._reverse_shot_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+    desk._reverse_shot_btn.clicked.connect(desk._on_reverse_shot)
+    quick_cam_row.addWidget(desk._reverse_shot_btn, 1)
+
+    desk._mirror_h_btn = QToolButton(sec_frame)
+    desk._mirror_h_btn.setObjectName("CompMiniBtn")
+    desk._mirror_h_btn.setText(tr("comp_desk.mirror_h"))
+    desk._mirror_h_btn.setToolTip(tr("comp_desk.mirror_h_tip"))
+    desk._mirror_h_btn.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+    desk._mirror_h_btn.setMinimumHeight(theme_manager.scaled(22, 19))
+    desk._mirror_h_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+    desk._mirror_h_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+    desk._mirror_h_btn.clicked.connect(desk._on_mirror_horizontal)
+    quick_cam_row.addWidget(desk._mirror_h_btn, 1)
+    sec_frame.body_layout.addLayout(quick_cam_row)
 
     desk._cam_rot_lbl = QLabel(tr("comp_desk.cam.rot_group"), sec_frame)
     desk._cam_rot_lbl.setObjectName("CompFieldLabel")
@@ -240,12 +280,50 @@ def build_camera_page(desk: CompositionDeskWindow) -> QWidget:
     sec_ml.body_layout.addLayout(light_grid)
     lay.addWidget(sec_ml)
 
-    # 6. Environment
+    # 6. Environment & Reference Backdrop
     sec_env = desk._make_section("cam.environment", "comp_desk.sec.cam_env", page)
     desk._env_edit = QLineEdit(sec_env)
     desk._env_edit.setPlaceholderText(tr("comp_desk.env_placeholder"))
     desk._env_edit.textChanged.connect(desk._on_env_changed)
     sec_env.body_layout.addWidget(desk._env_edit)
+
+    desk._backdrop_lbl = QLabel(tr("comp_desk.backdrop_label"), sec_env)
+    desk._backdrop_lbl.setObjectName("CompFieldLabel")
+    sec_env.body_layout.addWidget(desk._backdrop_lbl)
+
+    desk._backdrop_btn = QPushButton(sec_env)
+    desk._backdrop_btn.setObjectName("CompCharPickBtn")
+    desk._backdrop_btn.setMinimumHeight(theme_manager.scaled(28, 24))
+    desk._backdrop_btn.setIconSize(QSize(18, 18))
+    desk._backdrop_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+    desk._backdrop_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+    desk._backdrop_btn.setToolTip(tr("comp_desk.backdrop_tip"))
+    desk._backdrop_btn.clicked.connect(desk._on_pick_backdrop)
+    sec_env.body_layout.addWidget(desk._backdrop_btn)
+
+    desk._backdrop_op_host = QWidget(sec_env)
+    bop_lay = QHBoxLayout(desk._backdrop_op_host)
+    bop_lay.setContentsMargins(0, 2, 0, 0)
+    bop_lay.setSpacing(6)
+    desk._backdrop_op_lbl = QLabel(tr("comp_desk.backdrop_opacity"), desk._backdrop_op_host)
+    desk._backdrop_op_lbl.setObjectName("CompHintLabel")
+    bop_lay.addWidget(desk._backdrop_op_lbl, 0)
+    desk._backdrop_op_slider = QSlider(Qt.Orientation.Horizontal, desk._backdrop_op_host)
+    desk._backdrop_op_slider.setObjectName("CompBlockingZoomSlider")
+    desk._backdrop_op_slider.setRange(10, 100)
+    desk._backdrop_op_slider.setSingleStep(5)
+    desk._backdrop_op_slider.setValue(45)
+    desk._backdrop_op_slider.setCursor(Qt.CursorShape.PointingHandCursor)
+    desk._backdrop_op_slider.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+    desk._backdrop_op_slider.valueChanged.connect(desk._on_backdrop_opacity_changed)
+    bop_lay.addWidget(desk._backdrop_op_slider, 1)
+    desk._backdrop_op_val_lbl = QLabel("45%", desk._backdrop_op_host)
+    desk._backdrop_op_val_lbl.setObjectName("CompHintLabel")
+    desk._backdrop_op_val_lbl.setMinimumWidth(34)
+    desk._backdrop_op_val_lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+    bop_lay.addWidget(desk._backdrop_op_val_lbl, 0)
+    desk._backdrop_op_host.hide()
+    sec_env.body_layout.addWidget(desk._backdrop_op_host)
     lay.addWidget(sec_env)
 
     lay.addStretch(1)
@@ -253,15 +331,49 @@ def build_camera_page(desk: CompositionDeskWindow) -> QWidget:
 
 
 def build_actors_page(desk: CompositionDeskWindow) -> QWidget:
-    """Build Tab 1: pinned actor strip + character picker + 3 collapsible Blender sections."""
+    """Build Tab 1: pinned actor stage list card + character picker + 3 collapsible Blender sections."""
     page = QWidget(desk._inspector_stack)
     lay = QVBoxLayout(page)
     lay.setContentsMargins(0, 2, 0, 6)
-    lay.setSpacing(5)
+    lay.setSpacing(6)
 
-    desk._actor_strip = QHBoxLayout()
-    desk._actor_strip.setSpacing(4)
-    lay.addLayout(desk._actor_strip)
+    # Placed Actors Card (clearly separated header + wrapping 3-column grid)
+    actor_card = QFrame(page)
+    actor_card.setObjectName("CompEntityListCard")
+    ac_lay = QVBoxLayout(actor_card)
+    ac_lay.setContentsMargins(8, 7, 8, 8)
+    ac_lay.setSpacing(6)
+
+    ac_hdr = QHBoxLayout()
+    ac_hdr.setContentsMargins(0, 0, 0, 0)
+    ac_hdr.setSpacing(6)
+    desk._actor_list_title_lbl = QLabel(tr("comp_desk.actor.stage_list"), actor_card)
+    desk._actor_list_title_lbl.setObjectName("CompSectionTitle")
+    ac_hdr.addWidget(desk._actor_list_title_lbl, 0)
+
+    desk._actor_count_lbl = QLabel("1 / 6", actor_card)
+    desk._actor_count_lbl.setObjectName("CompCountPill")
+    ac_hdr.addWidget(desk._actor_count_lbl, 0)
+    ac_hdr.addStretch(1)
+
+    desk._add_actor_btn = QToolButton(actor_card)
+    desk._add_actor_btn.setObjectName("CompPropAddChip")
+    desk._add_actor_btn.setText(tr("comp_desk.actor.add"))
+    desk._add_actor_btn.setMinimumHeight(theme_manager.scaled(22, 19))
+    desk._add_actor_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+    desk._add_actor_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+    desk._add_actor_btn.clicked.connect(desk._on_add_actor)
+    ac_hdr.addWidget(desk._add_actor_btn, 0)
+    ac_lay.addLayout(ac_hdr)
+
+    desk._actor_strip_grid = QGridLayout()
+    desk._actor_strip_grid.setContentsMargins(0, 0, 0, 0)
+    desk._actor_strip_grid.setHorizontalSpacing(4)
+    desk._actor_strip_grid.setVerticalSpacing(4)
+    for c in range(3):
+        desk._actor_strip_grid.setColumnStretch(c, 1)
+    ac_lay.addLayout(desk._actor_strip_grid)
+    lay.addWidget(actor_card)
 
     desk._actor_char_btn = QPushButton(page)
     desk._actor_char_btn.setObjectName("CompCharPickBtn")
@@ -316,6 +428,29 @@ def build_actors_page(desk: CompositionDeskWindow) -> QWidget:
         snap_row.addWidget(b, 1)
         desk._snap_btns.append((skey, ang, b))
     sec_tr.body_layout.addLayout(snap_row)
+
+    face_row = QHBoxLayout()
+    face_row.setSpacing(4)
+    desk._face_cam_btn = QToolButton(sec_tr)
+    desk._face_cam_btn.setObjectName("CompMiniBtn")
+    desk._face_cam_btn.setText(tr("comp_desk.actor.face_camera"))
+    desk._face_cam_btn.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+    desk._face_cam_btn.setMinimumHeight(theme_manager.scaled(21, 18))
+    desk._face_cam_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+    desk._face_cam_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+    desk._face_cam_btn.clicked.connect(desk._on_face_camera)
+    face_row.addWidget(desk._face_cam_btn, 1)
+
+    desk._face_other_btn = QToolButton(sec_tr)
+    desk._face_other_btn.setObjectName("CompMiniBtn")
+    desk._face_other_btn.setText(tr("comp_desk.actor.face_other"))
+    desk._face_other_btn.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+    desk._face_other_btn.setMinimumHeight(theme_manager.scaled(21, 18))
+    desk._face_other_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+    desk._face_other_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+    desk._face_other_btn.clicked.connect(desk._on_face_other)
+    face_row.addWidget(desk._face_other_btn, 1)
+    sec_tr.body_layout.addLayout(face_row)
     lay.addWidget(sec_tr)
 
     # 2. Posture & Sub-Poses
@@ -411,6 +546,15 @@ def build_actors_page(desk: CompositionDeskWindow) -> QWidget:
         sw_row.addWidget(sw)
         desk._actor_swatches[hx] = sw
     sw_row.addStretch(1)
+    desk._dup_actor_btn = QToolButton(sec_mood)
+    desk._dup_actor_btn.setObjectName("CompMiniBtn")
+    desk._dup_actor_btn.setText(tr("comp_desk.dup_entity"))
+    desk._dup_actor_btn.setToolTip(tr("comp_desk.dup_entity_tip"))
+    desk._dup_actor_btn.setMinimumHeight(theme_manager.scaled(22, 19))
+    desk._dup_actor_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+    desk._dup_actor_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+    desk._dup_actor_btn.clicked.connect(desk._on_duplicate_actor)
+    sw_row.addWidget(desk._dup_actor_btn, 0)
     desk._remove_actor_btn = QPushButton(tr("comp_desk.actor.remove"), sec_mood)
     desk._remove_actor_btn.setObjectName("DangerButton")
     desk._remove_actor_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -425,44 +569,81 @@ def build_actors_page(desk: CompositionDeskWindow) -> QWidget:
 
 
 def build_props_page(desk: CompositionDeskWindow) -> QWidget:
-    """Build Tab 2: pinned prop add bar + prop strip + 2 collapsible Blender sections."""
+    """Build Tab 2: distinct add-prop palette + stage-props selector card + 2 collapsible sections."""
     page = QWidget(desk._inspector_stack)
     lay = QVBoxLayout(page)
     lay.setContentsMargins(0, 2, 0, 6)
-    lay.setSpacing(5)
+    lay.setSpacing(6)
 
-    desk._prop_add_lbl = QLabel(tr("comp_desk.prop.add_label"), page)
+    # Zone 1: Creation Palette (visually recessed dashed container for "+ Add" tools)
+    palette_card = QFrame(page)
+    palette_card.setObjectName("CompPropPaletteCard")
+    pal_lay = QVBoxLayout(palette_card)
+    pal_lay.setContentsMargins(8, 7, 8, 8)
+    pal_lay.setSpacing(5)
+
+    pal_hdr = QHBoxLayout()
+    pal_hdr.setContentsMargins(0, 0, 0, 0)
+    pal_hdr.setSpacing(6)
+    desk._prop_add_lbl = QLabel(tr("comp_desk.prop.add_label"), palette_card)
     desk._prop_add_lbl.setObjectName("CompFieldLabel")
-    lay.addWidget(desk._prop_add_lbl)
+    pal_hdr.addWidget(desk._prop_add_lbl, 1)
+    pal_lay.addLayout(pal_hdr)
 
     add_grid = QGridLayout()
     add_grid.setContentsMargins(0, 0, 0, 0)
     add_grid.setHorizontalSpacing(4)
-    add_grid.setVerticalSpacing(3)
-    for c in range(4):
+    add_grid.setVerticalSpacing(4)
+    for c in range(5):
         add_grid.setColumnStretch(c, 1)
     desk._prop_add_btns = {}
     for idx, pk in enumerate(PROP_KIND_KEYS):
-        b = QToolButton(page)
-        b.setObjectName("CompMiniBtn")
+        b = QToolButton(palette_card)
+        b.setObjectName("CompPropAddChip")
         b.setText(f"+ {tr(f'comp_desk.prop.kind.{pk}')}")
         b.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         b.setMinimumHeight(theme_manager.scaled(22, 19))
         b.setCursor(Qt.CursorShape.PointingHandCursor)
         b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         b.clicked.connect(lambda _c=False, k=pk: desk._on_add_prop(k))
-        add_grid.addWidget(b, idx // 4, idx % 4)
+        add_grid.addWidget(b, idx // 5, idx % 5)
         desk._prop_add_btns[pk] = b
-    lay.addLayout(add_grid)
+    pal_lay.addLayout(add_grid)
+    lay.addWidget(palette_card)
 
-    desk._prop_strip = QHBoxLayout()
-    desk._prop_strip.setSpacing(4)
-    lay.addLayout(desk._prop_strip)
+    # Zone 2: Placed Stage Props Card (solid card, 3-column grid so labels never truncate)
+    list_card = QFrame(page)
+    list_card.setObjectName("CompEntityListCard")
+    lc_lay = QVBoxLayout(list_card)
+    lc_lay.setContentsMargins(8, 7, 8, 8)
+    lc_lay.setSpacing(6)
 
-    desk._prop_empty_lbl = QLabel(tr("comp_desk.prop.empty"), page)
+    lc_hdr = QHBoxLayout()
+    lc_hdr.setContentsMargins(0, 0, 0, 0)
+    lc_hdr.setSpacing(6)
+    desk._prop_list_title_lbl = QLabel(tr("comp_desk.prop.stage_list"), list_card)
+    desk._prop_list_title_lbl.setObjectName("CompSectionTitle")
+    lc_hdr.addWidget(desk._prop_list_title_lbl, 0)
+
+    desk._prop_count_lbl = QLabel("0 / 8", list_card)
+    desk._prop_count_lbl.setObjectName("CompCountPill")
+    lc_hdr.addWidget(desk._prop_count_lbl, 0)
+    lc_hdr.addStretch(1)
+    lc_lay.addLayout(lc_hdr)
+
+    desk._prop_strip_grid = QGridLayout()
+    desk._prop_strip_grid.setContentsMargins(0, 0, 0, 0)
+    desk._prop_strip_grid.setHorizontalSpacing(4)
+    desk._prop_strip_grid.setVerticalSpacing(4)
+    for c in range(3):
+        desk._prop_strip_grid.setColumnStretch(c, 1)
+    lc_lay.addLayout(desk._prop_strip_grid)
+
+    desk._prop_empty_lbl = QLabel(tr("comp_desk.prop.empty"), list_card)
     desk._prop_empty_lbl.setObjectName("CompHintLabel")
     desk._prop_empty_lbl.setWordWrap(True)
-    lay.addWidget(desk._prop_empty_lbl)
+    lc_lay.addWidget(desk._prop_empty_lbl)
+    lay.addWidget(list_card)
 
     desk._prop_detail = QWidget(page)
     pd_lay = QVBoxLayout(desk._prop_detail)
@@ -522,6 +703,15 @@ def build_props_page(desk: CompositionDeskWindow) -> QWidget:
         psw_row.addWidget(sw)
         desk._prop_swatches[hx] = sw
     psw_row.addStretch(1)
+    desk._dup_prop_btn = QToolButton(sec_pm)
+    desk._dup_prop_btn.setObjectName("CompMiniBtn")
+    desk._dup_prop_btn.setText(tr("comp_desk.dup_entity"))
+    desk._dup_prop_btn.setToolTip(tr("comp_desk.dup_entity_tip"))
+    desk._dup_prop_btn.setMinimumHeight(theme_manager.scaled(22, 19))
+    desk._dup_prop_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+    desk._dup_prop_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+    desk._dup_prop_btn.clicked.connect(desk._on_duplicate_prop)
+    psw_row.addWidget(desk._dup_prop_btn, 0)
     desk._remove_prop_btn = QPushButton(tr("comp_desk.prop.remove"), sec_pm)
     desk._remove_prop_btn.setObjectName("DangerButton")
     desk._remove_prop_btn.setCursor(Qt.CursorShape.PointingHandCursor)

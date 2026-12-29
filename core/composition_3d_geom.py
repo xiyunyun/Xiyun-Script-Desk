@@ -768,6 +768,41 @@ def build_prop_geometry(prop: Dict[str, Any], is_dark: bool) -> Tuple[List[Face3
         faces.extend(_make_tapered_box(0.0, seat_y, 0.0, w, d, w, d, seat_h, base_rgb))
         back_h = max(0.18, h - (seat_y - py) - seat_h)
         faces.extend(_make_tapered_box(0.0, seat_y + seat_h, -(d * 0.5 - 0.03), w, 0.055, w, 0.055, back_h, _scale_rgb(base_rgb, 0.94)))
+    elif kind == "sofa":
+        arm_w = max(0.12, min(w * 0.14, 0.24))
+        back_d = max(0.14, min(d * 0.24, 0.24))
+        seat_h = max(0.24, h * 0.46)
+        arm_h = max(seat_h + 0.12, h * 0.72)
+        inner_w = max(0.3, w - arm_w * 2.0)
+        # Seat cushion & base
+        faces.extend(_make_tapered_box(0.0, py, back_d * 0.35, inner_w, max(0.2, d - back_d * 0.7), inner_w, max(0.2, d - back_d * 0.7), seat_h, base_rgb))
+        # Backrest
+        faces.extend(_make_tapered_box(0.0, py, -(d - back_d) * 0.5, w, back_d, w, back_d, h, _scale_rgb(base_rgb, 0.92)))
+        # Left & right armrests
+        arm_x = (w - arm_w) * 0.5
+        faces.extend(_make_tapered_box(-arm_x, py, back_d * 0.25, arm_w, max(0.2, d - back_d * 0.5), arm_w, max(0.2, d - back_d * 0.5), arm_h, _scale_rgb(base_rgb, 0.96)))
+        faces.extend(_make_tapered_box(arm_x, py, back_d * 0.25, arm_w, max(0.2, d - back_d * 0.5), arm_w, max(0.2, d - back_d * 0.5), arm_h, _scale_rgb(base_rgb, 0.96)))
+    elif kind == "railing":
+        rail_h = max(0.05, min(0.08, h * 0.08))
+        post_w = max(0.045, min(0.08, d * 0.65))
+        # Top handrail & low baseboard rail
+        faces.extend(_make_tapered_box(0.0, py + h - rail_h, 0.0, w, d, w, d, rail_h, base_rgb))
+        faces.extend(_make_tapered_box(0.0, py + 0.06, 0.0, w, d * 0.7, w, d * 0.7, rail_h * 0.75, _scale_rgb(base_rgb, 0.90)))
+        n_posts = max(2, min(8, int(round(w / 0.55)) + 1))
+        inner_h = max(0.15, h - rail_h)
+        for pi in range(n_posts):
+            frac = pi / float(n_posts - 1)
+            px_l = -w * 0.5 + post_w * 0.5 + frac * max(0.0, w - post_w)
+            faces.extend(_make_tapered_box(px_l, py, 0.0, post_w, post_w, post_w, post_w, inner_h, _scale_rgb(base_rgb, 0.88)))
+    elif kind == "stairs":
+        steps = 5
+        step_d = d / float(steps)
+        step_h = h / float(steps)
+        for si in range(steps):
+            cur_h = step_h * (si + 1)
+            sz = (d * 0.5) - step_d * (si + 0.5)
+            tone = 1.0 - si * 0.025
+            faces.extend(_make_tapered_box(0.0, py, sz, w, step_d, w, step_d, cur_h, _scale_rgb(base_rgb, tone)))
     else:
         faces.extend(_make_tapered_box(0.0, py, 0.0, w, d, w, d, h, base_rgb))
 

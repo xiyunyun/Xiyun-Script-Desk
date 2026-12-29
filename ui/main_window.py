@@ -76,6 +76,7 @@ from ui.widgets.custom_dialogs import (
 )
 from ui.widgets.inline_pill import clear_pill_cache
 from ui.widgets.persistent_popup import PersistentOverlay
+from ui.widgets.project_manager_dialog import ProjectManagerDialog
 from ui.widgets.script_convert_dialog import ScriptConvertDialog
 from ui.win_frameless import (
     IS_WINDOWS,
@@ -316,6 +317,7 @@ class MainWindow(QMainWindow):
         self.top_bar = TopBar(self._root_frame)
         self.top_bar.set_auto_alternate_checked(self.cfg.auto_alternate_speaker)
         self.top_bar.toggle_sidebar_clicked.connect(self._on_toggle_sidebar_clicked)
+        self.top_bar.open_project_manager_clicked.connect(self._on_open_project_manager)
         self.top_bar.project_selected.connect(self._on_project_selected)
         self.top_bar.project_switcher_about_to_open.connect(self._ensure_project_list_fresh)
         self.top_bar.new_project_clicked.connect(self._on_new_project)
@@ -511,6 +513,10 @@ class MainWindow(QMainWindow):
         self._paste_asset_shortcut = QShortcut(QKeySequence("Ctrl+Shift+V"), self)
         self._paste_asset_shortcut.setContext(Qt.ShortcutContext.WindowShortcut)
         self._paste_asset_shortcut.activated.connect(self.sidebar.paste_from_clipboard)
+
+        self._open_projects_shortcut = QShortcut(QKeySequence("Ctrl+O"), self)
+        self._open_projects_shortcut.setContext(Qt.ShortcutContext.WindowShortcut)
+        self._open_projects_shortcut.activated.connect(self._on_open_project_manager)
 
     def _is_focus_in_non_editor_input(self) -> bool:
         fw = QApplication.focusWidget()
@@ -961,6 +967,7 @@ class MainWindow(QMainWindow):
                 self._resolve_character_image,
                 parent=self,
                 presets_path_provider=lambda: self.storage.storage_root / "comp_presets.json",
+                resolve_source_image_path=self._resolve_character_source_image,
             )
             self._comp_desk.before_first_edit_for_block.connect(
                 lambda _b: self._record_structural_before()
@@ -1366,6 +1373,33 @@ class MainWindow(QMainWindow):
         self._auto_collapsed_by_width = False
         self.editor_canvas.schedule_reflow()
 
+    def _on_open_project_manager(self) -> None:
+        PersistentOverlay.close_all()
+        self._commit_pending_typing()
+        if self._dirty:
+            self.flush_save()
+        dlg = ProjectManagerDialog(
+            storage=self.storage,
+            active_project_id=self.project.id,
+            active_project=self.project,
+            active_project_provider=lambda: self.project,
+            on_open_project=self._on_project_selected,
+            on_new_project=self._on_new_project,
+            on_import_project=self._on_import_project,
+            on_backups_project=self._on_open_project_backups,
+            on_duplicate_project=self._on_duplicate_project,
+            on_rename_project=self._on_rename_project,
+            on_delete_project=self._on_delete_project,
+            parent=self,
+        )
+        self.set_backdrop_blur(True)
+        try:
+            dlg.exec()
+        finally:
+            desk_vis = self._comp_desk is not None and self._comp_desk.isVisible()
+            if not desk_vis:
+                self.set_backdrop_blur(False)
+
     def _on_project_selected(self, project_id: str) -> None:
         if project_id == self.project.id:
             return
@@ -1489,7 +1523,7 @@ class MainWindow(QMainWindow):
             self._refresh_ai_context_if_visible()
             self.top_bar.set_save_status("topbar.saved")
 
-    def _on_new_project(self) -> None:
+    def _on_new_project(self) -> bool:
         title, ok = StyledInputDialog.get_text(
             self,
             tr("project.new_title"),
@@ -1497,7 +1531,7 @@ class MainWindow(QMainWindow):
             text=tr("app.default_project_title"),
         )
         if not ok:
-            return
+            return False
         self._commit_pending_typing()
         PersistentOverlay.close_all()
         self.flush_save()
@@ -1509,8 +1543,9 @@ class MainWindow(QMainWindow):
         self.cfg.last_project_id = self.project.id
         self.config_manager.save()
         self._reload_project_ui(reset_history=True)
+        return True
 
-    def _on_import_project(self) -> None:
+    def _on_import_project(self) -> bool:
         chosen, _ = QFileDialog.getOpenFileName(
             self,
             tr("project.import_title"),
@@ -1518,7 +1553,7 @@ class MainWindow(QMainWindow):
             "XiyunScriptDesk (*.xiyun.md *.md);;All Files (*)",
         )
         if not chosen:
-            return
+            return False
         self._commit_pending_typing()
         PersistentOverlay.close_all()
         self.flush_save()
@@ -1528,10 +1563,10 @@ class MainWindow(QMainWindow):
         except ValueError as exc:
             msg_key = "project.import_empty" if str(exc) == "empty_script" else "project.import_failed"
             StyledMessageDialog.warning(self, tr("common.warning"), tr(msg_key))
-            return
+            return False
         except (OSError, UnicodeDecodeError):
             StyledMessageDialog.warning(self, tr("common.warning"), tr("project.import_failed"))
-            return
+            return False
         clear_avatar_cache()
         clear_pill_cache()
         clear_composition_thumb_cache()
@@ -1540,6 +1575,7 @@ class MainWindow(QMainWindow):
         self.cfg.last_project_id = imported.id
         self.config_manager.save()
         self._reload_project_ui(reset_history=True)
+        return True
 
     def _sync_project_id_in_history(self, new_id: str) -> None:
         self._committed_entry.project_snapshot.id = new_id
@@ -1550,7 +1586,7 @@ class MainWindow(QMainWindow):
             if entry.project_snapshot.id != new_id:
                 entry.project_snapshot.id = new_id
 
-    def _on_duplicate_project(self, project_id: str = "") -> None:
+    def _on_duplicate_project(self, project_id: str = "") -> bool:
         target_id = project_id or self.project.id
         if target_id == self.project.id:
             self._commit_pending_typing()
@@ -1559,7 +1595,7 @@ class MainWindow(QMainWindow):
         else:
             loaded = self.storage.load_project(target_id)
             if loaded is None:
-                return
+                return False
             target_proj = loaded
 
         res = DuplicateProjectDialog.prompt(
@@ -1569,7 +1605,7 @@ class MainWindow(QMainWindow):
             block_count=len(target_proj.blocks),
         )
         if res is None:
-            return
+            return False
         new_title, include_blocks = res
         try:
             created = self.storage.duplicate_project(
@@ -1585,7 +1621,7 @@ class MainWindow(QMainWindow):
                 tr("common.warning"),
                 tr("project.duplicate_failed"),
             )
-            return
+            return False
 
         PersistentOverlay.close_all()
         self.storage.cleanup_orphan_assets(self.project)
@@ -1597,12 +1633,13 @@ class MainWindow(QMainWindow):
         self.cfg.last_project_id = created.id
         self.config_manager.save()
         self._reload_project_ui(reset_history=True)
+        return True
 
-    def _on_rename_project(self, project_id: str = "") -> None:
+    def _on_rename_project(self, project_id: str = "") -> Optional[str]:
         target_id = project_id or self.project.id
         target_proj = self.project if target_id == self.project.id else self.storage.load_project(target_id)
         if target_proj is None:
-            return
+            return None
         new_title, ok = StyledInputDialog.get_text(
             self,
             tr("project.rename_title"),
@@ -1610,7 +1647,7 @@ class MainWindow(QMainWindow):
             text=target_proj.title,
         )
         if not ok or not new_title.strip():
-            return
+            return None
         self._commit_pending_typing()
         if target_id == self.project.id:
             self.flush_save()
@@ -1628,15 +1665,17 @@ class MainWindow(QMainWindow):
             self.top_bar.set_save_status("topbar.saved")
             self._refresh_window_title()
             self._refresh_project_list()
+            return new_id
         else:
-            self.storage.rename_project(target_proj, new_title.strip())
+            _old_id, new_id = self.storage.rename_project(target_proj, new_title.strip())
             self._refresh_project_list()
+            return new_id
 
-    def _on_delete_project(self, project_id: str = "") -> None:
+    def _on_delete_project(self, project_id: str = "") -> Tuple[bool, Optional[str]]:
         target_id = project_id or self.project.id
         target_proj = self.project if target_id == self.project.id else self.storage.load_project(target_id)
         if target_proj is None:
-            return
+            return (False, None)
         if not StyledMessageDialog.confirm(
             self,
             tr("project.delete_confirm_title"),
@@ -1644,12 +1683,12 @@ class MainWindow(QMainWindow):
             confirm_text=tr("project.delete"),
             danger=True,
         ):
-            return
+            return (False, None)
 
         if target_id != self.project.id:
             self.storage.delete_project(target_id)
             self._refresh_project_list()
-            return
+            return (True, self.project.id)
 
         self._typing_timer.stop()
         self._save_timer.stop()
@@ -1674,6 +1713,7 @@ class MainWindow(QMainWindow):
         self.cfg.last_project_id = self.project.id
         self.config_manager.save()
         self._reload_project_ui(reset_history=True)
+        return (True, self.project.id)
 
     def _on_dialogue_only_toggled(self, checked: bool) -> None:
         self._dialogue_only = bool(checked)

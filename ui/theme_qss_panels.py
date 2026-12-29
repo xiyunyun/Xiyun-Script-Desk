@@ -254,7 +254,7 @@ def build_panels_qss(
         border: 1px solid {p.divider};
         border-radius: {s(8, 5)}px;
     }}
-    #CompSectionCard, #CompSlotCard {{
+    #CompSlotCard {{
         background-color: transparent;
         border: none;
     }}
@@ -326,12 +326,81 @@ def build_panels_qss(
     QPushButton#CompSectionHeader {{
         background-color: transparent;
         border: none;
-        border-radius: {s(7, 4)}px;
+        border-top-left-radius: {s(7, 4)}px;
+        border-top-right-radius: {s(7, 4)}px;
+        border-bottom-left-radius: {s(7, 4)}px;
+        border-bottom-right-radius: {s(7, 4)}px;
         padding: 0px;
         text-align: left;
     }}
+    QPushButton#CompSectionHeader[expanded="true"] {{
+        border-bottom-left-radius: 0px;
+        border-bottom-right-radius: 0px;
+    }}
     QPushButton#CompSectionHeader:hover {{
         background-color: {p.surface_hover};
+    }}
+    QPushButton#CompSectionHeader:pressed {{
+        background-color: {p.surface_active};
+    }}
+    #CompPropPaletteCard {{
+        background-color: {p.canvas_bg};
+        border: 1px dashed {p.divider};
+        border-radius: {s(8, 5)}px;
+    }}
+    QToolButton#CompPropAddChip {{
+        background-color: {p.surface_bg};
+        color: {p.text_secondary};
+        border: 1px dashed {p.divider};
+        border-radius: {s(5, 3)}px;
+        padding: {s(2)}px {s(4, 2)}px;
+        font-size: {sf(10.5)};
+        font-weight: 600;
+    }}
+    QToolButton#CompPropAddChip:hover {{
+        background-color: {p.comp_bg};
+        border: 1px solid {p.comp_border};
+        color: {p.comp_tag_text};
+    }}
+    QToolButton#CompPropAddChip:disabled {{
+        color: {p.text_muted};
+        background-color: {p.surface_hover};
+        border-color: {p.divider};
+    }}
+    #CompEntityListCard {{
+        background-color: {p.surface_bg};
+        border: 1px solid {p.divider};
+        border-radius: {s(8, 5)}px;
+    }}
+    #CompCountPill {{
+        background-color: {p.surface_hover};
+        color: {p.text_secondary};
+        border: 1px solid {p.divider};
+        border-radius: {s(5, 3)}px;
+        padding: 0px {s(6, 4)}px;
+        font-size: {sf(10)};
+        font-weight: 700;
+    }}
+    QToolButton#CompEntityItemBtn {{
+        background-color: {p.canvas_bg};
+        color: {p.text_primary};
+        border: 1px solid {p.divider};
+        border-radius: {s(6, 4)}px;
+        padding: {s(2)}px {s(5, 4)}px;
+        font-size: {sf(10.5)};
+        font-weight: 600;
+        text-align: left;
+    }}
+    QToolButton#CompEntityItemBtn:hover {{
+        background-color: {p.surface_hover};
+        border-color: {p.comp_border};
+        color: {p.comp_tag_text};
+    }}
+    QToolButton#CompEntityItemBtn:checked {{
+        background-color: {p.comp_tag_bg};
+        border: 1.5px solid {p.comp_tag_text};
+        color: {p.comp_tag_text};
+        font-weight: 700;
     }}
     #CompSectionTitle {{
         color: {p.text_primary};

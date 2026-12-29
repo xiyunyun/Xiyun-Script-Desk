@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-APP_VERSION = "1.9.2"
+APP_VERSION = "1.9.3"
 GITHUB_OWNER = "xiyunyun"
 GITHUB_REPO = "Xiyun-Script-Desk"
 GITHUB_REPO_URL = f"https://github.com/{GITHUB_OWNER}/{GITHUB_REPO}"

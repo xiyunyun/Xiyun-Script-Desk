@@ -66,8 +66,20 @@ ACTOR_EXPRESSION_KEYS: Tuple[str, ...] = (
     "shy_avert",
 )
 
-PROP_KIND_KEYS: Tuple[str, ...] = ("doorway", "window", "pillar", "wall", "table", "chair", "block")
+PROP_KIND_KEYS: Tuple[str, ...] = (
+    "doorway",
+    "window",
+    "pillar",
+    "wall",
+    "table",
+    "chair",
+    "sofa",
+    "railing",
+    "stairs",
+    "block",
+)
 GUIDE_MODE_KEYS: Tuple[str, ...] = ("thirds", "center", "diagonal", "none")
+CAMERA_ANGLE_PRESET_KEYS: Tuple[str, ...] = ("eye_level", "low_angle", "high_angle", "dutch")
 CAMERA_MOTION_KEYS: Tuple[str, ...] = (
     "static",
     "dolly_in",
@@ -87,8 +99,8 @@ LIGHTING_KEY_KEYS: Tuple[str, ...] = (
     "soft",
 )
 
-MAX_ACTORS = 4
-MAX_PROPS = 4
+MAX_ACTORS = 6
+MAX_PROPS = 8
 
 # Kept for backward compatibility with callers importing legacy slot/framing enums
 FRAMING_KEYS: Tuple[str, ...] = ("full_body", "knees", "half_body", "bust", "head_closeup")
@@ -119,6 +131,8 @@ ACTOR_DEFAULT_COLORS: Tuple[str, ...] = (
     "#5B7FA6",
     "#B07D62",
     "#7C6A96",
+    "#C07A5B",
+    "#4A8E9B",
 )
 
 # (w, h, d, color_hex) in meters
@@ -129,6 +143,9 @@ PROP_DEFAULTS: Dict[str, Tuple[float, float, float, str]] = {
     "wall": (3.60, 2.60, 0.18, "#64748B"),
     "table": (1.30, 0.75, 0.75, "#9E7054"),
     "chair": (0.48, 0.88, 0.48, "#7B6B5A"),
+    "sofa": (1.90, 0.85, 0.85, "#7E675C"),
+    "railing": (2.40, 1.05, 0.12, "#5B6B7A"),
+    "stairs": (1.40, 1.00, 1.60, "#757D8A"),
     "block": (0.90, 0.90, 0.90, "#5B7FA6"),
 }
 
@@ -757,6 +774,8 @@ def _build_preset_3d(template: str) -> Dict[str, Any]:
         "actors": actors,
         "props": props,
         "environment": "",
+        "backdrop_char_id": "",
+        "backdrop_opacity": 0.45,
     }
 
 
@@ -1153,6 +1172,8 @@ def normalize_spec(
     lighting = str(src.get("lighting") or src.get("light") or "front").strip()
     if lighting not in LIGHTING_KEY_KEYS:
         lighting = "front"
+    backdrop_cid = str(src.get("backdrop_char_id") or "").strip()
+    backdrop_op = round(_clamp_float(src.get("backdrop_opacity"), 0.0, 1.0, 0.45), 2)
 
     return {
         "version": 2,
@@ -1166,6 +1187,8 @@ def normalize_spec(
         "actors": actors,
         "props": props,
         "environment": env,
+        "backdrop_char_id": backdrop_cid,
+        "backdrop_opacity": backdrop_op,
     }
 
 
@@ -1179,6 +1202,8 @@ def switch_spec_template(spec: Dict[str, Any], new_template: str) -> Dict[str, A
     fresh["environment"] = cur["environment"]
     fresh["camera_motion"] = cur["camera_motion"]
     fresh["lighting"] = cur["lighting"]
+    fresh["backdrop_char_id"] = cur.get("backdrop_char_id", "")
+    fresh["backdrop_opacity"] = cur.get("backdrop_opacity", 0.45)
 
     old_actors = cur["actors"]
     new_actors = fresh["actors"]
@@ -1339,6 +1364,232 @@ def apply_shot_size_to_camera(
     cam["y"] = round(_clamp_float(aim_y + dir_v[1] * desired_dist, 0.20, 4.50, 1.48), 3)
     cam["z"] = round(_clamp_float(az + dir_v[2] * desired_dist, -8.0, 9.0, 3.15), 3)
     return True
+
+
+def apply_camera_angle_preset(
+    spec: Dict[str, Any],
+    angle_preset: str,
+    actor_id: Optional[str] = None,
+) -> bool:
+    """Apply eye_level / low_angle / high_angle / dutch camera angle around current subject."""
+    if angle_preset not in CAMERA_ANGLE_PRESET_KEYS:
+        return False
+    cam = spec["camera"]
+    actors = spec.get("actors", [])
+    target_actor = next((a for a in actors if a["id"] == actor_id), None) if actor_id else None
+    if target_actor is None and actors:
+        target_actor = actors[0]
+
+    if target_actor is not None:
+        tx = float(target_actor.get("x", 0.0))
+        ty = float(target_actor.get("y", 0.0)) + ACTOR_FOCUS_Y.get(str(target_actor.get("pose", "standing")), 1.38) * float(target_actor.get("scale", 1.0))
+        tz = float(target_actor.get("z", 0.0))
+    else:
+        tx = float(cam.get("target_x", 0.0))
+        ty = float(cam.get("target_y", 1.24))
+        tz = float(cam.get("target_z", 0.0))
+
+    if angle_preset == "dutch":
+        cur_roll = float(cam.get("roll_deg", 0.0))
+        cam["roll_deg"] = 14.0 if cur_roll < -4.0 else -14.0
+        return True
+
+    cx = float(cam.get("x", 0.0))
+    cy = float(cam.get("y", 1.48))
+    cz = float(cam.get("z", 3.15))
+    dist = max(0.85, math.sqrt((cx - tx) ** 2 + (cy - ty) ** 2 + (cz - tz) ** 2))
+    horiz_x, horiz_z = cx - tx, cz - tz
+    horiz_len = math.hypot(horiz_x, horiz_z)
+    if horiz_len < 1e-4:
+        ux, uz = 0.0, 1.0
+    else:
+        ux, uz = horiz_x / horiz_len, horiz_z / horiz_len
+
+    if angle_preset == "eye_level":
+        pitch_rad = 0.0
+    elif angle_preset == "low_angle":
+        pitch_rad = math.radians(-22.0)  # camera below target looking up
+    else:  # high_angle
+        pitch_rad = math.radians(28.0)   # camera above target looking down
+
+    new_h = max(0.55, dist * math.cos(pitch_rad))
+    new_y = _clamp_float(ty + dist * math.sin(pitch_rad), 0.25, 4.35, 1.48)
+    cam["target_x"] = round(tx, 3)
+    cam["target_y"] = round(ty, 3)
+    cam["target_z"] = round(tz, 3)
+    cam["x"] = round(_clamp_float(tx + ux * new_h, -8.0, 8.0, 0.0), 3)
+    cam["y"] = round(new_y, 3)
+    cam["z"] = round(_clamp_float(tz + uz * new_h, -8.0, 9.0, 3.15), 3)
+    cam["roll_deg"] = 0.0
+    return True
+
+
+def apply_reverse_shot(
+    spec: Dict[str, Any],
+    active_actor_id: Optional[str] = None,
+) -> bool:
+    """Flip camera to the opposite reverse shot while strictly obeying the 180-degree axis rule."""
+    cam = spec["camera"]
+    actors = spec.get("actors", [])
+    cx, cy, cz = float(cam.get("x", 0.0)), float(cam.get("y", 1.48)), float(cam.get("z", 3.15))
+    tx, ty, tz = float(cam.get("target_x", 0.0)), float(cam.get("target_y", 1.24)), float(cam.get("target_z", 0.0))
+
+    if len(actors) >= 2:
+        a = actors[0]
+        b = actors[1]
+        if active_actor_id:
+            sel = next((act for act in actors if act["id"] == active_actor_id), None)
+            if sel is not None:
+                others = [act for act in actors if act["id"] != sel["id"]]
+                if others:
+                    nearest = min(
+                        others,
+                        key=lambda o: math.hypot(float(o["x"]) - float(sel["x"]), float(o["z"]) - float(sel["z"])),
+                    )
+                    a, b = sel, nearest
+
+        ax, az = float(a["x"]), float(a["z"])
+        bx, bz = float(b["x"]), float(b["z"])
+        abx, abz = bx - ax, bz - az
+        ab_len = math.hypot(abx, abz)
+        if ab_len >= 0.15:
+            ux, uz = abx / ab_len, abz / ab_len
+            mx, mz = (ax + bx) * 0.5, (az + bz) * 0.5
+            # Unit normal perpendicular to 180-degree axis
+            nx, nz = -uz, ux
+            vcx, vcz = cx - mx, cz - mz
+            along_c = vcx * ux + vcz * uz
+            perp_c = vcx * nx + vcz * nz
+            # Reflect ONLY along the axis so camera stays strictly on the SAME side of the 180-degree line
+            new_cx = mx - along_c * ux + perp_c * nx
+            new_cz = mz - along_c * uz + perp_c * nz
+
+            vtx, vtz = tx - mx, tz - mz
+            along_t = vtx * ux + vtz * uz
+            perp_t = vtx * nx + vtz * nz
+            new_tx = mx - along_t * ux + perp_t * nx
+            new_tz = mz - along_t * uz + perp_t * nz
+
+            # Pick the newly-targeted actor's eye/focus height for clean vertical framing
+            d_a = math.hypot(new_tx - ax, new_tz - az)
+            d_b = math.hypot(new_tx - bx, new_tz - bz)
+            tgt_act = a if d_a <= d_b else b
+            new_ty = float(tgt_act.get("y", 0.0)) + ACTOR_FOCUS_Y.get(str(tgt_act.get("pose", "standing")), 1.38) * float(tgt_act.get("scale", 1.0))
+
+            cam["x"] = round(_clamp_float(new_cx, -8.0, 8.0, 0.0), 3)
+            cam["z"] = round(_clamp_float(new_cz, -8.0, 9.0, 3.15), 3)
+            cam["target_x"] = round(_clamp_float(new_tx, -6.0, 6.0, 0.0), 3)
+            cam["target_y"] = round(_clamp_float(new_ty, 0.25, 3.5, ty), 3)
+            cam["target_z"] = round(_clamp_float(new_tz, -7.5, 6.0, 0.0), 3)
+            cam["roll_deg"] = round(-float(cam.get("roll_deg", 0.0)), 1)
+            return True
+
+    # Single-actor or coincident fallback: orbit 180 degrees across target in XZ
+    new_cx = 2.0 * tx - cx
+    new_cz = 2.0 * tz - cz
+    cam["x"] = round(_clamp_float(new_cx, -8.0, 8.0, 0.0), 3)
+    cam["z"] = round(_clamp_float(new_cz, -8.0, 9.0, 3.15), 3)
+    cam["roll_deg"] = round(-float(cam.get("roll_deg", 0.0)), 1)
+    return True
+
+
+def mirror_spec_horizontal(spec: Dict[str, Any]) -> None:
+    """Mirror the entire stage (camera, actors, props) horizontally across X = 0."""
+    cam = spec["camera"]
+    cam["x"] = round(_clamp_float(-float(cam.get("x", 0.0)), -8.0, 8.0, 0.0), 3)
+    cam["target_x"] = round(_clamp_float(-float(cam.get("target_x", 0.0)), -6.0, 6.0, 0.0), 3)
+    cam["roll_deg"] = round(-float(cam.get("roll_deg", 0.0)), 1)
+    for actor in spec.get("actors", []):
+        actor["x"] = round(_clamp_float(-float(actor.get("x", 0.0)), -5.5, 5.5, 0.0), 3)
+        actor["yaw"] = round(_wrap_deg(-float(actor.get("yaw", 0.0))), 1)
+        actor["head_yaw"] = round(_clamp_float(-float(actor.get("head_yaw", 0.0)), -60.0, 60.0, 0.0), 1)
+    for prop in spec.get("props", []):
+        prop["x"] = round(_clamp_float(-float(prop.get("x", 0.0)), -6.0, 6.0, 0.0), 3)
+        prop["yaw"] = round(_wrap_deg(-float(prop.get("yaw", 0.0))), 1)
+
+
+def face_actor_toward_camera(spec: Dict[str, Any], actor_id: str) -> bool:
+    """Rotate *actor_id* to face directly toward the current camera position."""
+    actor = next((a for a in spec.get("actors", []) if a["id"] == actor_id), None)
+    if actor is None:
+        return False
+    cam = spec["camera"]
+    dx = float(cam.get("x", 0.0)) - float(actor.get("x", 0.0))
+    dz = float(cam.get("z", 3.15)) - float(actor.get("z", 0.0))
+    if math.hypot(dx, dz) < 1e-4:
+        return False
+    actor["yaw"] = round(_wrap_deg(math.degrees(math.atan2(dx, dz))), 1)
+    actor["head_yaw"] = 0.0
+    return True
+
+
+def face_actor_toward_other(spec: Dict[str, Any], actor_id: str) -> bool:
+    """Rotate *actor_id* to face the nearest other actor on stage."""
+    actors = spec.get("actors", [])
+    actor = next((a for a in actors if a["id"] == actor_id), None)
+    if actor is None or len(actors) < 2:
+        return False
+    others = [a for a in actors if a["id"] != actor_id]
+    ax, az = float(actor.get("x", 0.0)), float(actor.get("z", 0.0))
+    other = min(others, key=lambda o: math.hypot(float(o.get("x", 0.0)) - ax, float(o.get("z", 0.0)) - az))
+    dx = float(other.get("x", 0.0)) - ax
+    dz = float(other.get("z", 0.0)) - az
+    if math.hypot(dx, dz) < 1e-4:
+        return False
+    actor["yaw"] = round(_wrap_deg(math.degrees(math.atan2(dx, dz))), 1)
+    actor["head_yaw"] = 0.0
+    return True
+
+
+def evaluate_motion_camera(spec: Dict[str, Any], t_norm: float) -> Dict[str, Any]:
+    """Return a non-mutating copy of *spec* with its camera animated at progress t_norm in [0, 1]."""
+    motion = str(spec.get("camera_motion") or "static")
+    t = max(0.0, min(1.0, float(t_norm)))
+    if motion == "static" or t <= 1e-4:
+        return spec
+    ease = t * t * (3.0 - 2.0 * t)
+    cam = dict(spec.get("camera", {}))
+    cx, cy, cz = float(cam.get("x", 0.0)), float(cam.get("y", 1.48)), float(cam.get("z", 3.15))
+    tx, ty, tz = float(cam.get("target_x", 0.0)), float(cam.get("target_y", 1.24)), float(cam.get("target_z", 0.0))
+    basis = compute_camera_basis(cam)
+    dist = max(0.4, basis["dist"])
+    fx, fy, fz = basis["forward"]
+    rx, ry, rz = basis["right"]
+
+    if motion == "dolly_in":
+        delta = min(max(0.0, dist - 0.72), dist * 0.34) * ease
+        cam["x"] = round(_clamp_float(cx + fx * delta, -8.0, 8.0, cx), 3)
+        cam["y"] = round(_clamp_float(cy + fy * delta, 0.20, 4.50, cy), 3)
+        cam["z"] = round(_clamp_float(cz + fz * delta, -8.0, 9.0, cz), 3)
+    elif motion == "dolly_out":
+        delta = min(2.4, dist * 0.38) * ease
+        cam["x"] = round(_clamp_float(cx - fx * delta, -8.0, 8.0, cx), 3)
+        cam["y"] = round(_clamp_float(cy - fy * delta, 0.20, 4.50, cy), 3)
+        cam["z"] = round(_clamp_float(cz - fz * delta, -8.0, 9.0, cz), 3)
+    elif motion in ("truck_left", "truck_right"):
+        sgn = 1.0 if motion == "truck_right" else -1.0
+        delta = min(1.5, max(0.75, dist * 0.32)) * ease * sgn
+        cam["x"] = round(_clamp_float(cx + rx * delta, -8.0, 8.0, cx), 3)
+        cam["z"] = round(_clamp_float(cz + rz * delta, -8.0, 9.0, cz), 3)
+        cam["target_x"] = round(_clamp_float(tx + rx * delta, -6.0, 6.0, tx), 3)
+        cam["target_z"] = round(_clamp_float(tz + rz * delta, -7.5, 6.0, tz), 3)
+    elif motion in ("tilt_up", "tilt_down"):
+        sgn = 1.0 if motion == "tilt_up" else -1.0
+        cur_p = camera_to_blender_params(cam)["pitch_deg"]
+        apply_camera_rotation(cam, pitch_deg=max(-70.0, min(70.0, cur_p + 18.0 * ease * sgn)))
+    elif motion == "orbit":
+        # Match blocking map's CCW orbit arc (~52 degrees around target)
+        ang = math.radians(52.0) * ease
+        vx, vz = cx - tx, cz - tz
+        cos_a, sin_a = math.cos(ang), math.sin(ang)
+        new_cx = tx + vx * cos_a - vz * sin_a
+        new_cz = tz + vx * sin_a + vz * cos_a
+        cam["x"] = round(_clamp_float(new_cx, -8.0, 8.0, cx), 3)
+        cam["z"] = round(_clamp_float(new_cz, -8.0, 9.0, cz), 3)
+
+    out = dict(spec)
+    out["camera"] = cam
+    return out
 
 
 def _classify_relative_facing(
@@ -1652,6 +1903,9 @@ def prop_kind_label(kind: str, lang: str) -> str:
         "wall": {"zh": "墙面", "en": "wall", "ja": "壁"},
         "table": {"zh": "桌子", "en": "table", "ja": "机"},
         "chair": {"zh": "椅子", "en": "chair", "ja": "椅子"},
+        "sofa": {"zh": "沙发", "en": "sofa", "ja": "ソファ"},
+        "railing": {"zh": "栏杆", "en": "railing", "ja": "手すり"},
+        "stairs": {"zh": "台阶", "en": "stairs", "ja": "階段"},
         "block": {"zh": "参考块", "en": "block", "ja": "ブロック"},
     }
     return table.get(kind, table["block"]).get(lang, kind)
@@ -1996,9 +2250,12 @@ _PROP_ALIASES: Dict[str, str] = {
     "门框": "doorway", "门": "doorway", "door": "doorway", "door_frame": "doorway", "ドア": "doorway",
     "窗框": "window", "窗": "window", "window_frame": "window", "窓": "window",
     "立柱": "pillar", "柱": "pillar", "柱子": "pillar", "roadside_tree": "pillar", "tree": "pillar",
-    "墙面": "wall", "墙": "wall", "栏杆": "wall", "railing": "wall", "壁": "wall",
+    "墙面": "wall", "墙": "wall", "壁": "wall",
     "桌子": "table", "桌": "table", "desk": "table", "table_cup": "table", "机": "table",
     "椅子": "chair", "椅": "chair",
+    "沙发": "sofa", "couch": "sofa", "长椅": "sofa", "ソファ": "sofa",
+    "栏杆": "railing", "护栏": "railing", "围栏": "railing", "阳台栏杆": "railing", "fence": "railing", "手すり": "railing",
+    "台阶": "stairs", "楼梯": "stairs", "阶梯": "stairs", "steps": "stairs", "staircase": "stairs", "階段": "stairs",
     "参考块": "block", "方块": "block", "box": "block", "cube": "block",
 }
 _FRAMING_ALIASES: Dict[str, str] = {

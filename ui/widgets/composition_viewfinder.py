@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Optional, Tuple
 
 from PySide6.QtCore import QPoint, QRectF, Qt, Signal
-from PySide6.QtGui import QCursor, QMouseEvent, QPainter, QWheelEvent
+from PySide6.QtGui import QColor, QCursor, QMouseEvent, QPainter, QWheelEvent
 from PySide6.QtWidgets import QApplication, QSizePolicy, QWidget
 
 from core.composition import (
@@ -57,8 +57,12 @@ class _Interactive3DViewfinder(QWidget):
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         self._spec: Dict[str, Any] = create_default_spec()
+        self._motion_override_spec: Optional[Dict[str, Any]] = None
+        self._motion_progress: float = 0.0
+        self._clean_mode: bool = False
         self._characters_map: Dict[str, CharacterAsset] = {}
         self._resolve_image_path: Callable[[CharacterAsset], Optional[Path]] = lambda _c: None
+        self._resolve_source_image_path: Optional[Callable[[CharacterAsset], Optional[Path]]] = None
         self._selected: Optional[Tuple[str, str]] = None
         self._last_frame_rect = QRectF()
 
@@ -509,16 +513,31 @@ class _Interactive3DViewfinder(QWidget):
         self.modal_cancelled.emit()
         self.update()
 
+    def set_clean_mode(self, clean: bool) -> None:
+        val = bool(clean)
+        if self._clean_mode == val:
+            return
+        self._clean_mode = val
+        self.update()
+
+    def set_motion_override(self, spec: Optional[Dict[str, Any]], progress: float = 0.0) -> None:
+        self._motion_override_spec = spec
+        self._motion_progress = max(0.0, min(1.0, float(progress)))
+        self.update()
+
     def set_state(
         self,
         spec: Dict[str, Any],
         characters_map: Dict[str, CharacterAsset],
         resolve_image_path: Callable[[CharacterAsset], Optional[Path]],
         selected: Optional[Tuple[str, str]] = None,
+        resolve_source_image_path: Optional[Callable[[CharacterAsset], Optional[Path]]] = None,
     ) -> None:
         self._spec = spec
         self._characters_map = characters_map
         self._resolve_image_path = resolve_image_path
+        if resolve_source_image_path is not None:
+            self._resolve_source_image_path = resolve_source_image_path
         self._selected = selected
         self.update()
 
@@ -765,18 +784,29 @@ class _Interactive3DViewfinder(QWidget):
                 "mouse_pos": (float(self._modal_cur_pos.x()), float(self._modal_cur_pos.y())),
                 "readout": self._modal_readout,
             }
+        draw_spec = self._motion_override_spec or self._spec
         self._last_frame_rect = paint_composition(
             painter,
             bounds,
-            self._spec,
+            draw_spec,
             self._characters_map,
             self._resolve_image_path,
             show_labels=True,
             dpr=dpr,
             lang=i18n.language,
-            selected_entity=self._selected,
+            selected_entity=None if self._motion_override_spec is not None else self._selected,
             is_dark=(theme_manager.theme == "dark"),
-            show_selection_hud=True,
-            modal_overlay=modal_ov,
+            show_selection_hud=(self._motion_override_spec is None),
+            modal_overlay=None if self._motion_override_spec is not None else modal_ov,
+            clean_mode=self._clean_mode,
+            resolve_source_image_path=self._resolve_source_image_path,
         )
+        if self._motion_override_spec is not None and self._last_frame_rect.isValid():
+            fr = self._last_frame_rect
+            bar_h = 3.0
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(255, 255, 255, 42))
+            painter.drawRect(QRectF(fr.left(), fr.top(), fr.width(), bar_h))
+            painter.setBrush(QColor("#3CC9AE"))
+            painter.drawRect(QRectF(fr.left(), fr.top(), fr.width() * self._motion_progress, bar_h))
         painter.end()

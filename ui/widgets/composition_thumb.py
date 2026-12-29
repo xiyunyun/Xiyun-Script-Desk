@@ -13,6 +13,7 @@ from PySide6.QtCore import QEasingCurve, QRectF, Qt, QTimer, QVariantAnimation, 
 from PySide6.QtGui import QColor, QKeyEvent, QKeySequence, QMouseEvent, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
+    QCheckBox,
     QFileDialog,
     QHBoxLayout,
     QLabel,
@@ -379,13 +380,20 @@ class _LargeCompositionCanvas(QWidget):
         characters_map: Dict[str, CharacterAsset],
         resolve_image_path: Callable[[CharacterAsset], Optional[Path]],
         parent: Optional[QWidget] = None,
+        resolve_source_image_path: Optional[Callable[[CharacterAsset], Optional[Path]]] = None,
     ) -> None:
         super().__init__(parent)
         self._spec = spec
         self._characters_map = characters_map
         self._resolve_image_path = resolve_image_path
+        self._resolve_source_image_path = resolve_source_image_path
+        self._clean_mode = False
         self.setMinimumSize(640, 380)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+
+    def set_clean_mode(self, clean: bool) -> None:
+        self._clean_mode = bool(clean)
+        self.update()
 
     def paintEvent(self, event) -> None:  # type: ignore[override]
         painter = QPainter(self)
@@ -400,6 +408,8 @@ class _LargeCompositionCanvas(QWidget):
             show_labels=True,
             dpr=dpr,
             lang=i18n.language,
+            clean_mode=self._clean_mode,
+            resolve_source_image_path=self._resolve_source_image_path,
         )
         painter.end()
 
@@ -416,15 +426,23 @@ class CompositionPreviewDialog(BaseStyledDialog):
         characters_map: Dict[str, CharacterAsset],
         resolve_image_path: Callable[[CharacterAsset], Optional[Path]],
         parent: Optional[QWidget] = None,
+        resolve_source_image_path: Optional[Callable[[CharacterAsset], Optional[Path]]] = None,
     ) -> None:
         super().__init__(tr("comp_desk.preview_title"), parent)
         self._spec = spec
         self._project = project
         self._characters_map = characters_map
         self._resolve_image_path = resolve_image_path
+        self._resolve_source_image_path = resolve_source_image_path
         self.resize(860, 580)
 
-        self._canvas = _LargeCompositionCanvas(spec, characters_map, resolve_image_path, self)
+        self._canvas = _LargeCompositionCanvas(
+            spec,
+            characters_map,
+            resolve_image_path,
+            self,
+            resolve_source_image_path=resolve_source_image_path,
+        )
         self.content_layout.addWidget(self._canvas, 1)
 
         summary_txt = format_composition_summary(spec, project, i18n.language) if project is not None else ""
@@ -436,6 +454,12 @@ class CompositionPreviewDialog(BaseStyledDialog):
         btn_row = QHBoxLayout()
         btn_row.setContentsMargins(0, 4, 0, 0)
         btn_row.setSpacing(8)
+
+        self._clean_chk = QCheckBox(tr("comp_desk.clean_export"), self)
+        self._clean_chk.setToolTip(tr("comp_desk.clean_export_tip"))
+        self._clean_chk.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._clean_chk.toggled.connect(self._canvas.set_clean_mode)
+        btn_row.addWidget(self._clean_chk)
         btn_row.addStretch(1)
 
         self._copy_flash_timer = QTimer(self)
@@ -482,6 +506,8 @@ class CompositionPreviewDialog(BaseStyledDialog):
             width=1280,
             show_labels=True,
             lang=i18n.language,
+            clean_mode=self._clean_chk.isChecked(),
+            resolve_source_image_path=self._resolve_source_image_path,
         )
         clipboard = QApplication.clipboard()
         if clipboard is not None and not img.isNull():
@@ -519,6 +545,8 @@ class CompositionPreviewDialog(BaseStyledDialog):
             width=1280,
             show_labels=True,
             lang=i18n.language,
+            clean_mode=self._clean_chk.isChecked(),
+            resolve_source_image_path=self._resolve_source_image_path,
         )
         if img.save(path_str, "PNG"):
             StyledMessageDialog.info(

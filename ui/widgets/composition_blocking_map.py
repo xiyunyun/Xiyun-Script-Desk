@@ -40,6 +40,7 @@ class BlockingMapWidget(QWidget):
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         self._spec: Dict[str, Any] = create_default_spec()
+        self._motion_override_spec: Optional[Dict[str, Any]] = None
         self._characters_map: Dict[str, CharacterAsset] = {}
         self._selected: Optional[Tuple[str, str]] = None
         self._drag_mode: Optional[str] = None  # "camera"|"target"|"actor"|"actor_yaw"|"prop"|"prop_yaw"|"pan_pending"|"pan"
@@ -97,6 +98,10 @@ class BlockingMapWidget(QWidget):
         self.update()
         if zoom_changed and emit_signal:
             self.zoom_changed.emit(self._zoom)
+
+    def set_motion_override(self, spec: Optional[Dict[str, Any]]) -> None:
+        self._motion_override_spec = spec
+        self.update()
 
     def set_state(
         self,
@@ -480,15 +485,17 @@ class BlockingMapWidget(QWidget):
             painter.setPen(QPen(axis_x_col if g == 0 else grid_col, 1.25 if g == 0 else 0.75))
             painter.drawLine(q0, q1)
 
-        # 2. Camera FOV Frustum Cone
-        cam = self._spec.get("camera", {})
+        # 2. Camera FOV Frustum Cone (uses motion override spec during live playback)
+        draw_spec = self._motion_override_spec or self._spec
+        cam = draw_spec.get("camera", {})
         cam_x, cam_z = float(cam.get("x", 0.0)), float(cam.get("z", 3.0))
         tgt_x, tgt_z = float(cam.get("target_x", 0.0)), float(cam.get("target_z", 0.0))
         dx, dz = tgt_x - cam_x, tgt_z - cam_z
-        aim_ang = math.atan2(dx, dz) if math.hypot(dx, dz) > 1e-4 else math.pi
-        fov_h = math.radians(camera_horizontal_fov_deg(float(cam.get("focal_mm", 35)), self._spec.get("aspect_ratio", "16:9")))
+        cam_tgt_dist = math.hypot(dx, dz)
+        aim_ang = math.atan2(dx, dz) if cam_tgt_dist > 1e-4 else math.pi
+        fov_h = math.radians(camera_horizontal_fov_deg(float(cam.get("focal_mm", 35)), draw_spec.get("aspect_ratio", "16:9")))
         half_fov = fov_h * 0.5
-        cone_len = max(2.2, min(7.0, math.hypot(dx, dz) * 1.65 + 1.8))
+        cone_len = max(2.2, min(7.0, cam_tgt_dist * 1.65 + 1.8))
 
         p_cam = self._w2s(cam_x, cam_z)
         p_tgt = self._w2s(tgt_x, tgt_z)
@@ -501,12 +508,37 @@ class BlockingMapWidget(QWidget):
         painter.setPen(QPen(frustum_edge, 1.0))
         painter.drawPolygon(QPolygonF([p_cam, p_l, p_r]))
 
-        # Optical axis dashed line
+        # Optical axis dashed line + live metric distance readout
         painter.setPen(QPen(QColor(62, 184, 158, 155), 1.1, Qt.PenStyle.DashLine))
         painter.drawLine(p_cam, p_tgt)
 
+        # 2b. 180-degree Action Line between first two actors (prevent crossing the axis)
+        actors_list = draw_spec.get("actors", [])
+        if len(actors_list) >= 2:
+            a0x, a0z = float(actors_list[0]["x"]), float(actors_list[0]["z"])
+            a1x, a1z = float(actors_list[1]["x"]), float(actors_list[1]["z"])
+            abx, abz = a1x - a0x, a1z - a0z
+            ab_len = math.hypot(abx, abz)
+            if ab_len >= 0.25:
+                ux, uz = abx / ab_len, abz / ab_len
+                ext = 1.35
+                ax0 = self._w2s(a0x - ux * ext, a0z - uz * ext)
+                ax1 = self._w2s(a1x + ux * ext, a1z + uz * ext)
+                axis_col = QColor(245, 166, 35, 130 if is_dark else 145)
+                painter.setPen(QPen(axis_col, 1.0, Qt.PenStyle.DotLine))
+                painter.drawLine(ax0, ax1)
+                small_f = QFont()
+                small_f.setFamilies(["Microsoft YaHei UI", "Segoe UI"])
+                small_f.setPixelSize(8)
+                small_f.setWeight(QFont.Weight.DemiBold)
+                painter.setFont(small_f)
+                painter.setPen(axis_col)
+                lbl_pt = QPointF(ax1.x() + 3.0, ax1.y() - 2.0)
+                if 4.0 < lbl_pt.x() < self.width() - 24.0 and 10.0 < lbl_pt.y() < self.height() - 6.0:
+                    painter.drawText(lbl_pt, "180°")
+
         # 3. Props architectural footprints
-        for prop in self._spec.get("props", []):
+        for prop in draw_spec.get("props", []):
             is_sel = (self._selected == ("prop", prop["id"]))
             px, pz = float(prop["x"]), float(prop["z"])
             pw, pd = float(prop["w"]), float(prop["d"])
@@ -525,7 +557,8 @@ class BlockingMapWidget(QWidget):
 
             painter.setBrush(col)
             painter.setPen(QPen(QColor("#3CC9AE") if is_sel else QColor(0, 0, 0, 75), 1.6 if is_sel else 0.9))
-            if prop.get("kind") == "doorway":
+            pkind = prop.get("kind")
+            if pkind == "doorway":
                 jw = max(0.11, min(pw * 0.18, 0.22))
                 painter.drawPolygon(_rot_rect(-pw * 0.5, -pw * 0.5 + jw, -pd * 0.5, pd * 0.5))
                 painter.drawPolygon(_rot_rect(pw * 0.5 - jw, pw * 0.5, -pd * 0.5, pd * 0.5))
@@ -534,6 +567,22 @@ class BlockingMapWidget(QWidget):
                 a0 = self._w2s(px - (pw * 0.5 - jw) * math.cos(yr), pz + (pw * 0.5 - jw) * math.sin(yr))
                 a1 = self._w2s(px + (pw * 0.5 - jw) * math.cos(yr), pz - (pw * 0.5 - jw) * math.sin(yr))
                 painter.drawLine(a0, a1)
+            elif pkind == "sofa":
+                painter.drawPolygon(_rot_rect(-pw * 0.5, pw * 0.5, -pd * 0.5, pd * 0.5))
+                back_d = max(0.14, min(pd * 0.28, 0.25))
+                painter.setBrush(col.darker(118))
+                painter.drawPolygon(_rot_rect(-pw * 0.5, pw * 0.5, -pd * 0.5, -pd * 0.5 + back_d))
+            elif pkind == "stairs":
+                painter.drawPolygon(_rot_rect(-pw * 0.5, pw * 0.5, -pd * 0.5, pd * 0.5))
+                step_pen = QPen(QColor(255, 255, 255, 115) if is_dark else QColor(30, 40, 55, 115), 0.85)
+                painter.setPen(step_pen)
+                for si in range(1, 5):
+                    lz = -pd * 0.5 + pd * (si / 5.0)
+                    rx0 = px + (-pw * 0.5) * math.cos(yr) + lz * math.sin(yr)
+                    rz0 = pz - (-pw * 0.5) * math.sin(yr) + lz * math.cos(yr)
+                    rx1 = px + (pw * 0.5) * math.cos(yr) + lz * math.sin(yr)
+                    rz1 = pz - (pw * 0.5) * math.sin(yr) + lz * math.cos(yr)
+                    painter.drawLine(self._w2s(rx0, rz0), self._w2s(rx1, rz1))
             else:
                 painter.drawPolygon(_rot_rect(-pw * 0.5, pw * 0.5, -pd * 0.5, pd * 0.5))
 
@@ -546,25 +595,46 @@ class BlockingMapWidget(QWidget):
         painter.drawLine(QPointF(p_tgt.x() - 8, p_tgt.y()), QPointF(p_tgt.x() + 8, p_tgt.y()))
         painter.drawLine(QPointF(p_tgt.x(), p_tgt.y() - 8), QPointF(p_tgt.x(), p_tgt.y() + 8))
 
-        # 5. Actors (circle + facing nose wedge + orbit handle when selected)
+        # 5. Actors (circle + facing nose wedge + orbit handle when selected + FOV in-frame cue)
         font = QFont()
         font.setFamilies(["Microsoft YaHei UI", "Segoe UI"])
         font.setPixelSize(9)
         font.setWeight(QFont.Weight.Bold)
         painter.setFont(font)
-        for idx, actor in enumerate(self._spec.get("actors", [])):
+        for idx, actor in enumerate(actors_list):
             is_sel = (self._selected == ("actor", actor["id"]))
-            ap = self._w2s(float(actor["x"]), float(actor["z"]))
+            ax_w, az_w = float(actor["x"]), float(actor["z"])
+            ap = self._w2s(ax_w, az_w)
             yaw_rad = math.radians(float(actor.get("yaw", 0.0)))
             gaze_rad = math.radians(float(actor.get("yaw", 0.0)) + float(actor.get("head_yaw", 0.0)))
             base_col = QColor(actor.get("color", "#2E8B7A"))
 
+            # Determine if actor is inside horizontal camera FOV cone
+            adx, adz = ax_w - cam_x, az_w - cam_z
+            adist = math.hypot(adx, adz)
+            if adist > 0.15:
+                ang_to_a = math.atan2(adx, adz)
+                diff = (ang_to_a - aim_ang + math.pi) % (2.0 * math.pi) - math.pi
+                in_fov = abs(diff) <= (half_fov + 0.06)
+            else:
+                in_fov = False
+
+            draw_col = QColor(base_col)
+            if not in_fov and not is_sel:
+                draw_col.setAlpha(145)
+
             # Short gaze indicator line
             g_end = QPointF(ap.x() + math.sin(gaze_rad) * 20.0, ap.y() + math.cos(gaze_rad) * 20.0)
-            g_col = QColor(base_col)
-            g_col.setAlpha(200)
+            g_col = QColor(draw_col)
+            g_col.setAlpha(200 if in_fov else 110)
             painter.setPen(QPen(g_col, 1.4))
             painter.drawLine(ap, g_end)
+
+            # Subtle dashed offscreen indicator ring
+            if not in_fov and not is_sel:
+                painter.setPen(QPen(QColor(235, 130, 80, 150), 1.0, Qt.PenStyle.DashLine))
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.drawEllipse(ap, 11.5, 11.5)
 
             # Orbiting yaw handle for selected actor
             if is_sel:
@@ -585,18 +655,39 @@ class BlockingMapWidget(QWidget):
             side_l = QPointF(ap.x() + math.sin(yaw_rad - 2.3) * 8.0, ap.y() + math.cos(yaw_rad - 2.3) * 8.0)
             side_r = QPointF(ap.x() + math.sin(yaw_rad + 2.3) * 8.0, ap.y() + math.cos(yaw_rad + 2.3) * 8.0)
             painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(base_col)
+            painter.setBrush(draw_col)
             painter.drawPolygon(QPolygonF([nose, side_l, side_r]))
 
             # Actor body dot
-            painter.setPen(QPen(QColor("#FFFFFF") if is_sel else QColor(15, 20, 28, 175), 1.8 if is_sel else 1.0))
-            painter.setBrush(base_col)
+            painter.setPen(QPen(QColor("#FFFFFF") if is_sel else QColor(15, 20, 28, 175 if in_fov else 110), 1.8 if is_sel else 1.0))
+            painter.setBrush(draw_col)
             painter.drawEllipse(ap, 9.0, 9.0)
             painter.setPen(QColor("#FFFFFF"))
             painter.drawText(QRectF(ap.x() - 9.0, ap.y() - 9.0, 18.0, 18.0), Qt.AlignmentFlag.AlignCenter, f"{idx + 1}")
 
+        # 5b. Live camera-to-target distance pill along optical axis
+        if cam_tgt_dist >= 0.35 and math.hypot(p_tgt.x() - p_cam.x(), p_tgt.y() - p_cam.y()) >= 36.0:
+            mx_p = (p_cam.x() + p_tgt.x()) * 0.5
+            my_p = (p_cam.y() + p_tgt.y()) * 0.5
+            dist_txt = f"{cam_tgt_dist:.1f}m"
+            df = QFont()
+            df.setFamilies(["Microsoft YaHei UI", "Segoe UI"])
+            df.setPixelSize(8)
+            df.setWeight(QFont.Weight.DemiBold)
+            painter.setFont(df)
+            fm_d = painter.fontMetrics()
+            dw_px = fm_d.horizontalAdvance(dist_txt) + 8.0
+            dh_px = 13.0
+            drect = QRectF(mx_p - dw_px * 0.5, my_p - dh_px * 0.5, dw_px, dh_px)
+            painter.setPen(QPen(QColor(62, 184, 158, 110), 0.8))
+            painter.setBrush(QColor(23, 27, 34, 195) if is_dark else QColor(248, 250, 252, 210))
+            painter.drawRoundedRect(drect, 6.0, 6.0)
+            painter.setPen(QColor("#B6EFE2") if is_dark else QColor("#1F6F5F"))
+            painter.drawText(drect, Qt.AlignmentFlag.AlignCenter, dist_txt)
+            painter.setFont(font)
+
         # 6b. Camera motion trajectory indicator (dashed teal arrow)
-        motion_key = str(self._spec.get("camera_motion") or "static")
+        motion_key = str(draw_spec.get("camera_motion") or "static")
         if motion_key != "static":
             vx, vy = p_tgt.x() - p_cam.x(), p_tgt.y() - p_cam.y()
             vlen = math.hypot(vx, vy)

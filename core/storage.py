@@ -95,6 +95,58 @@ class ProjectSummary:
     preview_snippet: str = ""
     character_previews: List[Tuple[str, str, str]] = field(default_factory=list)
     # Each item: (abs_image_path_or_empty, color_key, char_name)
+    created_at: float = 0.0
+    scene_count: int = 0
+    dialogue_count: int = 0
+    shot_count: int = 0
+    comp_3d_count: int = 0
+    total_duration_sec: float = 0.0
+    image_count: int = 0
+    scene_titles: List[str] = field(default_factory=list)
+
+
+@dataclass
+class ProjectAssetDetail:
+    id: str
+    name: str
+    alias: str
+    color_key: str
+    thumb_path: Optional[Path] = None
+    source_path: Optional[Path] = None
+    ref_count: int = 0
+
+
+@dataclass
+class ProjectSceneOutline:
+    code: str
+    title: str
+    block_count: int = 0
+    dialogue_count: int = 0
+    shot_count: int = 0
+    duration_sec: float = 0.0
+    first_line: str = ""
+
+
+@dataclass
+class ProjectDetail:
+    id: str
+    title: str
+    folder_path: Path
+    updated_at: float
+    created_at: float
+    block_count: int = 0
+    scene_count: int = 0
+    dialogue_count: int = 0
+    action_count: int = 0
+    shot_count: int = 0
+    comp_3d_count: int = 0
+    body_count: int = 0
+    text_char_count: int = 0
+    total_duration_sec: float = 0.0
+    backup_count: int = 0
+    assets: List[ProjectAssetDetail] = field(default_factory=list)
+    scenes: List[ProjectSceneOutline] = field(default_factory=list)
+    excerpt_lines: List[Tuple[str, str]] = field(default_factory=list)
 
 
 _INLINE_REF_RE = re.compile(r"\[\[ref:([A-Za-z0-9_-]+)\]\]")
@@ -328,6 +380,7 @@ class StorageManager:
         char_previews: List[Tuple[str, str, str]] = []
         base_str = str(self.project_dir(project.id))
         base_nc = os.path.normcase(os.path.normpath(base_str))
+        image_count = 0
         for c in project.characters:
             cname = c.name or c.alias or "?"
             char_name_map[c.id] = cname
@@ -337,38 +390,235 @@ class StorageManager:
                 cand_nc = os.path.normcase(cand)
                 if (cand_nc == base_nc or cand_nc.startswith(base_nc + os.sep)) and os.path.isfile(cand):
                     abs_path = cand
+                    image_count += 1
             char_previews.append((abs_path, c.color_key, cname))
 
         snippet_parts: List[str] = []
+        scene_titles: List[str] = []
+        scene_count = 0
+        dialogue_count = 0
+        shot_count = 0
+        comp_3d_count = 0
+        total_dur = 0.0
         for b in project.blocks:
-            if b.type == "scene":
+            btype = b.type
+            if btype == "scene":
+                scene_count += 1
                 loc = (b.scene_location or "").strip()
                 tm = (b.scene_time or "").strip()
-                if loc or tm:
-                    snippet_parts.append(" · ".join(x for x in (loc, tm) if x))
+                sc_title = " · ".join(x for x in (loc, tm) if x)
+                if sc_title:
+                    scene_titles.append(sc_title)
+                    if len(" / ".join(snippet_parts)) < 90 and len(snippet_parts) < 2:
+                        snippet_parts.append(sc_title)
             else:
-                txt = (b.content or "").strip()
-                if txt:
-                    txt = _INLINE_REF_RE.sub(
-                        lambda m: f"@{char_name_map.get(m.group(1), '?')}", txt
-                    )
-                    txt = " ".join(txt.split())
-                    snippet_parts.append(txt)
-            if len(" / ".join(snippet_parts)) >= 90 or len(snippet_parts) >= 2:
-                break
+                if btype == "dialogue":
+                    dialogue_count += 1
+                elif btype in ("camera", "composition"):
+                    shot_count += 1
+                if b.composition_spec:
+                    comp_3d_count += 1
+                dur_v = float(b.duration_sec or 0.0)
+                if dur_v > 0.0:
+                    total_dur += dur_v
+                if len(" / ".join(snippet_parts)) < 90 and len(snippet_parts) < 2:
+                    txt = (b.content or "").strip()
+                    if txt:
+                        txt = _INLINE_REF_RE.sub(
+                            lambda m: f"@{char_name_map.get(m.group(1), '?')}", txt
+                        )
+                        txt = " ".join(txt.split())
+                        snippet_parts.append(txt)
         snippet = " / ".join(snippet_parts)
         if len(snippet) > 110:
             snippet = snippet[:108].rstrip() + "…"
 
+        updated_at = float(project.updated_at or 0.0)
+        created_at = updated_at
+        sf = self.script_path(project.id)
+        try:
+            if sf.is_file():
+                st = sf.stat()
+                ctime = float(st.st_ctime or 0.0)
+                if ctime > 0.0:
+                    created_at = min(ctime, updated_at) if updated_at > 0.0 else ctime
+        except OSError:
+            pass
+
         return ProjectSummary(
             id=project.id,
             title=project.title or project.id,
-            updated_at=float(project.updated_at or 0.0),
+            updated_at=updated_at,
             character_count=len(project.characters),
             block_count=len(project.blocks),
             preview_snippet=snippet,
             character_previews=char_previews,
+            created_at=created_at,
+            scene_count=scene_count,
+            dialogue_count=dialogue_count,
+            shot_count=shot_count,
+            comp_3d_count=comp_3d_count,
+            total_duration_sec=round(total_dur, 1),
+            image_count=image_count,
+            scene_titles=scene_titles,
         )
+
+    def build_project_detail(self, project: ScriptProject) -> ProjectDetail:
+        """Build rich ProjectDetail (stats, cast gallery with ref counts, scene outline, excerpt)."""
+        folder = self.project_dir(project.id)
+        updated_at = float(project.updated_at or 0.0)
+        created_at = updated_at
+        sf = self.script_path(project.id)
+        try:
+            if sf.is_file():
+                st = sf.stat()
+                ctime = float(st.st_ctime or 0.0)
+                if ctime > 0.0:
+                    created_at = min(ctime, updated_at) if updated_at > 0.0 else ctime
+        except OSError:
+            pass
+
+        char_name_map: Dict[str, str] = {
+            c.id: (c.name or c.alias or "?") for c in project.characters
+        }
+        ref_counts: Dict[str, int] = {c.id: 0 for c in project.characters}
+
+        def _clean_text(raw: str) -> str:
+            t = _INLINE_REF_RE.sub(lambda m: f"@{char_name_map.get(m.group(1), '?')}", raw or "")
+            return " ".join(t.split()).strip()
+
+        scene_count = 0
+        dialogue_count = 0
+        action_count = 0
+        shot_count = 0
+        comp_3d_count = 0
+        body_count = 0
+        text_char_count = 0
+        total_dur = 0.0
+        scenes: List[ProjectSceneOutline] = []
+        cur_scene: Optional[ProjectSceneOutline] = None
+        excerpt_lines: List[Tuple[str, str]] = []
+
+        for b in project.blocks:
+            btype = b.type
+            seen_cids: set[str] = set()
+            if b.character_id and b.character_id in ref_counts:
+                seen_cids.add(b.character_id)
+            for m in _INLINE_REF_RE.finditer(b.content or ""):
+                cid = m.group(1)
+                if cid in ref_counts:
+                    seen_cids.add(cid)
+            if isinstance(b.composition_spec, dict):
+                for actor in b.composition_spec.get("actors") or []:
+                    if isinstance(actor, dict):
+                        acid = str(actor.get("character_id") or "")
+                        if acid in ref_counts:
+                            seen_cids.add(acid)
+                bcid = str(b.composition_spec.get("backdrop_char_id") or "")
+                if bcid in ref_counts:
+                    seen_cids.add(bcid)
+            for cid in seen_cids:
+                ref_counts[cid] += 1
+
+            if btype == "scene":
+                scene_count += 1
+                loc = (b.scene_location or "").strip()
+                tm = (b.scene_time or "").strip()
+                stitle = " · ".join(x for x in (loc, tm) if x)
+                text_char_count += len(loc) + len(tm)
+                cur_scene = ProjectSceneOutline(
+                    code=f"S{scene_count:02d}",
+                    title=stitle,
+                )
+                scenes.append(cur_scene)
+                continue
+
+            clean = _clean_text(b.content or "")
+            text_char_count += len(clean)
+            dur_v = float(b.duration_sec or 0.0)
+            if dur_v > 0.0:
+                total_dur += dur_v
+            if b.composition_spec:
+                comp_3d_count += 1
+
+            if btype == "dialogue":
+                dialogue_count += 1
+            elif btype == "action":
+                action_count += 1
+            elif btype in ("camera", "composition"):
+                shot_count += 1
+            else:
+                body_count += 1
+
+            if cur_scene is not None:
+                cur_scene.block_count += 1
+                if btype == "dialogue":
+                    cur_scene.dialogue_count += 1
+                if btype in ("camera", "composition"):
+                    cur_scene.shot_count += 1
+                if dur_v > 0.0:
+                    cur_scene.duration_sec = round(cur_scene.duration_sec + dur_v, 1)
+                if not cur_scene.first_line and clean:
+                    if btype == "dialogue" and b.character_id and b.character_id in char_name_map:
+                        cur_scene.first_line = f"{char_name_map[b.character_id]}：{clean}"
+                    else:
+                        cur_scene.first_line = clean
+
+            if len(excerpt_lines) < 6 and clean:
+                if btype == "dialogue" and b.character_id and b.character_id in char_name_map:
+                    excerpt_lines.append((char_name_map[b.character_id], clean))
+                else:
+                    excerpt_lines.append((btype, clean))
+
+        assets: List[ProjectAssetDetail] = []
+        for c in project.characters:
+            thumb = self.resolve_asset_path(project.id, c.image_rel_path) if c.image_rel_path else None
+            if thumb is not None and not thumb.is_file():
+                thumb = None
+            src_rel = c.source_image_rel_path or c.image_rel_path
+            src = self.resolve_asset_path(project.id, src_rel) if src_rel else None
+            if src is not None and not src.is_file():
+                src = thumb
+            assets.append(
+                ProjectAssetDetail(
+                    id=c.id,
+                    name=c.name or c.alias or "?",
+                    alias=c.alias or "",
+                    color_key=c.color_key,
+                    thumb_path=thumb,
+                    source_path=src,
+                    ref_count=ref_counts.get(c.id, 0),
+                )
+            )
+
+        backup_count = len(self._backup_files_sorted(project.id))
+        return ProjectDetail(
+            id=project.id,
+            title=project.title or project.id,
+            folder_path=folder,
+            updated_at=updated_at,
+            created_at=created_at,
+            block_count=len(project.blocks),
+            scene_count=scene_count,
+            dialogue_count=dialogue_count,
+            action_count=action_count,
+            shot_count=shot_count,
+            comp_3d_count=comp_3d_count,
+            body_count=body_count,
+            text_char_count=text_char_count,
+            total_duration_sec=round(total_dur, 1),
+            backup_count=backup_count,
+            assets=assets,
+            scenes=scenes,
+            excerpt_lines=excerpt_lines,
+        )
+
+    def load_project_detail(self, project_id: str) -> Optional[ProjectDetail]:
+        """Load full rich detail for *project_id* from disk."""
+        proj = self.load_project(project_id)
+        if proj is None:
+            return None
+        return self.build_project_detail(proj)
 
     def has_projects(self) -> bool:
         return len(self.list_projects()) > 0
@@ -384,12 +634,16 @@ class StorageManager:
             if not script_file.is_file():
                 continue
             try:
+                st = script_file.stat()
                 with open(script_file, "r", encoding="utf-8") as handle:
                     data = json.load(handle)
                 chars_raw = data.get("characters", []) or []
                 blocks_raw = data.get("blocks", []) or []
                 char_name_map = {}
                 char_previews: List[Tuple[str, str, str]] = []
+                image_count = 0
+                base_str = os.path.normpath(str(entry))
+                base_nc = os.path.normcase(base_str)
                 for c in chars_raw:
                     if not isinstance(c, dict):
                         continue
@@ -400,47 +654,81 @@ class StorageManager:
                     char_name_map[cid] = cname
                     abs_path = ""
                     if rel and not os.path.isabs(rel):
-                        base_str = os.path.normpath(str(entry))
                         cand = os.path.normpath(os.path.join(base_str, rel))
-                        base_nc = os.path.normcase(base_str)
                         cand_nc = os.path.normcase(cand)
                         if (cand_nc == base_nc or cand_nc.startswith(base_nc + os.sep)) and os.path.isfile(cand):
                             abs_path = cand
+                            image_count += 1
                     char_previews.append((abs_path, ckey, cname))
 
                 snippet_parts: List[str] = []
+                scene_titles: List[str] = []
+                scene_count = 0
+                dialogue_count = 0
+                shot_count = 0
+                comp_3d_count = 0
+                total_dur = 0.0
                 for b in blocks_raw:
                     if not isinstance(b, dict):
                         continue
                     btype = str(b.get("type", "body"))
                     if btype == "scene":
+                        scene_count += 1
                         loc = str(b.get("scene_location", "") or "").strip()
                         tm = str(b.get("scene_time", "") or "").strip()
-                        if loc or tm:
-                            snippet_parts.append(" · ".join(x for x in (loc, tm) if x))
+                        sc_title = " · ".join(x for x in (loc, tm) if x)
+                        if sc_title:
+                            scene_titles.append(sc_title)
+                            if len(" / ".join(snippet_parts)) < 90 and len(snippet_parts) < 2:
+                                snippet_parts.append(sc_title)
                     else:
-                        txt = str(b.get("content", "") or "").strip()
-                        if txt:
-                            txt = _INLINE_REF_RE.sub(
-                                lambda m: f"@{char_name_map.get(m.group(1), '?')}", txt
-                            )
-                            txt = " ".join(txt.split())
-                            snippet_parts.append(txt)
-                    if len(" / ".join(snippet_parts)) >= 90 or len(snippet_parts) >= 2:
-                        break
+                        if btype == "dialogue":
+                            dialogue_count += 1
+                        elif btype in ("camera", "composition"):
+                            shot_count += 1
+                        if b.get("composition_spec"):
+                            comp_3d_count += 1
+                        try:
+                            dur_v = float(b.get("duration_sec", 0.0) or 0.0)
+                        except (TypeError, ValueError):
+                            dur_v = 0.0
+                        if dur_v > 0.0:
+                            total_dur += dur_v
+                        if len(" / ".join(snippet_parts)) < 90 and len(snippet_parts) < 2:
+                            txt = str(b.get("content", "") or "").strip()
+                            if txt:
+                                txt = _INLINE_REF_RE.sub(
+                                    lambda m: f"@{char_name_map.get(m.group(1), '?')}", txt
+                                )
+                                txt = " ".join(txt.split())
+                                snippet_parts.append(txt)
                 snippet = " / ".join(snippet_parts)
                 if len(snippet) > 110:
                     snippet = snippet[:108].rstrip() + "…"
+
+                updated_at = float(data.get("updated_at", 0.0) or 0.0)
+                if updated_at <= 0.0:
+                    updated_at = float(st.st_mtime or 0.0)
+                ctime = float(st.st_ctime or 0.0)
+                created_at = min(ctime, updated_at) if (ctime > 0.0 and updated_at > 0.0) else (ctime or updated_at)
 
                 summaries.append(
                     ProjectSummary(
                         id=entry.name,
                         title=str(data.get("title") or entry.name),
-                        updated_at=float(data.get("updated_at", 0.0) or 0.0),
+                        updated_at=updated_at,
                         character_count=len(chars_raw),
                         block_count=len(blocks_raw),
                         preview_snippet=snippet,
                         character_previews=char_previews,
+                        created_at=created_at,
+                        scene_count=scene_count,
+                        dialogue_count=dialogue_count,
+                        shot_count=shot_count,
+                        comp_3d_count=comp_3d_count,
+                        total_duration_sec=round(total_dur, 1),
+                        image_count=image_count,
+                        scene_titles=scene_titles,
                     )
                 )
             except (OSError, json.JSONDecodeError, ValueError):

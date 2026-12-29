@@ -227,6 +227,7 @@ class _BlenderSectionCard(QFrame):
 
         self._header_btn = QPushButton(self)
         self._header_btn.setObjectName("CompSectionHeader")
+        self._header_btn.setProperty("expanded", "true" if self._expanded else "false")
         self._header_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._header_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self._header_btn.setMinimumHeight(theme_manager.scaled(28, 24))
@@ -277,6 +278,11 @@ class _BlenderSectionCard(QFrame):
         changed = (target != self._expanded)
         self._expanded = target
         self._body.setVisible(target)
+        self._header_btn.setProperty("expanded", "true" if target else "false")
+        st = self._header_btn.style()
+        if st is not None:
+            st.unpolish(self._header_btn)
+            st.polish(self._header_btn)
         self._sync_chevron()
         self.updateGeometry()
         if emit_signal and changed:

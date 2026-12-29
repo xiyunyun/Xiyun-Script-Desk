@@ -2,6 +2,23 @@
 
 All notable changes to **XiyunScriptDesk（熙云剧本台）** will be documented in this file.
 
+## [1.9.3] - 2026-12-29
+
+### Added
+- **Standalone Master-Detail Project Manager Window (`Ctrl+O`)**: Replaced the narrow project switcher dropdown with a dedicated resizable frameless dialog (`ui/widgets/project_manager_dialog.py`) featuring frosted-glass backdrop focus, top count badge + **Import** / **+ New** actions, and a left-right split layout:
+  - **Left Library Pane**: Real-time multi-token search (`Ctrl+F`) across titles, scenes, snippets, and cast/asset names; 6 sort modes (Recently Edited, Oldest Edited, Name A→Z, Most Scenes, Most Content, Most Images); 5 script-specific filter chips (All, Last 7 Days, With Images, With 3D, With Dialogue); and clearly elevated independent project cards with active badges, timestamps, thumbnail strips, semantic counts, keyboard navigation (`↑/↓`/`Enter`), double-click open, and right-click menus.
+  - **Right Detail Inspector Pane**: Live project statistics (`Scenes`, `Dialogue`, `Shots / 3D`, `Est. Duration`, plus block/word/asset breakdown), a clickable **Reference Images & Cast Gallery** with deduplicated per-asset reference counts (clicking opens the full-resolution lightbox with `←/→` browsing), a structured **Scene Outline** (`S01`, `S02`… with block/shot/duration counts and opening snippets), **Open Folder**, and a pinned action bar (**History**, **Duplicate**, **Rename**, **Delete**, **Open Script**).
+- **Composition Desk Reference Backdrop Overlay & Clean Mode**: Bind any sidebar reference image behind the 3D studio viewfinder with an adjustable opacity slider (`10%–100%`, LRU-cached, preserved on preset apply, never leaked into AI prompts), and toggle **Clean Image** (`纯净图`) in both the Composition Desk and `CompositionPreviewDialog` to hide floor grids, guides, selection rings, floating labels, and HUD bars for clean AI img2img / ControlNet copy (`Ctrl+Shift+C`) and PNG export.
+- **Cinematography Quick Actions & Live Camera Motion Preview**: Added 4 one-click camera angle presets (`Eye Level / Low Angle / High Angle / Dutch`), 180°-axis-safe **Reverse Shot**, **Horizontal Mirror**, actor smart facing (**Face Camera** / **Face Other**), and real-time `▶ Motion` (`Space`) animation previewing all 8 camera motions simultaneously on the 3D viewfinder and top-down blocking map without mutating saved specs.
+- **Expanded 3D Stage Limits, New Studio Props & Shortcuts**: Raised stage limits to **6 actors** and **8 props**, added 3 new 3D clay props (**Sofa**, **Railing**, **Stairs**) with matching 2D blocking map footprints, and added `Shift+D` duplicate and `Delete`/`Backspace` remove shortcuts (plus inspector Duplicate buttons) for selected stage entities.
+
+### Improved
+- **Top-Down Blocking Map Cinema Overlays**: Added a dashed amber **180° Action Line** between the first two actors, a live camera-to-target metric distance badge (`2.4m`), and off-screen FOV dimming with dashed amber rings for actors outside the camera frustum.
+- **Composition Desk Props & Actors Panel Layout**: Redesigned the Props and Actors tabs to visually separate the dashed **Add Stage Prop** creation palette from the solid **Props on Stage** / **Stage Actors** cards, switching placed items to clean 3-column wrapping grids with color dots and live capacity counters so labels (`P1 墙面`, `P5 台阶`, `B2 林雾`) never truncate.
+
+### Fixed
+- **Composition Desk Expanded Section Header Hover Radius**: Added dynamic `expanded` state styling to `QPushButton#CompSectionHeader` so expanded collapsible headers render flush square bottom corners against the horizontal divider on hover instead of showing rounded corner gaps.
+
 ## [1.9.2] - 2026-12-28
 
 ### Added

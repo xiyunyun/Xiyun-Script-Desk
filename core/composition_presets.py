@@ -36,6 +36,7 @@ class CustomCompositionPreset:
 def sanitize_preset_spec(spec: Dict[str, Any]) -> Dict[str, Any]:
     """Normalize a deep copy of spec and strip project-specific character_id bindings."""
     cleaned = normalize_spec(copy.deepcopy(spec))
+    cleaned["backdrop_char_id"] = ""
     for actor in cleaned.get("actors", []):
         if isinstance(actor, dict):
             actor["character_id"] = ""
@@ -50,6 +51,8 @@ def apply_preset_preserving_cast(
     applied = normalize_spec(copy.deepcopy(preset_spec))
     if not isinstance(current_spec, dict):
         return applied
+    applied["backdrop_char_id"] = str(current_spec.get("backdrop_char_id") or "")
+    applied["backdrop_opacity"] = current_spec.get("backdrop_opacity", 0.45)
     cur_actors = current_spec.get("actors") or []
     for idx, actor in enumerate(applied.get("actors", [])):
         if idx < len(cur_actors) and isinstance(cur_actors[idx], dict):

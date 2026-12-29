@@ -3,15 +3,18 @@
 from __future__ import annotations
 
 import base64
+from collections import OrderedDict
 import math
+import os
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, OrderedDict as OrderedDictType, Tuple
 
 from PySide6.QtCore import QBuffer, QIODevice, QPointF, QRectF, Qt
 from PySide6.QtGui import (
     QColor,
     QFont,
     QImage,
+    QImageReader,
     QLinearGradient,
     QPainter,
     QPainterPath,
@@ -492,6 +495,72 @@ def _draw_modal_overlay(
     painter.restore()
 
 
+_MAX_BACKDROP_CACHE = 24
+_BACKDROP_CACHE: OrderedDictType[Tuple[str, int, int], QImage] = OrderedDict()
+
+
+def _load_backdrop_image(path: Optional[Path]) -> Optional[QImage]:
+    if path is None or not path.is_file():
+        return None
+    try:
+        st = os.stat(path)
+        key = (str(path), int(st.st_mtime_ns), int(st.st_size))
+    except OSError:
+        return None
+    cached = _BACKDROP_CACHE.get(key)
+    if cached is not None:
+        _BACKDROP_CACHE.move_to_end(key)
+        return cached
+    reader = QImageReader(str(path))
+    reader.setAutoTransform(True)
+    img = reader.read()
+    if img.isNull():
+        return None
+    if max(img.width(), img.height()) > 1600:
+        img = img.scaled(
+            1600,
+            1600,
+            Qt.AspectRatioMode.KeepAspectRatio,
+            Qt.TransformationMode.SmoothTransformation,
+        )
+    conv = img.convertToFormat(QImage.Format.Format_ARGB32_Premultiplied)
+    if len(_BACKDROP_CACHE) >= _MAX_BACKDROP_CACHE:
+        _BACKDROP_CACHE.popitem(last=False)
+    _BACKDROP_CACHE[key] = conv
+    return conv
+
+
+def _draw_reference_backdrop(
+    painter: QPainter,
+    frame: QRectF,
+    image: QImage,
+    opacity: float,
+) -> None:
+    """Draw a cover-cropped reference background image centered inside *frame*."""
+    if image.isNull() or opacity <= 0.01:
+        return
+    iw, ih = float(image.width()), float(image.height())
+    fw, fh = max(1.0, frame.width()), max(1.0, frame.height())
+    if iw <= 0.0 or ih <= 0.0:
+        return
+    img_aspect = iw / ih
+    frame_aspect = fw / fh
+    if img_aspect > frame_aspect:
+        src_h = ih
+        src_w = ih * frame_aspect
+        src_x = (iw - src_w) * 0.5
+        src_y = 0.0
+    else:
+        src_w = iw
+        src_h = iw / frame_aspect
+        src_x = 0.0
+        src_y = (ih - src_h) * 0.5
+    painter.save()
+    painter.setOpacity(max(0.0, min(1.0, float(opacity))))
+    painter.drawImage(frame, image, QRectF(src_x, src_y, src_w, src_h))
+    painter.restore()
+
+
 def paint_composition(
     painter: QPainter,
     target_rect: QRectF,
@@ -508,13 +577,18 @@ def paint_composition(
     is_dark: Optional[bool] = None,
     show_selection_hud: bool = False,
     modal_overlay: Optional[Dict[str, Any]] = None,
+    clean_mode: bool = False,
+    resolve_source_image_path: Optional[Callable[[CharacterAsset], Optional[Path]]] = None,
 ) -> QRectF:
     """Paint the Soft-3D clay studio composition fitted inside target_rect."""
     del show_anchors, hovered_anchor  # Kept for signature backward compatibility
     spec = normalize_spec(raw_spec)
     frame = fit_frame_rect(target_rect, spec["aspect_ratio"])
     dark = (theme_manager.theme == "dark") if is_dark is None else bool(is_dark)
-    guides_on = spec["show_guides"] if show_guides is None else bool(show_guides)
+    guides_on = False if clean_mode else (spec["show_guides"] if show_guides is None else bool(show_guides))
+    eff_show_labels = False if clean_mode else bool(show_labels)
+    eff_selected = None if clean_mode else selected_entity
+    eff_sel_hud = False if clean_mode else bool(show_selection_hud)
 
     scene = project_3d_scene(spec, frame.x(), frame.y(), frame.width(), frame.height(), is_dark=dark)
 
@@ -530,17 +604,31 @@ def paint_composition(
     # 1. Studio cyclorama & true 3D horizon
     _draw_cyclorama_and_floor(painter, frame, scene.horizon_seg, dark)
 
-    # 2. Perspective 1m metric floor grid (Blender X red, Y green center axes)
-    grid_rgb = (255, 255, 255) if dark else (52, 64, 80)
-    for ln in scene.grid_lines:
-        if ln.axis_kind == "x":
-            col = QColor(224, 82, 82, 145 if dark else 125)
-        elif ln.axis_kind == "y":
-            col = QColor(69, 176, 107, 145 if dark else 125)
-        else:
-            col = QColor(grid_rgb[0], grid_rgb[1], grid_rgb[2], int(round(ln.alpha * 255)))
-        painter.setPen(QPen(col, ln.width))
-        painter.drawLine(QPointF(ln.p0[0], ln.p0[1]), QPointF(ln.p1[0], ln.p1[1]))
+    # 1b. Optional reference backdrop image from sidebar library (full-res original preferred)
+    backdrop_cid = str(spec.get("backdrop_char_id") or "").strip()
+    backdrop_op = float(spec.get("backdrop_opacity", 0.45))
+    if backdrop_cid and backdrop_op > 0.01:
+        b_char = characters_map.get(backdrop_cid)
+        if b_char is not None:
+            b_path = resolve_source_image_path(b_char) if resolve_source_image_path is not None else None
+            if b_path is None or not b_path.is_file():
+                b_path = resolve_image_path(b_char)
+            b_img = _load_backdrop_image(b_path)
+            if b_img is not None:
+                _draw_reference_backdrop(painter, frame, b_img, backdrop_op)
+
+    # 2. Perspective 1m metric floor grid (hidden in clean export/preview mode)
+    if not clean_mode:
+        grid_rgb = (255, 255, 255) if dark else (52, 64, 80)
+        for ln in scene.grid_lines:
+            if ln.axis_kind == "x":
+                col = QColor(224, 82, 82, 145 if dark else 125)
+            elif ln.axis_kind == "y":
+                col = QColor(69, 176, 107, 145 if dark else 125)
+            else:
+                col = QColor(grid_rgb[0], grid_rgb[1], grid_rgb[2], int(round(ln.alpha * 255)))
+            painter.setPen(QPen(col, ln.width))
+            painter.drawLine(QPointF(ln.p0[0], ln.p0[1]), QPointF(ln.p1[0], ln.p1[1]))
 
     # 3. Ground contact shadows
     painter.setPen(Qt.PenStyle.NoPen)
@@ -550,22 +638,23 @@ def paint_composition(
         painter.drawPolygon(QPolygonF([QPointF(x, y) for x, y in sp]))
 
     # 3b. Elevation plumb lines for actors off the ground plane
-    for ai in scene.actors:
-        if ai.plumb_seg is None:
-            continue
-        (bx0, by0), (bx1, by1) = ai.plumb_seg
-        pb_col = QColor(59, 130, 246, 165 if dark else 150)
-        painter.save()
-        painter.setPen(QPen(pb_col, 1.15, Qt.PenStyle.DashLine))
-        painter.drawLine(QPointF(bx0, by0), QPointF(bx1, by1))
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(pb_col)
-        painter.drawEllipse(QPointF(bx0, by0), 2.5, 2.5)
-        painter.restore()
+    if not clean_mode:
+        for ai in scene.actors:
+            if ai.plumb_seg is None:
+                continue
+            (bx0, by0), (bx1, by1) = ai.plumb_seg
+            pb_col = QColor(59, 130, 246, 165 if dark else 150)
+            painter.save()
+            painter.setPen(QPen(pb_col, 1.15, Qt.PenStyle.DashLine))
+            painter.drawLine(QPointF(bx0, by0), QPointF(bx1, by1))
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(pb_col)
+            painter.drawEllipse(QPointF(bx0, by0), 2.5, 2.5)
+            painter.restore()
 
     # 4. Ground selection ring (drawn cleanly beneath mannequin feet)
-    if selected_entity is not None:
-        sel_kind, sel_id = selected_entity
+    if eff_selected is not None:
+        sel_kind, sel_id = eff_selected
         ring_pts: List[Pt2] = []
         if sel_kind == "actor":
             for ai in scene.actors:
@@ -593,12 +682,12 @@ def paint_composition(
         painter.drawPolygon(poly)
 
     # 5b. True 3D outer silhouette highlight outline (Blender-style amber contour)
-    if selected_entity is not None:
+    if eff_selected is not None:
         sel_path = QPainterPath()
         sel_path.setFillRule(Qt.FillRule.WindingFill)
         has_sel_face = False
         for pf in scene.faces:
-            if pf.entity_key == selected_entity and len(pf.points) >= 3:
+            if pf.entity_key == eff_selected and len(pf.points) >= 3:
                 sel_path.addPolygon(QPolygonF([QPointF(x, y) for x, y in pf.points]))
                 sel_path.closeSubpath()
                 has_sel_face = True
@@ -637,7 +726,7 @@ def paint_composition(
         _draw_guides_overlay(painter, frame, spec["guide_mode"], dark)
 
     # 8. Compact actor/prop floating tags (drawn before HUD overlays so HUD cards stay crisp on top)
-    if show_labels and frame.width() >= 220:
+    if eff_show_labels and frame.width() >= 220:
         font_px = max(9.5, min(12.5, frame.height() * 0.032))
         for idx, ai in enumerate(scene.actors):
             if ai.head_anchor is None:
@@ -656,13 +745,13 @@ def paint_composition(
                 )
             else:
                 lbl = f"B{idx + 1}"
-            is_sel = (selected_entity == ("actor", ai.actor_id))
+            is_sel = (eff_selected == ("actor", ai.actor_id))
             _draw_tag_pill(painter, ai.head_anchor, frame, lbl, ai.color_hex, font_px, avatar_pm=av_pm, selected=is_sel)
 
         for pi in scene.props:
             if pi.label_anchor is None or not pi.label:
                 continue
-            is_sel = (selected_entity == ("prop", pi.prop_id))
+            is_sel = (eff_selected == ("prop", pi.prop_id))
             _draw_tag_pill(painter, pi.label_anchor, frame, pi.label, pi.color_hex, max(9.0, font_px - 1.0), selected=is_sel)
 
     # 8a. Blender modal transform axis lines & bottom-center readout pill
@@ -670,16 +759,16 @@ def paint_composition(
         _draw_modal_overlay(painter, frame, spec, modal_overlay, dark)
 
     # 8b. Top-left Selection / Character Card HUD (interactive desk only, always above tags)
-    if show_selection_hud and selected_entity is not None and frame.width() >= 220:
+    if eff_sel_hud and eff_selected is not None and frame.width() >= 220:
         _draw_selection_hud(
-            painter, frame, spec, selected_entity,
+            painter, frame, spec, eff_selected,
             characters_map, resolve_image_path, dpr, lang, dark,
         )
 
     # 8c. Compact Motion / Lighting HUD badge (anchored right when selection HUD is active)
     motion_key = spec.get("camera_motion", "static")
     light_key = spec.get("lighting", "front")
-    if frame.width() >= 180 and (motion_key != "static" or light_key != "front"):
+    if not clean_mode and frame.width() >= 180 and (motion_key != "static" or light_key != "front"):
         _motion_glyphs = {
             "dolly_in": "↑",
             "dolly_out": "↓",
@@ -711,7 +800,7 @@ def paint_composition(
         painter.drawText(b_rect, Qt.AlignmentFlag.AlignCenter, badge_txt)
 
     # 9. Slim Cinema Monitor Telemetry HUD
-    if show_labels and frame.width() >= 240:
+    if eff_show_labels and frame.width() >= 240:
         metrics = analyze_shot_metrics(spec)
         bar_h = max(22.0, min(30.0, frame.height() * 0.078))
         bar_rect = QRectF(frame.left(), frame.bottom() - bar_h, frame.width(), bar_h)
@@ -801,6 +890,8 @@ def render_composition_qimage(
     width: int = 1280,
     show_labels: bool = True,
     lang: str = "zh",
+    clean_mode: bool = False,
+    resolve_source_image_path: Optional[Callable[[CharacterAsset], Optional[Path]]] = None,
 ) -> QImage:
     spec = normalize_spec(raw_spec)
     w, h = aspect_size_for_width(spec["aspect_ratio"], width)
@@ -817,6 +908,8 @@ def render_composition_qimage(
         dpr=1.0,
         lang=lang,
         is_dark=(theme_manager.theme == "dark"),
+        clean_mode=clean_mode,
+        resolve_source_image_path=resolve_source_image_path,
     )
     painter.end()
     return img
