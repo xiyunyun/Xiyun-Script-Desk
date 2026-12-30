@@ -49,7 +49,7 @@ from core.config import ConfigManager
 from core.director_prompts import resolve_director_prompt
 from core.exporter import compute_script_stats
 from core.history import HistoryEntry, HistoryStack
-from core.i18n import i18n, tr
+from core.i18n import i18n, reserved_asset_category_labels, tr
 from core.models import CharacterAsset, ScriptProject
 from core.paths import get_fallback_storage_dir, get_resource_path, is_dir_writable
 from core.storage import StorageManager
@@ -357,6 +357,10 @@ class MainWindow(QMainWindow):
             lambda cid: self.editor_canvas.open_find_for_character(cid)
         )
         self.sidebar.status_notice.connect(self.show_status_notice)
+        self.sidebar.character_category_changed.connect(self._on_char_category_changed)
+        self.sidebar.category_added.connect(self._on_asset_category_added)
+        self.sidebar.category_renamed.connect(self._on_asset_category_renamed)
+        self.sidebar.category_deleted.connect(self._on_asset_category_deleted)
         self.sidebar.character_renamed.connect(self._on_char_renamed)
         self.sidebar.character_alias_changed.connect(self._on_char_alias_changed)
         self.sidebar.character_color_changed.connect(self._on_char_color_changed)
@@ -688,7 +692,11 @@ class MainWindow(QMainWindow):
         clear_avatar_cache()
         clear_pill_cache()
         clear_composition_thumb_cache()
-        self.sidebar.set_characters(self.project.characters, self._focused_char_id)
+        self.sidebar.set_characters(
+            self.project.characters,
+            self._focused_char_id,
+            categories=self.project.all_asset_categories(),
+        )
         self.editor_canvas.load_project(self.project)
         self._committed_entry = entry.clone()
         self._typing_active_key = None
@@ -1022,7 +1030,11 @@ class MainWindow(QMainWindow):
             self._comp_desk.close()
         self._refresh_window_title()
         self._refresh_project_list()
-        self.sidebar.set_characters(self.project.characters, self._focused_char_id)
+        self.sidebar.set_characters(
+            self.project.characters,
+            self._focused_char_id,
+            categories=self.project.all_asset_categories(),
+        )
         self.editor_canvas.set_focused_character(self._focused_char_id)
         self.editor_canvas.set_dialogue_only(self._dialogue_only)
         self.editor_canvas.load_project(self.project)
@@ -1180,7 +1192,11 @@ class MainWindow(QMainWindow):
         return True
 
     def _refresh_sidebar_and_bindings(self) -> None:
-        self.sidebar.set_characters(self.project.characters, self._focused_char_id)
+        self.sidebar.set_characters(
+            self.project.characters,
+            self._focused_char_id,
+            categories=self.project.all_asset_categories(),
+        )
         self.editor_canvas.refresh_character_bindings()
         if hasattr(self, "_comp_desk") and self._comp_desk is not None and self._comp_desk.isVisible():
             self._comp_desk.refresh_characters(self.project)
@@ -1511,7 +1527,11 @@ class MainWindow(QMainWindow):
             clear_avatar_cache()
             clear_pill_cache()
             clear_composition_thumb_cache()
-            self.sidebar.set_characters(self.project.characters, self._focused_char_id)
+            self.sidebar.set_characters(
+                self.project.characters,
+                self._focused_char_id,
+                categories=self.project.all_asset_categories(),
+            )
             self.editor_canvas.load_project(self.project)
             self._sync_comp_desk_btn()
             self._update_status_bar()
@@ -1658,7 +1678,11 @@ class MainWindow(QMainWindow):
                 self._sync_project_id_in_history(new_id)
                 clear_avatar_cache()
                 clear_pill_cache()
-                self.sidebar.set_characters(self.project.characters, self._focused_char_id)
+                self.sidebar.set_characters(
+                    self.project.characters,
+                    self._focused_char_id,
+                    categories=self.project.all_asset_categories(),
+                )
                 self.editor_canvas.refresh_character_bindings()
                 self._update_mirror_watcher()
             self._dirty = False
@@ -1935,9 +1959,10 @@ class MainWindow(QMainWindow):
         self._record_structural_before()
         failed: List[str] = []
         imported_any = False
+        target_cat = self.sidebar.active_import_category()
         for raw_path in paths:
             try:
-                self.storage.import_character_image(self.project, raw_path)
+                self.storage.import_character_image(self.project, raw_path, category=target_cat)
                 imported_any = True
             except (ValueError, OSError):
                 failed.append(Path(raw_path).name)
@@ -2010,6 +2035,59 @@ class MainWindow(QMainWindow):
         self._refresh_sidebar_and_bindings()
         if hasattr(self, "_comp_desk") and self._comp_desk is not None and self._comp_desk.isVisible():
             self._comp_desk.refresh_characters(self.project)
+        self._refresh_ai_context_if_visible()
+        self._sync_committed_after_structural()
+
+    def _on_char_category_changed(self, char_id: str, new_category: str) -> None:
+        char = self.project.get_character(char_id)
+        if char is None or char.category == new_category:
+            return
+        self._record_structural_before()
+        if new_category not in self.project.all_asset_categories():
+            self.project.add_asset_category(new_category, reserved_asset_category_labels())
+        char.category = new_category
+        self.mark_dirty()
+        self._refresh_sidebar_and_bindings()
+        self._refresh_ai_context_if_visible()
+        self._sync_committed_after_structural()
+
+    def _on_asset_category_added(self, name: str) -> None:
+        clean = name.strip()[:24]
+        if not clean:
+            return
+        self._record_structural_before()
+        added = self.project.add_asset_category(clean, reserved_asset_category_labels())
+        if not added:
+            if self.history.can_undo:
+                self.history._undo_stack.pop()
+            return
+        self.mark_dirty()
+        self._refresh_sidebar_and_bindings()
+        self._sync_committed_after_structural()
+
+    def _on_asset_category_renamed(self, old_name: str, new_name: str) -> None:
+        self._record_structural_before()
+        renamed = self.project.rename_asset_category(
+            old_name, new_name, reserved_asset_category_labels()
+        )
+        if not renamed:
+            if self.history.can_undo:
+                self.history._undo_stack.pop()
+            return
+        self.mark_dirty()
+        self._refresh_sidebar_and_bindings()
+        self._refresh_ai_context_if_visible()
+        self._sync_committed_after_structural()
+
+    def _on_asset_category_deleted(self, name: str) -> None:
+        self._record_structural_before()
+        if name not in self.project.asset_categories:
+            if self.history.can_undo:
+                self.history._undo_stack.pop()
+            return
+        self.project.delete_asset_category(name)
+        self.mark_dirty()
+        self._refresh_sidebar_and_bindings()
         self._refresh_ai_context_if_visible()
         self._sync_committed_after_structural()
 

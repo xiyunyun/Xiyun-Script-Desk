@@ -27,11 +27,19 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from core.i18n import i18n, tr
-from core.models import SUPPORTED_IMAGE_EXTS, CharacterAsset
+from core.i18n import asset_category_label, i18n, reserved_asset_category_labels, tr
+from core.models import (
+    ASSET_CATEGORY_ALL,
+    ASSET_CATEGORY_CHARACTER,
+    ASSET_CATEGORY_SCENE,
+    BUILTIN_ASSET_CATEGORIES,
+    SUPPORTED_IMAGE_EXTS,
+    CharacterAsset,
+)
 from core.storage import sanitize_filename_stem
 from ui.icons import get_icon
 from ui.theme import CHARACTER_COLORS, get_character_color, theme_manager
+from ui.widgets.ai_pickers import _FlowLayout
 from ui.widgets.asset_image_preview_dialog import AssetImagePreviewDialog, copy_image_to_clipboard
 from ui.widgets.avatar_crop_dialog import AvatarCropDialog
 from ui.widgets.avatar_label import AvatarLabel
@@ -84,8 +92,93 @@ class ColorPickerDialog(BaseStyledDialog):
         self.accept()
 
 
+class _CategoryChipButton(QToolButton):
+    """Checkable category filter chip that also accepts asset card drops & custom tag context menu."""
+
+    category_selected = Signal(str)
+    character_dropped = Signal(str, str)  # (char_id, target_category)
+    rename_requested = Signal(str)
+    delete_requested = Signal(str)
+
+    def __init__(
+        self,
+        category_key: str,
+        label: str,
+        is_custom: bool = False,
+        checked: bool = False,
+        parent: Optional[QWidget] = None,
+    ) -> None:
+        super().__init__(parent)
+        self.category_key = category_key
+        self._is_custom = bool(is_custom)
+        self.setObjectName("SidebarCatChip")
+        self.setProperty("dropTarget", "false")
+        self.setText(label)
+        self.setCheckable(True)
+        self.setChecked(checked)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.setAcceptDrops(category_key != ASSET_CATEGORY_ALL)
+        self.clicked.connect(lambda _c=False: self.category_selected.emit(self.category_key))
+        if self._is_custom:
+            self.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+            self.customContextMenuRequested.connect(self._show_menu)
+
+    def _set_drop_target(self, active: bool) -> None:
+        val = "true" if active else "false"
+        if self.property("dropTarget") == val:
+            return
+        self.setProperty("dropTarget", val)
+        st = self.style()
+        if st is not None:
+            st.unpolish(self)
+            st.polish(self)
+
+    def _show_menu(self, pos: QPoint) -> None:
+        p = theme_manager.palette
+
+        def _populate(menu: PersistentMenu) -> None:
+            menu.add_item(
+                tr("sidebar.cat_rename"),
+                callback=lambda: self.rename_requested.emit(self.category_key),
+                icon=get_icon("edit", p.text_primary, 13, self),
+            )
+            menu.add_separator()
+            menu.add_item(
+                tr("sidebar.cat_delete"),
+                callback=lambda: self.delete_requested.emit(self.category_key),
+                icon=get_icon("trash", p.danger, 13, self),
+                danger=True,
+            )
+
+        PersistentMenu.show_at(self, self.mapToGlobal(pos), _populate, min_width=150)
+
+    def dragEnterEvent(self, event: QDragEnterEvent) -> None:  # type: ignore[override]
+        mime = event.mimeData()
+        if self.category_key != ASSET_CATEGORY_ALL and mime and mime.hasFormat(CHAR_DRAG_MIME):
+            self._set_drop_target(True)
+            event.acceptProposedAction()
+            return
+        event.ignore()
+
+    def dragLeaveEvent(self, event: QDragLeaveEvent) -> None:  # type: ignore[override]
+        self._set_drop_target(False)
+        super().dragLeaveEvent(event)
+
+    def dropEvent(self, event: QDropEvent) -> None:  # type: ignore[override]
+        self._set_drop_target(False)
+        mime = event.mimeData()
+        if self.category_key != ASSET_CATEGORY_ALL and mime and mime.hasFormat(CHAR_DRAG_MIME):
+            cid = bytes(mime.data(CHAR_DRAG_MIME)).decode("utf-8", errors="ignore").strip()
+            if cid:
+                self.character_dropped.emit(cid, self.category_key)
+                event.acceptProposedAction()
+                return
+        event.ignore()
+
+
 class CharacterItemWidget(QFrame):
-    """Compact character row card with unmistakable hover/focus feedback on + and eye buttons."""
+    """Compact character/asset row card with category badge, drag-to-categorize, and quick actions."""
 
     insert_ref_requested = Signal(str)
     insert_requested = Signal(str)
@@ -93,6 +186,8 @@ class CharacterItemWidget(QFrame):
     preview_image_requested = Signal(str)
     copy_image_requested = Signal(str)
     find_refs_requested = Signal(str)
+    category_change_requested = Signal(str, str)  # (char_id, new_category)
+    new_category_and_move_requested = Signal(str)  # (char_id)
     rename_requested = Signal(str)
     alias_requested = Signal(str)
     color_requested = Signal(str)
@@ -104,11 +199,15 @@ class CharacterItemWidget(QFrame):
         character: CharacterAsset,
         image_path: Optional[Path],
         is_focused: bool,
+        categories_provider: Optional[Callable[[], List[str]]] = None,
+        show_category_badge: bool = False,
         parent: Optional[QWidget] = None,
     ) -> None:
         super().__init__(parent)
         self.character = character
         self._is_focused = is_focused
+        self._categories_provider = categories_provider
+        self._show_category_badge = bool(show_category_badge)
         self._drag_enabled = True
         self._drag_start_pos: Optional[QPoint] = None
         self.setObjectName("CharacterCard")
@@ -146,7 +245,7 @@ class CharacterItemWidget(QFrame):
         self.name_label = QLabel(character.name, self)
         self.name_label.setStyleSheet("font-size: 12.5px; font-weight: 600;")
         self.name_label.setWordWrap(False)
-        self.name_label.setToolTip(character.name)
+        self.name_label.setToolTip(f"{character.name} · {asset_category_label(character.category)}")
         self.name_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         text_col.addWidget(self.name_label)
 
@@ -157,9 +256,21 @@ class CharacterItemWidget(QFrame):
             self.alias_label.setVisible(True)
         else:
             self.alias_label.setVisible(False)
+
+        self.cat_badge = QLabel(self)
+        self.cat_badge.setObjectName("CharCatBadge")
+        self.cat_badge.setProperty(
+            "kind",
+            character.category if character.category in BUILTIN_ASSET_CATEGORIES else "custom",
+        )
+        self.cat_badge.setText(asset_category_label(character.category))
+        self.cat_badge.setVisible(self._show_category_badge)
+
         alias_row = QHBoxLayout()
         alias_row.setContentsMargins(0, 0, 0, 0)
+        alias_row.setSpacing(4)
         alias_row.addWidget(self.alias_label)
+        alias_row.addWidget(self.cat_badge)
         alias_row.addStretch(1)
         text_col.addLayout(alias_row)
 
@@ -221,11 +332,18 @@ class CharacterItemWidget(QFrame):
         self.focus_btn.refresh_icon()
         self.add_btn.refresh_icon()
 
+    def set_category_badge_visible(self, visible: bool) -> None:
+        self._show_category_badge = bool(visible)
+        self.cat_badge.setText(asset_category_label(self.character.category))
+        self.cat_badge.setVisible(self._show_category_badge)
+
     def retranslate_ui(self) -> None:
         self.add_btn.setToolTip(tr("sidebar.quick_add_tip"))
         self.focus_btn.setToolTip(
             tr("sidebar.unfocus_tip" if self._is_focused else "sidebar.focus_tip")
         )
+        self.cat_badge.setText(asset_category_label(self.character.category))
+        self.name_label.setToolTip(f"{self.character.name} · {asset_category_label(self.character.category)}")
 
     def _show_context_menu(self, pos) -> None:
         p = theme_manager.palette
@@ -247,11 +365,12 @@ class CharacterItemWidget(QFrame):
                 callback=lambda: self.insert_ref_requested.emit(self.character.id),
                 icon=get_icon("link", p.accent, 14, self),
             )
-            menu.add_item(
-                tr("sidebar.menu_insert"),
-                callback=lambda: self.insert_requested.emit(self.character.id),
-                icon=get_icon("message", p.text_primary, 14, self),
-            )
+            if self.character.category == ASSET_CATEGORY_CHARACTER:
+                menu.add_item(
+                    tr("sidebar.menu_insert"),
+                    callback=lambda: self.insert_requested.emit(self.character.id),
+                    icon=get_icon("message", p.text_primary, 14, self),
+                )
             menu.add_item(
                 tr("sidebar.menu_unfocus" if self._is_focused else "sidebar.menu_focus"),
                 callback=lambda: self.focus_toggled.emit(self.character.id),
@@ -263,6 +382,24 @@ class CharacterItemWidget(QFrame):
                 icon=get_icon("search", p.text_primary, 14, self),
             )
             menu.add_separator()
+            cat_menu = menu.add_submenu(
+                tr("sidebar.menu_move_category"),
+                icon=get_icon("folder", p.text_primary, 14, self),
+            )
+            cats = self._categories_provider() if self._categories_provider else list(BUILTIN_ASSET_CATEGORIES)
+            for cat in cats:
+                cat_menu.add_item(
+                    asset_category_label(cat),
+                    callback=lambda target=cat: self.category_change_requested.emit(self.character.id, target),
+                    checkable=True,
+                    checked=(self.character.category == cat),
+                )
+            cat_menu.add_separator()
+            cat_menu.add_item(
+                tr("sidebar.cat_add_and_move"),
+                callback=lambda: self.new_category_and_move_requested.emit(self.character.id),
+                icon=get_icon("plus", p.accent, 13, self),
+            )
             menu.add_item(
                 tr("sidebar.menu_rename"),
                 callback=lambda: self.rename_requested.emit(self.character.id),
@@ -352,6 +489,10 @@ class CharacterSidebar(QFrame):
     character_insert_requested = Signal(str)       # new dialogue block
     character_focus_toggled = Signal(str)
     character_find_refs_requested = Signal(str)
+    character_category_changed = Signal(str, str)  # (char_id, new_category)
+    category_added = Signal(str)                   # (category_name)
+    category_renamed = Signal(str, str)            # (old_name, new_name)
+    category_deleted = Signal(str)                 # (category_name)
     character_renamed = Signal(str, str)
     character_alias_changed = Signal(str, str)
     character_color_changed = Signal(str, str)
@@ -377,6 +518,9 @@ class CharacterSidebar(QFrame):
         self.customContextMenuRequested.connect(self._show_sidebar_context_menu)
 
         self._characters: List[CharacterAsset] = []
+        self._categories: List[str] = list(BUILTIN_ASSET_CATEGORIES)
+        self._active_category: str = ASSET_CATEGORY_ALL
+        self._cat_chips: List[_CategoryChipButton] = []
         self._focused_id: Optional[str] = None
         self._drop_active = False
         self._resolve_image_path = resolve_image_path
@@ -462,6 +606,13 @@ class CharacterSidebar(QFrame):
         self.search_box.hide()
         body.addWidget(self.search_box)
 
+        # Category filter tag bar (All + built-in Character/Scene + user custom tags + '+')
+        self.cat_bar_host = QWidget(self)
+        self.cat_bar_host.setObjectName("SidebarCatBar")
+        self.cat_bar_layout = _FlowLayout(self.cat_bar_host, spacing=4)
+        self.cat_bar_layout.setContentsMargins(0, 1, 0, 2)
+        body.addWidget(self.cat_bar_host)
+
         self.usage_hint_label = QLabel(self)
         self.usage_hint_label.setObjectName("SidebarUsageHint")
         self.usage_hint_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -512,6 +663,13 @@ class CharacterSidebar(QFrame):
         self._drop_indicator.setFixedHeight(2)
         self._drop_indicator.hide()
 
+        self.cat_empty_label = QLabel(self.list_container)
+        self.cat_empty_label.setObjectName("SidebarCatEmpty")
+        self.cat_empty_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.cat_empty_label.setWordWrap(True)
+        self.cat_empty_label.hide()
+        self.list_layout.insertWidget(0, self.cat_empty_label)
+
         self.scroll_area.setWidget(self.list_container)
         body.addWidget(self.scroll_area, 1)
 
@@ -522,14 +680,34 @@ class CharacterSidebar(QFrame):
         body.addWidget(self.footer_drop_label)
 
         root.addLayout(body, 1)
+        self._rebuild_category_bar()
+
+    def active_import_category(self) -> str:
+        """Return target category for newly imported images based on active filter tab."""
+        if self._active_category != ASSET_CATEGORY_ALL and self._active_category in self._categories:
+            return self._active_category
+        return ASSET_CATEGORY_CHARACTER
 
     def set_characters(
         self,
         characters: List[CharacterAsset],
         focused_id: Optional[str] = None,
+        categories: Optional[List[str]] = None,
     ) -> None:
         self._characters = list(characters)
         self._focused_id = focused_id
+        if categories is not None:
+            cats = list(BUILTIN_ASSET_CATEGORIES)
+            seen = {ASSET_CATEGORY_ALL, *BUILTIN_ASSET_CATEGORIES}
+            for c in categories:
+                clean = str(c or "").strip()
+                if clean and clean.lower() not in seen:
+                    seen.add(clean.lower())
+                    cats.append(clean)
+            self._categories = cats
+        if self._active_category != ASSET_CATEGORY_ALL and self._active_category not in self._categories:
+            self._active_category = ASSET_CATEGORY_ALL
+        self._rebuild_category_bar()
         self._rebuild_list()
 
     def set_focused_character(self, focused_id: Optional[str]) -> None:
@@ -537,6 +715,150 @@ class CharacterSidebar(QFrame):
         self._focused_id = focused_id
         for card in self._cards:
             card.set_focused(card.character.id == focused_id)
+
+    def _clear_category_bar(self) -> None:
+        self._cat_chips.clear()
+        while self.cat_bar_layout.count():
+            item = self.cat_bar_layout.takeAt(0)
+            w = item.widget() if item is not None else None
+            if w is not None:
+                w.hide()
+                w.setParent(None)
+                w.deleteLater()
+
+    def _rebuild_category_bar(self) -> None:
+        self._clear_category_bar()
+        counts = {ASSET_CATEGORY_ALL: len(self._characters)}
+        for cat in self._categories:
+            counts[cat] = 0
+        for ch in self._characters:
+            counts[ch.category] = counts.get(ch.category, 0) + 1
+
+        all_keys = [ASSET_CATEGORY_ALL] + list(self._categories)
+        for key in all_keys:
+            base = asset_category_label(key)
+            cnt = counts.get(key, 0)
+            text = f"{base} {cnt}" if (key != ASSET_CATEGORY_ALL and cnt > 0) else base
+            is_custom = key not in (ASSET_CATEGORY_ALL, *BUILTIN_ASSET_CATEGORIES)
+            chip = _CategoryChipButton(
+                category_key=key,
+                label=text,
+                is_custom=is_custom,
+                checked=(key == self._active_category),
+                parent=self.cat_bar_host,
+            )
+            if key == ASSET_CATEGORY_CHARACTER:
+                chip.setToolTip(tr("sidebar.cat_character_tip"))
+            elif key == ASSET_CATEGORY_SCENE:
+                chip.setToolTip(tr("sidebar.cat_scene_tip"))
+            elif is_custom:
+                chip.setToolTip(tr("sidebar.cat_custom_tip"))
+            else:
+                chip.setToolTip(tr("sidebar.cat_all_tip"))
+            chip.category_selected.connect(self._on_category_selected)
+            chip.character_dropped.connect(self.character_category_changed.emit)
+            chip.rename_requested.connect(self._on_rename_category)
+            chip.delete_requested.connect(self._on_delete_category)
+            self.cat_bar_layout.addWidget(chip)
+            self._cat_chips.append(chip)
+
+        add_btn = QToolButton(self.cat_bar_host)
+        add_btn.setObjectName("SidebarCatAddBtn")
+        add_btn.setText("+")
+        add_btn.setToolTip(tr("sidebar.cat_add_tip"))
+        add_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        add_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        add_btn.clicked.connect(self._on_add_category)
+        self.cat_bar_layout.addWidget(add_btn)
+        self._cat_add_btn = add_btn
+        self.cat_bar_host.updateGeometry()
+
+    def _on_category_selected(self, cat_key: str) -> None:
+        if self._active_category == cat_key:
+            for chip in self._cat_chips:
+                chip.setChecked(chip.category_key == cat_key)
+            return
+        self._active_category = cat_key
+        for chip in self._cat_chips:
+            chip.setChecked(chip.category_key == cat_key)
+        self._apply_filter()
+
+    def _on_add_category(self) -> Optional[str]:
+        name, ok = StyledInputDialog.get_text(
+            self,
+            tr("sidebar.cat_add_title"),
+            tr("sidebar.cat_add_label"),
+            placeholder=tr("sidebar.cat_add_placeholder"),
+        )
+        if not ok:
+            return None
+        clean = name.strip()[:24]
+        if not clean:
+            return None
+        reserved = reserved_asset_category_labels()
+        existing_l = {c.lower() for c in self._categories}
+        if clean.lower() in reserved or clean.lower() in existing_l:
+            StyledMessageDialog.warning(
+                self,
+                tr("common.warning"),
+                tr("sidebar.cat_duplicate_warn", name=clean),
+            )
+            return None
+        self.category_added.emit(clean)
+        return clean
+
+    def _on_add_category_and_move(self, char_id: str) -> None:
+        created = self._on_add_category()
+        if created:
+            self.character_category_changed.emit(char_id, created)
+
+    def _on_rename_category(self, old_name: str) -> None:
+        if old_name in BUILTIN_ASSET_CATEGORIES:
+            return
+        new_name, ok = StyledInputDialog.get_text(
+            self,
+            tr("sidebar.cat_rename_title"),
+            tr("sidebar.cat_rename_label"),
+            text=old_name,
+        )
+        if not ok:
+            return
+        clean = new_name.strip()[:24]
+        if not clean or clean == old_name:
+            return
+        reserved = reserved_asset_category_labels()
+        existing_l = {c.lower() for c in self._categories if c != old_name}
+        if clean.lower() in reserved or clean.lower() in existing_l:
+            StyledMessageDialog.warning(
+                self,
+                tr("common.warning"),
+                tr("sidebar.cat_duplicate_warn", name=clean),
+            )
+            return
+        if self._active_category == old_name:
+            self._active_category = clean
+        self.category_renamed.emit(old_name, clean)
+
+    def _on_delete_category(self, cat_name: str) -> None:
+        if cat_name in BUILTIN_ASSET_CATEGORIES:
+            return
+        cnt = sum(1 for c in self._characters if c.category == cat_name)
+        body = (
+            tr("sidebar.cat_delete_body_with_items", name=cat_name, count=cnt)
+            if cnt > 0
+            else tr("sidebar.cat_delete_body", name=cat_name)
+        )
+        if not StyledMessageDialog.confirm(
+            self,
+            tr("sidebar.cat_delete_title"),
+            body,
+            confirm_text=tr("sidebar.cat_delete"),
+            danger=True,
+        ):
+            return
+        if self._active_category == cat_name:
+            self._active_category = ASSET_CATEGORY_ALL
+        self.category_deleted.emit(cat_name)
 
     def _rebuild_list(self) -> None:
         self.setUpdatesEnabled(False)
@@ -556,12 +878,19 @@ class CharacterSidebar(QFrame):
             self.scroll_area.setVisible(has_chars)
             self.footer_drop_label.setVisible(has_chars)
 
+            has_multi_cats = len({c.category for c in self._characters}) > 1
             for idx, char in enumerate(self._characters):
                 img_path = self._resolve_image_path(char) if self._resolve_image_path else None
+                show_badge = (
+                    self._active_category == ASSET_CATEGORY_ALL
+                    and (char.category != ASSET_CATEGORY_CHARACTER or has_multi_cats)
+                )
                 card = CharacterItemWidget(
                     character=char,
                     image_path=img_path,
                     is_focused=(self._focused_id == char.id),
+                    categories_provider=lambda: list(self._categories),
+                    show_category_badge=show_badge,
                     parent=self.list_container,
                 )
                 card.insert_ref_requested.connect(self.character_ref_insert_requested.emit)
@@ -570,6 +899,8 @@ class CharacterSidebar(QFrame):
                 card.preview_image_requested.connect(self._on_view_image)
                 card.copy_image_requested.connect(self._on_copy_image)
                 card.find_refs_requested.connect(self.character_find_refs_requested.emit)
+                card.category_change_requested.connect(self.character_category_changed.emit)
+                card.new_category_and_move_requested.connect(self._on_add_category_and_move)
                 card.rename_requested.connect(self._on_rename)
                 card.alias_requested.connect(self._on_alias)
                 card.color_requested.connect(self._on_color)
@@ -592,24 +923,47 @@ class CharacterSidebar(QFrame):
 
     def _apply_filter(self) -> None:
         query = self.search_edit.text().strip().lower()
-        is_filtered = bool(query)
+        cat_filter = self._active_category
+        has_text = bool(query)
+        is_cat_filtered = (cat_filter != ASSET_CATEGORY_ALL)
+        has_multi_cats = len({c.category for c in self._characters}) > 1
         shown = 0
         for card in self._cards:
-            if not is_filtered:
-                match = True
+            ch = card.character
+            cat_ok = (not is_cat_filtered) or (ch.category == cat_filter)
+            if not has_text:
+                text_ok = True
             else:
-                name_l = (card.character.name or "").lower()
-                alias_l = (card.character.alias or "").lower()
-                match = (query in name_l) or (query in alias_l)
+                name_l = (ch.name or "").lower()
+                alias_l = (ch.alias or "").lower()
+                cat_l = asset_category_label(ch.category).lower()
+                text_ok = (query in name_l) or (query in alias_l) or (query in cat_l)
+            match = cat_ok and text_ok
             card.setVisible(match)
-            card.set_drag_enabled(not is_filtered)
+            card.set_category_badge_visible(
+                (not is_cat_filtered) and (ch.category != ASSET_CATEGORY_CHARACTER or has_multi_cats)
+            )
+            # Keep drag enabled so user can always drag cards onto category pills!
+            card.set_drag_enabled(not has_text)
             if match:
                 shown += 1
+
         total = len(self._characters)
-        if is_filtered and total > 0:
+        if (has_text or is_cat_filtered) and total > 0:
             self.count_label.setText(tr("sidebar.count_filtered", shown=shown, total=total))
         else:
             self.count_label.setText(tr("sidebar.count", count=total))
+
+        if total > 0 and shown == 0:
+            if has_text:
+                self.cat_empty_label.setText(tr("sidebar.filter_empty"))
+            else:
+                self.cat_empty_label.setText(
+                    tr("sidebar.cat_empty", cat=asset_category_label(cat_filter))
+                )
+            self.cat_empty_label.show()
+        else:
+            self.cat_empty_label.hide()
 
     def eventFilter(self, watched, event) -> bool:  # type: ignore[override]
         if watched is self.search_edit and event.type() == QEvent.Type.KeyPress:
@@ -859,28 +1213,33 @@ class CharacterSidebar(QFrame):
             return raw or None
         return None
 
+    def _visible_cards(self) -> List[CharacterItemWidget]:
+        return [c for c in self._cards if c.isVisible()]
+
     def _compute_char_drop_index(self, sidebar_pos: QPoint) -> int:
-        if not self._cards:
+        vis = self._visible_cards()
+        if not vis:
             return 0
         pt_in_list = self.list_container.mapFrom(self, sidebar_pos)
-        for idx, card in enumerate(self._cards):
+        for idx, card in enumerate(vis):
             mid_y = card.y() + card.height() * 0.5
             if pt_in_list.y() < mid_y:
                 return idx
-        return len(self._cards)
+        return len(vis)
 
     def _show_char_drop_indicator(self, drop_idx: int) -> None:
-        if not self._cards:
+        vis = self._visible_cards()
+        if not vis:
             self._drop_indicator.hide()
             return
         if drop_idx <= 0:
-            iy = max(0, self._cards[0].y() - 3)
-        elif drop_idx >= len(self._cards):
-            last = self._cards[-1]
+            iy = max(0, vis[0].y() - 3)
+        elif drop_idx >= len(vis):
+            last = vis[-1]
             iy = last.y() + last.height() + 1
         else:
-            prev_c = self._cards[drop_idx - 1]
-            cur_c = self._cards[drop_idx]
+            prev_c = vis[drop_idx - 1]
+            cur_c = vis[drop_idx]
             iy = int((prev_c.y() + prev_c.height() + cur_c.y()) * 0.5) - 1
         self._drop_indicator.setGeometry(4, max(0, iy), max(12, self.list_container.width() - 8), 2)
         self._drop_indicator.raise_()
@@ -914,16 +1273,21 @@ class CharacterSidebar(QFrame):
         drag_cid = self._extract_dragged_char_id(event)
         self._drop_indicator.hide()
         if drag_cid:
+            vis = self._visible_cards()
+            vis_ids = [c.character.id for c in vis]
             cur_ids = [c.id for c in self._characters]
-            if drag_cid in cur_ids:
-                old_idx = cur_ids.index(drag_cid)
-                drop_idx = self._compute_char_drop_index(event.position().toPoint())
-                new_ids = list(cur_ids)
-                new_ids.pop(old_idx)
-                insert_idx = drop_idx - 1 if drop_idx > old_idx else drop_idx
-                insert_idx = max(0, min(len(new_ids), insert_idx))
-                new_ids.insert(insert_idx, drag_cid)
-                if new_ids != cur_ids:
+            if drag_cid in vis_ids:
+                old_v = vis_ids.index(drag_cid)
+                drop_v = self._compute_char_drop_index(event.position().toPoint())
+                new_vis = list(vis_ids)
+                new_vis.pop(old_v)
+                ins_v = drop_v - 1 if drop_v > old_v else drop_v
+                ins_v = max(0, min(len(new_vis), ins_v))
+                new_vis.insert(ins_v, drag_cid)
+                if new_vis != vis_ids:
+                    vis_set = set(vis_ids)
+                    it = iter(new_vis)
+                    new_ids = [next(it) if cid in vis_set else cid for cid in cur_ids]
                     self.characters_reordered.emit(new_ids)
             event.acceptProposedAction()
             return
@@ -937,6 +1301,7 @@ class CharacterSidebar(QFrame):
 
     def retranslate_ui(self, *_: object) -> None:
         self.title_label.setText(tr("sidebar.title"))
+        self._rebuild_category_bar()
         self._apply_filter()
         self.paste_btn.setToolTip(tr("sidebar.paste_btn_tip"))
         self.import_btn.setText(tr("sidebar.add_btn"))

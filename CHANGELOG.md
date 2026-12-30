@@ -2,6 +2,20 @@
 
 All notable changes to **XiyunScriptDesk（熙云剧本台）** will be documented in this file.
 
+## [1.9.4] - 2026-12-30
+
+### Added
+- **Asset Category Tags (Built-in Characters / Scenes + Custom Tags)**: Added `category` on `CharacterAsset` (backward-compatible default `"character"`) and `asset_categories` on `ScriptProject` (persisted in `script.json` and preserved on Duplicate Project, with full 1-step `Ctrl+Z` Undo):
+  - **Left Asset Sidebar**: Added a wrapping category filter bar (`All` / `Characters` / `Scenes` / custom tags + `+` create button), custom tag right-click Rename/Delete (safely reassigning items to `Characters` without deleting files), drag-card-onto-tag recategorization, card right-click **Move to Category ›** submenu (with **+ New Category & Move…**), color-coded category badges in `All` view, and smart default category assignment when importing/pasting/dropping images into a selected category tab.
+- **Upgraded `@` Mention Popup with Built-in Search & Category Tabs**: Added an inline search box (`Search name or alias…`) and wrapping category filter chips (`All / Characters / Scenes / Custom`) inside `CharacterMentionPopup` while retaining `WA_ShowWithoutActivating` so both zero-click `@keyword` typing and mouse search/filtering work seamlessly (`↑/↓/Enter/Tab/Esc` supported; empty dialogue line start automatically filters to `Characters` only).
+- **Category-Aware Pickers Across the App**: Added a compact category filter dropdown to the top quick-asset strip (`_AssetStrip`), prioritized `Characters` for Composition Desk actor binding and `Scenes` for Reference Backdrop (nesting other categories cleanly into submenus), grouped AI Assistant reference image candidates by category, and labeled non-character items in Find & Replace Character Mode.
+
+### Improved
+- **Character-Only Dialogue Speakers**: Restricted dialogue block speaker dropdowns (`BlockCard._show_character_picker`), default speakers, and auto-alternating speaker rotation (`EditorCanvas._pick_next_dialogue_character`) strictly to the `Characters` category so scene/background/prop assets never pollute dialogue lists (legacy non-character assignments stay safely visible under a divider with a `[Category]` tag).
+
+### Fixed
+- **Text Selection Stacking Across Blocks**: Fixed `Ctrl+A` and drag-select highlights lingering and accumulating across multiple blocks when moving between lines or copying dialogue by clearing cursor selections in `AutoTextEdit.focusOutEvent` (excluding `PopupFocusReason`/`MenuBarFocusReason` so right-click Copy keeps working), `BlockCard` `QLineEdit` focus-out, `EditorCanvas.set_active_block()`, and `clear_editing_focus()`.
+
 ## [1.9.3] - 2026-12-29
 
 ### Added

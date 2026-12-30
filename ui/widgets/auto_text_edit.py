@@ -272,9 +272,24 @@ class AutoTextEdit(QTextEdit):
 
         super().keyPressEvent(event)
 
+    def clear_selection(self) -> None:
+        """Collapse any active text selection without modifying document content."""
+        cursor = self.textCursor()
+        if cursor.hasSelection():
+            cursor.clearSelection()
+            self.setTextCursor(cursor)
+
     def focusInEvent(self, event: QFocusEvent) -> None:  # type: ignore[override]
         super().focusInEvent(event)
         self.focused_in.emit()
+
+    def focusOutEvent(self, event: QFocusEvent) -> None:  # type: ignore[override]
+        super().focusOutEvent(event)
+        if event.reason() not in (
+            Qt.FocusReason.PopupFocusReason,
+            Qt.FocusReason.MenuBarFocusReason,
+        ):
+            self.clear_selection()
 
     def showEvent(self, event: QShowEvent) -> None:  # type: ignore[override]
         super().showEvent(event)

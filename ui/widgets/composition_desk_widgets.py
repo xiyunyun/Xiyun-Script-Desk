@@ -18,8 +18,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from core.i18n import tr
-from core.models import CharacterAsset
+from core.i18n import asset_category_label, tr
+from core.models import ASSET_CATEGORY_CHARACTER, CharacterAsset
 from ui.icons import get_icon
 from ui.theme import get_character_color, theme_manager
 from ui.widgets.avatar_label import render_avatar_pixmap
@@ -125,25 +125,46 @@ def popup_char_picker(
     on_pick: Callable[[Optional[str]], None],
     owner: QWidget,
 ) -> None:
+    def _add_char(menu: PersistentMenu, char: CharacterAsset, dpr: float) -> None:
+        pm = render_avatar_pixmap(
+            resolve_image_path(char),
+            size=18,
+            radius=9,
+            dpr=dpr,
+            fallback_color=get_character_color(char.color_key),
+            fallback_char=char.name or char.alias or "?",
+        )
+        lbl = f"{char.name} ({char.alias})" if char.alias else char.name
+        menu.add_item(
+            lbl,
+            callback=lambda cid=char.id: on_pick(cid),
+            icon=QIcon(pm),
+            checkable=True,
+            checked=(current_id == char.id),
+        )
+
     def _populate(menu: PersistentMenu) -> None:
         dpr = max(1.0, float(owner.devicePixelRatioF()))
-        for char in characters:
-            pm = render_avatar_pixmap(
-                resolve_image_path(char),
-                size=18,
-                radius=9,
-                dpr=dpr,
-                fallback_color=get_character_color(char.color_key),
-                fallback_char=char.name or char.alias or "?",
-            )
-            lbl = f"{char.name} ({char.alias})" if char.alias else char.name
-            menu.add_item(
-                lbl,
-                callback=lambda cid=char.id: on_pick(cid),
-                icon=QIcon(pm),
-                checkable=True,
-                checked=(current_id == char.id),
-            )
+        primary = [c for c in characters if c.category == ASSET_CATEGORY_CHARACTER]
+        others_by_cat: dict[str, List[CharacterAsset]] = {}
+        for c in characters:
+            if c.category != ASSET_CATEGORY_CHARACTER:
+                others_by_cat.setdefault(c.category, []).append(c)
+
+        for char in primary:
+            _add_char(menu, char, dpr)
+
+        if others_by_cat:
+            if primary:
+                menu.add_separator()
+            for cat, items in others_by_cat.items():
+                sub = menu.add_submenu(
+                    f"{asset_category_label(cat)} ({len(items)})",
+                    icon=get_icon("folder", theme_manager.palette.text_secondary, 13, owner),
+                )
+                for char in items:
+                    _add_char(sub, char, dpr)
+
         if characters:
             menu.add_separator()
         menu.add_item(

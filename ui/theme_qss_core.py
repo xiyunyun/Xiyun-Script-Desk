@@ -556,6 +556,20 @@ def build_core_base_qss(
         font-size: {sf(11.5)};
         padding-left: {s(4)}px;
     }}
+    QToolButton#AssetStripCatBtn {{
+        background-color: {p.surface_bg};
+        border: 1px solid {p.divider};
+        border-radius: {s(7, 5)}px;
+        padding: {s(2, 1)}px {s(8, 5)}px;
+        color: {p.text_secondary};
+        font-size: {sf(11)};
+        font-weight: 600;
+    }}
+    QToolButton#AssetStripCatBtn:hover {{
+        border-color: {p.accent};
+        color: {p.accent};
+        background-color: {p.accent_soft};
+    }}
 
     /* Frameless Window Root Frame & Controls */
     #MainWindowRoot {{
@@ -630,6 +644,43 @@ def build_core_base_qss(
         color: {p.text_muted};
         font-size: {sf(12)};
         padding: {s(14)}px {s(12)}px;
+    }}
+    #PopupSearchBox {{
+        background-color: {p.input_bg};
+        border: 1px solid {p.input_border};
+        border-radius: {s(6, 4)}px;
+        margin: {s(2, 1)}px {s(4, 3)}px;
+        min-height: {s(24, 21)}px;
+    }}
+    #PopupSearchBox:hover {{
+        border-color: {p.shadow_border};
+    }}
+    QLineEdit#PopupSearchEdit {{
+        background-color: transparent;
+        border: none;
+        padding: 0px;
+        font-size: {sf(11.5)};
+        color: {p.text_primary};
+    }}
+    QToolButton#PopupCatChip {{
+        background-color: {p.canvas_bg};
+        border: 1px solid {p.divider};
+        border-radius: {s(9, 6)}px;
+        padding: {s(1, 1)}px {s(7, 5)}px;
+        font-size: {sf(10.5)};
+        font-weight: 600;
+        color: {p.text_secondary};
+    }}
+    QToolButton#PopupCatChip:hover {{
+        border-color: {p.accent};
+        color: {p.accent};
+        background-color: {p.accent_soft};
+    }}
+    QToolButton#PopupCatChip:checked {{
+        background-color: {p.accent};
+        border-color: {p.accent};
+        color: #FFFFFF;
+        font-weight: 700;
     }}
 
     /* Top Bar */

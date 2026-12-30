@@ -21,13 +21,18 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from core.i18n import tr
-from core.models import BlockType, CharacterAsset
+from core.i18n import asset_category_label, tr
+from core.models import (
+    ASSET_CATEGORY_ALL,
+    BUILTIN_ASSET_CATEGORIES,
+    BlockType,
+    CharacterAsset,
+)
 from ui.icons import get_icon
 from ui.theme import get_character_color, theme_manager
 from ui.widgets.avatar_label import AvatarLabel
 from ui.widgets.hover_button import HoverIconButton
-from ui.widgets.persistent_popup import PersistentOverlay
+from ui.widgets.persistent_popup import PersistentMenu, PersistentOverlay
 
 
 class _AssetThumbButton(QFrame):
@@ -45,7 +50,13 @@ class _AssetThumbButton(QFrame):
         self.char_id = char.id
         self.setObjectName("AssetThumbCard")
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setToolTip(tr("editor.asset_strip_click_tip", name=char.name))
+        self.setToolTip(
+            tr(
+                "editor.asset_strip_click_tip_cat",
+                name=char.name,
+                cat=asset_category_label(char.category),
+            )
+        )
         self.setFixedSize(46, 46)
 
         lay = QVBoxLayout(self)
@@ -110,10 +121,22 @@ class _AssetStrip(QFrame):
         self._resolve_image_path = resolve_image_path
         self._thumbs: List[_AssetThumbButton] = []
         self._characters: List[CharacterAsset] = []
+        self._categories: List[str] = list(BUILTIN_ASSET_CATEGORIES)
+        self._active_category: str = ASSET_CATEGORY_ALL
 
         outer = QHBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 4)
         outer.setSpacing(6)
+
+        self._cat_btn = QToolButton(self)
+        self._cat_btn.setObjectName("AssetStripCatBtn")
+        self._cat_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._cat_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._cat_btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self._cat_btn.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
+        self._cat_btn.clicked.connect(self._open_category_menu)
+        self._cat_btn.hide()
+        outer.addWidget(self._cat_btn, 0, Qt.AlignmentFlag.AlignVCenter)
 
         self._thumbs_layout = QHBoxLayout()
         self._thumbs_layout.setContentsMargins(0, 0, 0, 0)
@@ -137,8 +160,46 @@ class _AssetStrip(QFrame):
         self.retranslate_ui()
         self.apply_theme()
 
-    def set_characters(self, characters: List[CharacterAsset]) -> None:
+    def set_characters(
+        self,
+        characters: List[CharacterAsset],
+        categories: Optional[List[str]] = None,
+    ) -> None:
         self._characters = list(characters)
+        if categories is not None:
+            self._categories = list(categories)
+        if (
+            self._active_category != ASSET_CATEGORY_ALL
+            and self._active_category not in self._categories
+        ):
+            self._active_category = ASSET_CATEGORY_ALL
+        self._rebuild_thumbs()
+
+    def _open_category_menu(self) -> None:
+        def _populate(menu: PersistentMenu) -> None:
+            for key in [ASSET_CATEGORY_ALL] + list(self._categories):
+                cnt = (
+                    len(self._characters)
+                    if key == ASSET_CATEGORY_ALL
+                    else sum(1 for c in self._characters if c.category == key)
+                )
+                lbl = f"{asset_category_label(key)} ({cnt})"
+                menu.add_item(
+                    lbl,
+                    callback=lambda k=key: self._select_category(k),
+                    checkable=True,
+                    checked=(self._active_category == key),
+                )
+
+        PersistentMenu.toggle_for(self._cat_btn, _populate, prefer_above=False, min_width=146)
+
+    def _select_category(self, category: str) -> None:
+        if self._active_category == category:
+            return
+        self._active_category = category
+        self._rebuild_thumbs()
+
+    def _rebuild_thumbs(self) -> None:
         for t in self._thumbs:
             t.hide()
             self._thumbs_layout.removeWidget(t)
@@ -146,7 +207,16 @@ class _AssetStrip(QFrame):
             t.deleteLater()
         self._thumbs.clear()
 
-        for char in self._characters:
+        has_multi_cats = len({c.category for c in self._characters}) > 1 or len(self._categories) > len(BUILTIN_ASSET_CATEGORIES)
+        self._cat_btn.setVisible(bool(self._characters) and has_multi_cats)
+        self._cat_btn.setText(f" {asset_category_label(self._active_category)} ")
+
+        visible_chars = (
+            self._characters
+            if self._active_category == ASSET_CATEGORY_ALL
+            else [c for c in self._characters if c.category == self._active_category]
+        )
+        for char in visible_chars:
             thumb = _AssetThumbButton(char, self._resolve_image_path(char), self)
             thumb.apply_scale()
             thumb.clicked.connect(self.asset_clicked.emit)
@@ -158,8 +228,21 @@ class _AssetStrip(QFrame):
     def retranslate_ui(self) -> None:
         self._add_btn.setToolTip(tr("editor.asset_strip_add_tip"))
         self._empty_lbl.setText(tr("editor.asset_strip_empty"))
-        for thumb, char in zip(self._thumbs, self._characters):
-            thumb.setToolTip(tr("editor.asset_strip_click_tip", name=char.name))
+        self._cat_btn.setText(f" {asset_category_label(self._active_category)} ")
+        self._cat_btn.setToolTip(tr("editor.asset_strip_cat_tip"))
+        visible_chars = (
+            self._characters
+            if self._active_category == ASSET_CATEGORY_ALL
+            else [c for c in self._characters if c.category == self._active_category]
+        )
+        for thumb, char in zip(self._thumbs, visible_chars):
+            thumb.setToolTip(
+                tr(
+                    "editor.asset_strip_click_tip_cat",
+                    name=char.name,
+                    cat=asset_category_label(char.category),
+                )
+            )
 
     def apply_theme(self) -> None:
         p = theme_manager.palette
@@ -169,6 +252,10 @@ class _AssetStrip(QFrame):
         self._add_btn.setFixedSize(add_sz, add_sz)
         self._add_btn.setIconSize(QSize(ic_sz, ic_sz))
         self._add_btn.setIcon(get_icon("plus", p.text_secondary, ic_sz, self))
+        chev_sz = s(11, 9)
+        self._cat_btn.setIconSize(QSize(chev_sz, chev_sz))
+        self._cat_btn.setIcon(get_icon("chevron_down", p.text_secondary, chev_sz, self))
+        self._cat_btn.setFixedHeight(s(28, 22))
         for thumb in self._thumbs:
             thumb.apply_scale()
 

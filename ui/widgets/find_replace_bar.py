@@ -20,8 +20,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from core.i18n import tr
-from core.models import CharacterAsset
+from core.i18n import asset_category_label, tr
+from core.models import ASSET_CATEGORY_CHARACTER, CharacterAsset
 from ui.icons import get_icon
 from ui.theme import get_character_color, theme_manager
 from ui.widgets.avatar_label import render_avatar_pixmap
@@ -496,6 +496,8 @@ class FindReplaceBar(QFrame):
                 label = ch.name or ch.alias or ch.id
                 if ch.alias and ch.name and ch.alias != ch.name:
                     label = f"{ch.name} ({ch.alias})"
+                if ch.category != ASSET_CATEGORY_CHARACTER:
+                    label = f"{label} [{asset_category_label(ch.category)}]"
                 pm = render_avatar_pixmap(
                     image_path=resolve_image_path(ch),
                     size=18,

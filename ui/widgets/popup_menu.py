@@ -5,22 +5,31 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Callable, List, Optional
 
-from PySide6.QtCore import QPoint, QRect, QSize, Qt, Signal
-from PySide6.QtGui import QGuiApplication, QMouseEvent
+from PySide6.QtCore import QEvent, QPoint, QRect, QSize, Qt, Signal
+from PySide6.QtGui import QGuiApplication, QKeyEvent, QMouseEvent
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QScrollArea,
     QSizePolicy,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
 
-from core.i18n import tr
-from core.models import VALID_BLOCK_TYPES, CharacterAsset
+from core.i18n import asset_category_label, tr
+from core.models import (
+    ASSET_CATEGORY_ALL,
+    ASSET_CATEGORY_CHARACTER,
+    BUILTIN_ASSET_CATEGORIES,
+    VALID_BLOCK_TYPES,
+    CharacterAsset,
+)
 from ui.icons import get_icon
 from ui.theme import get_character_color, theme_manager
+from ui.widgets.ai_pickers import _FlowLayout
 from ui.widgets.avatar_label import AvatarLabel
 
 _CMD_ICON_MAP = {
@@ -242,45 +251,247 @@ class _BaseFloatingPopup(QFrame):
 
 
 class CharacterMentionPopup(_BaseFloatingPopup):
-    """Floating @ / ＠ character picker filtered by name and alias."""
+    """Floating @ / ＠ asset picker with built-in search box and category filter tabs."""
+
+    MIN_WIDTH = 286
+    MAX_WIDTH = 340
+    MAX_HEIGHT = 340
 
     character_selected = Signal(str)  # character_id
+    dismiss_requested = Signal()
+
+    def __init__(self, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        # Allow clicking the inline search box to type, while WA_ShowWithoutActivating keeps
+        # typing directly after '@' in the editor seamless without stealing focus!
+        self.setWindowFlags(Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+
+        self._all_characters: List[CharacterAsset] = []
+        self._categories: List[str] = list(BUILTIN_ASSET_CATEGORIES)
+        self._active_category: str = ASSET_CATEGORY_ALL
+        self._characters_only: bool = False
+        self._resolve_image_path: Optional[Callable[[CharacterAsset], Optional[Path]]] = None
+        self._cat_btns: List[QToolButton] = []
+        self._syncing_search: bool = False
+
+        root = self.layout()
+        assert isinstance(root, QVBoxLayout)
+
+        # Inline Search Box right under header
+        self._search_box = QFrame(self)
+        self._search_box.setObjectName("PopupSearchBox")
+        sb_lay = QHBoxLayout(self._search_box)
+        sb_lay.setContentsMargins(7, 2, 4, 2)
+        sb_lay.setSpacing(5)
+
+        self._search_icon = QLabel(self._search_box)
+        self._search_icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        sb_lay.addWidget(self._search_icon, 0)
+
+        self._search_edit = QLineEdit(self._search_box)
+        self._search_edit.setObjectName("PopupSearchEdit")
+        self._search_edit.setFrame(False)
+        self._search_edit.setPlaceholderText(tr("popup.mention_search_placeholder"))
+        self._search_edit.textChanged.connect(self._on_search_text_changed)
+        self._search_edit.installEventFilter(self)
+        sb_lay.addWidget(self._search_edit, 1)
+
+        self._search_clear_btn = QToolButton(self._search_box)
+        self._search_clear_btn.setObjectName("SidebarSearchClearBtn")
+        self._search_clear_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._search_clear_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._search_clear_btn.setIconSize(QSize(10, 10))
+        self._search_clear_btn.clicked.connect(self._clear_search)
+        self._search_clear_btn.hide()
+        sb_lay.addWidget(self._search_clear_btn, 0)
+
+        root.insertWidget(1, self._search_box)
+
+        # Wrapping Category Filter Strip
+        self._cat_bar = QWidget(self)
+        self._cat_bar.setObjectName("PopupCatBar")
+        self._cat_layout = _FlowLayout(self._cat_bar, spacing=4)
+        self._cat_layout.setContentsMargins(4, 2, 4, 2)
+        root.insertWidget(2, self._cat_bar)
+
+    def _refresh_search_chrome(self) -> None:
+        p = theme_manager.palette
+        self._search_icon.setPixmap(get_icon("search", p.text_muted, 12, self).pixmap(QSize(12, 12)))
+        self._search_clear_btn.setIcon(get_icon("win_close", p.text_muted, 10, self))
+        self._search_edit.setPlaceholderText(tr("popup.mention_search_placeholder"))
+
+    def _rebuild_cat_tabs(self) -> None:
+        self._cat_btns.clear()
+        while self._cat_layout.count():
+            item = self._cat_layout.takeAt(0)
+            w = item.widget() if item is not None else None
+            if w is not None:
+                w.hide()
+                w.setParent(None)
+                w.deleteLater()
+
+        if self._characters_only:
+            self._cat_bar.hide()
+            return
+
+        # Only show category bar if there are non-character assets or custom categories
+        has_other = any(c.category != ASSET_CATEGORY_CHARACTER for c in self._all_characters)
+        has_custom = len(self._categories) > len(BUILTIN_ASSET_CATEGORIES)
+        if not has_other and not has_custom and len(self._all_characters) <= 6:
+            self._cat_bar.hide()
+            return
+
+        self._cat_bar.show()
+        keys = [ASSET_CATEGORY_ALL] + list(self._categories)
+        for key in keys:
+            btn = QToolButton(self._cat_bar)
+            btn.setObjectName("PopupCatChip")
+            btn.setProperty("cat_key", key)
+            btn.setText(asset_category_label(key))
+            btn.setCheckable(True)
+            btn.setChecked(key == self._active_category)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            btn.clicked.connect(lambda _c=False, k=key: self._select_category(k))
+            self._cat_layout.addWidget(btn)
+            self._cat_btns.append(btn)
+        self._cat_bar.updateGeometry()
+
+    def _select_category(self, category: str) -> None:
+        self._active_category = category
+        for btn in self._cat_btns:
+            btn.setChecked(btn.property("cat_key") == category)
+        self._rebuild_matched_rows()
+
+    def _clear_search(self) -> None:
+        self._search_edit.clear()
+
+    def _on_search_text_changed(self, text: str) -> None:
+        self._search_clear_btn.setVisible(bool(text))
+        if self._syncing_search:
+            return
+        self._rebuild_matched_rows()
+
+    def eventFilter(self, watched, event) -> bool:  # type: ignore[override]
+        if watched is self._search_edit and event.type() == QEvent.Type.KeyPress:
+            if isinstance(event, QKeyEvent):
+                k = event.key()
+                if k == Qt.Key.Key_Up:
+                    self.move_selection(-1)
+                    return True
+                if k == Qt.Key.Key_Down:
+                    self.move_selection(1)
+                    return True
+                if k in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Tab):
+                    if self.confirm_selection():
+                        return True
+                    self.dismiss_requested.emit()
+                    return True
+                if k == Qt.Key.Key_Escape:
+                    self.dismiss_requested.emit()
+                    return True
+        return super().eventFilter(watched, event)
+
+    def _fit_size(self) -> None:
+        header_h = self._header.sizeHint().height()
+        search_h = self._search_box.sizeHint().height() + 4
+        target_w = max(self.MIN_WIDTH, 296)
+        cat_h = 0
+        if self._cat_bar.isVisible():
+            cat_h = max(24, self._cat_layout.heightForWidth(target_w - 8)) + 4
+        if self._rows:
+            rows_h = sum(r.sizeHint().height() for r in self._rows) + max(0, len(self._rows) - 1) * 2 + 10
+        else:
+            rows_h = self._empty_label.sizeHint().height() + 8
+        target_h = min(self.MAX_HEIGHT, header_h + search_h + cat_h + rows_h + 14)
+        self.setFixedSize(target_w, max(108, target_h))
 
     def update_items(
         self,
         characters: List[CharacterAsset],
         query: str,
         resolve_image_path: Callable[[CharacterAsset], Optional[Path]],
+        categories: Optional[List[str]] = None,
+        characters_only: bool = False,
+        reset_category: bool = False,
     ) -> None:
-        self._header.setText(tr("popup.mention_title"))
+        self._all_characters = list(characters)
+        self._resolve_image_path = resolve_image_path
+        self._characters_only = bool(characters_only)
+        if categories is not None:
+            self._categories = list(categories)
+        else:
+            self._categories = list(BUILTIN_ASSET_CATEGORIES)
+
+        if self._characters_only:
+            self._active_category = ASSET_CATEGORY_CHARACTER
+            self._header.setText(tr("popup.mention_speaker_title"))
+        else:
+            if reset_category or (
+                self._active_category != ASSET_CATEGORY_ALL
+                and self._active_category not in self._categories
+            ):
+                self._active_category = ASSET_CATEGORY_ALL
+            self._header.setText(tr("popup.mention_title"))
+
+        self._refresh_search_chrome()
+        self._syncing_search = True
+        try:
+            if not self._search_edit.hasFocus():
+                self._search_edit.setText(query)
+                self._search_clear_btn.setVisible(bool(query))
+        finally:
+            self._syncing_search = False
+
+        self._rebuild_cat_tabs()
+        self._rebuild_matched_rows()
+
+    def _rebuild_matched_rows(self) -> None:
         self._clear_rows()
-        q = query.strip().lower()
+        q = self._search_edit.text().strip().lower()
         p = theme_manager.palette
+        resolve_fn = self._resolve_image_path
+
+        pool = self._all_characters
+        if self._characters_only:
+            pool = [c for c in pool if c.category == ASSET_CATEGORY_CHARACTER]
+        elif self._active_category != ASSET_CATEGORY_ALL:
+            pool = [c for c in pool if c.category == self._active_category]
 
         matched = [
             c
-            for c in characters
-            if not q or q in c.name.lower() or (c.alias and q in c.alias.lower())
+            for c in pool
+            if not q
+            or q in (c.name or "").lower()
+            or (c.alias and q in c.alias.lower())
+            or q in asset_category_label(c.category).lower()
         ]
+
+        show_cat_pill = (
+            not self._characters_only
+            and self._active_category == ASSET_CATEGORY_ALL
+            and len({c.category for c in self._all_characters}) > 1
+        )
 
         for idx, char in enumerate(matched):
             row = _PopupRow(idx, self._list_host)
             lay = QHBoxLayout(row)
             lay.setContentsMargins(8, 5, 8, 5)
-            lay.setSpacing(8)
+            lay.setSpacing(7)
 
             hex_color = get_character_color(char.color_key)
             avatar = AvatarLabel(size=24, radius=6, parent=row)
             avatar.set_avatar(
-                image_path=resolve_image_path(char),
+                image_path=resolve_fn(char) if resolve_fn else None,
                 fallback_color=hex_color,
                 fallback_char=char.name or char.alias or "?",
             )
             lay.addWidget(avatar, 0, Qt.AlignmentFlag.AlignVCenter)
 
             dot = QFrame(row)
-            dot.setFixedSize(8, 8)
-            dot.setStyleSheet(f"background-color: {hex_color}; border-radius: 4px; border: none;")
+            dot.setFixedSize(7, 7)
+            dot.setStyleSheet(f"background-color: {hex_color}; border-radius: 3px; border: none;")
             lay.addWidget(dot, 0, Qt.AlignmentFlag.AlignVCenter)
 
             name_lbl = QLabel(char.name, row)
@@ -293,9 +504,23 @@ class CharacterMentionPopup(_BaseFloatingPopup):
                 alias_lbl.setObjectName("CharAliasBadge")
                 lay.addWidget(alias_lbl, 0, Qt.AlignmentFlag.AlignVCenter)
 
+            if show_cat_pill:
+                cat_lbl = QLabel(asset_category_label(char.category), row)
+                cat_lbl.setObjectName("CharCatBadge")
+                cat_lbl.setProperty(
+                    "kind",
+                    char.category if char.category in BUILTIN_ASSET_CATEGORIES else "custom",
+                )
+                lay.addWidget(cat_lbl, 0, Qt.AlignmentFlag.AlignVCenter)
+
             self._add_row(row, char.id)
 
-        self._finalize_rows(tr("popup.mention_empty"))
+        empty_key = (
+            "popup.mention_speaker_empty"
+            if self._characters_only
+            else ("popup.mention_search_empty" if q else "popup.mention_empty")
+        )
+        self._finalize_rows(tr(empty_key))
 
     def _emit_payload(self, payload: str) -> None:
         self.hide()

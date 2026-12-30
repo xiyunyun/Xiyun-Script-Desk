@@ -33,6 +33,7 @@ from PySide6.QtWidgets import (
 from core.i18n import (
     CAMERA_TAG_KEYS,
     COMPOSITION_TAG_KEYS,
+    asset_category_label,
     camera_tag_label,
     composition_tag_label,
     i18n,
@@ -40,7 +41,12 @@ from core.i18n import (
     resolve_composition_tag_input,
     tr,
 )
-from core.models import VALID_BLOCK_TYPES, CharacterAsset, ScriptBlock
+from core.models import (
+    ASSET_CATEGORY_CHARACTER,
+    VALID_BLOCK_TYPES,
+    CharacterAsset,
+    ScriptBlock,
+)
 from ui.icons import get_icon
 from ui.theme import get_character_color, theme_manager
 from ui.widgets.auto_text_edit import AutoTextEdit
@@ -795,6 +801,13 @@ class BlockCard(QFrame):
             if self.composition_pill is not None and watched is self.composition_pill.edit:
                 self.composition_pill.set_focused_visual(True)
         elif etype == QEvent.Type.FocusOut:
+            if isinstance(watched, QLineEdit):
+                reason = event.reason() if hasattr(event, "reason") else None
+                if reason not in (
+                    Qt.FocusReason.PopupFocusReason,
+                    Qt.FocusReason.MenuBarFocusReason,
+                ):
+                    watched.deselect()
             if watched is self.emotion_edit:
                 from PySide6.QtCore import QTimer
                 QTimer.singleShot(0, self._update_emotion_visibility)
@@ -1032,8 +1045,13 @@ class BlockCard(QFrame):
 
         def _populate(menu: PersistentMenu) -> None:
             dpr = max(1.0, float(self.devicePixelRatioF()))
-            characters = self._characters_provider()
-            for char in characters:
+            all_assets = self._characters_provider()
+            speakers = [c for c in all_assets if c.category == ASSET_CATEGORY_CHARACTER]
+            cur_legacy = None
+            if self.block.character_id and not any(c.id == self.block.character_id for c in speakers):
+                cur_legacy = next((c for c in all_assets if c.id == self.block.character_id), None)
+
+            def _add_char_item(char: CharacterAsset, show_cat: bool = False) -> None:
                 img_path = self._resolve_image_path(char)
                 pm = render_avatar_pixmap(
                     image_path=img_path,
@@ -1044,6 +1062,8 @@ class BlockCard(QFrame):
                     fallback_char=char.name or char.alias or "?",
                 )
                 label = f"{char.name} ({char.alias})" if char.alias else char.name
+                if show_cat:
+                    label = f"{label} [{asset_category_label(char.category)}]"
                 menu.add_item(
                     label,
                     callback=lambda cid=char.id: self.character_change_requested.emit(self.block.id, cid),
@@ -1051,8 +1071,18 @@ class BlockCard(QFrame):
                     checkable=True,
                     checked=(self.block.character_id == char.id),
                 )
-            if characters:
+
+            if speakers:
+                for char in speakers:
+                    _add_char_item(char)
+            else:
+                menu.add_item(tr("block.no_speaking_characters"), enabled=False)
+
+            if cur_legacy is not None:
                 menu.add_separator()
+                _add_char_item(cur_legacy, show_cat=True)
+
+            menu.add_separator()
             menu.add_item(
                 tr("block.unassigned"),
                 callback=lambda: self.character_change_requested.emit(self.block.id, None),
@@ -1141,6 +1171,18 @@ class BlockCard(QFrame):
             self.avatar.set_dimmed(dimmed)
         if self.block.type == "dialogue":
             self.refresh_character_display(refresh_pills=False)
+
+    def clear_text_selection(self) -> None:
+        """Clear any lingering text selection inside this block's inputs."""
+        if self.text_edit is not None:
+            self.text_edit.clear_selection()
+        for le in (self.emotion_edit, self.scene_location_edit, self.scene_time_edit):
+            if le is not None:
+                le.deselect()
+        if self.camera_pill is not None:
+            self.camera_pill.edit.deselect()
+        if self.composition_pill is not None:
+            self.composition_pill.edit.deselect()
 
     def set_speaker_highlighted(self, highlighted: bool) -> None:
         if self._speaker_highlighted == highlighted:

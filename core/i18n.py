@@ -455,8 +455,12 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "win.maximize": "最大化",
         "win.restore": "还原",
         "win.close": "关闭",
-        "popup.mention_title": "选择角色",
-        "popup.mention_empty": "没有匹配的角色",
+        "popup.mention_title": "选择引用素材",
+        "popup.mention_speaker_title": "选择说话角色",
+        "popup.mention_search_placeholder": "搜索名称或简称…",
+        "popup.mention_empty": "没有匹配的素材",
+        "popup.mention_speaker_empty": "暂无「人物」分类素材",
+        "popup.mention_search_empty": "没有找到匹配的素材",
         "popup.command_title": "切换剧本块类型",
         "popup.command_empty": "没有匹配的类型",
         "popup.cmd_hint.body": "纯文本文档流（支持行内 @ 图片引用）",
@@ -481,6 +485,29 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "sidebar.focus_tip": "聚焦高亮该角色台词",
         "sidebar.drag_reorder_tip": "拖动调整角色顺序",
         "sidebar.usage_hint": "双击查看原图 · 右键更多功能",
+        "asset_cat.all": "全部",
+        "asset_cat.character": "人物",
+        "asset_cat.scene": "场景",
+        "sidebar.menu_move_category": "移动到分类",
+        "sidebar.cat_add_and_move": "+ 新建分类并移入…",
+        "sidebar.cat_rename": "重命名分类",
+        "sidebar.cat_delete": "删除分类",
+        "sidebar.cat_all_tip": "查看全部素材",
+        "sidebar.cat_character_tip": "固定分类：人物（仅此分类出现在台词行说话人列表，也可拖素材卡片到此分类）",
+        "sidebar.cat_scene_tip": "固定分类：场景（背景/环境参考，不出现在台词人选，可拖卡片到此分类）",
+        "sidebar.cat_custom_tip": "自定义分类（右键可重命名或删除，拖素材卡片到此可归类）",
+        "sidebar.cat_add_tip": "新建自定义素材分类标签（如：道具、物品、Q版）",
+        "sidebar.cat_add_title": "新建素材分类",
+        "sidebar.cat_add_label": "分类标签名称：",
+        "sidebar.cat_add_placeholder": "如：道具、物品、Q版、特效",
+        "sidebar.cat_duplicate_warn": "分类「{name}」已存在或与内置分类重名，请更换其他名称。",
+        "sidebar.cat_rename_title": "重命名分类",
+        "sidebar.cat_rename_label": "新的分类名称：",
+        "sidebar.cat_delete_title": "删除分类确认",
+        "sidebar.cat_delete_body": "确定删除自定义分类「{name}」吗？",
+        "sidebar.cat_delete_body_with_items": "确定删除自定义分类「{name}」吗？\n该分类下的 {count} 个素材将自动归入「人物」分类（不会删除图片）。",
+        "sidebar.cat_empty": "「{cat}」分类下暂无素材\n可直接拖入/粘贴图片，或将其他卡片拖到上方标签归类",
+        "sidebar.filter_empty": "当前筛选下没有匹配的素材",
         "sidebar.unfocus_tip": "取消聚焦高亮",
         "sidebar.menu_view_image": "查看原图",
         "sidebar.menu_copy_image": "复制原图",
@@ -547,6 +574,7 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "block.composition": "构图",
         "block.scene": "场景",
         "block.unassigned": "未指定角色",
+        "block.no_speaking_characters": "暂无「人物」分类素材",
         "block.placeholder.body": "直接输入正文，任意位置输入 @ 插入图片引用，开头 / 或 、 切类型...",
         "block.placeholder.dialogue": "输入台词，@ 插入引用，Ctrl+Enter 建新块...",
         "block.placeholder.action": "输入画面、环境、动作或氛围描写，@ 可插入引用...",
@@ -591,6 +619,8 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "editor.expand_all_scenes_tip": "展开全部场景卡片",
         "editor.asset_strip_add_tip": "点击导入新素材图片",
         "editor.asset_strip_click_tip": "点击在光标处插入「{name}」行内引用",
+        "editor.asset_strip_click_tip_cat": "「{name}」· {cat} — 点击在光标处插入行内引用",
+        "editor.asset_strip_cat_tip": "按分类筛选顶部快捷素材条",
         "editor.asset_strip_empty": "点击 + 或拖入图片添加素材",
         # Camera preset labels
         "camera.closeup": "特写",
@@ -1546,8 +1576,12 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "win.maximize": "Maximize",
         "win.restore": "Restore",
         "win.close": "Close",
-        "popup.mention_title": "Select Character",
-        "popup.mention_empty": "No matching character",
+        "popup.mention_title": "Insert Reference",
+        "popup.mention_speaker_title": "Choose Speaker",
+        "popup.mention_search_placeholder": "Search name or alias…",
+        "popup.mention_empty": "No matching assets",
+        "popup.mention_speaker_empty": "No assets in Character category",
+        "popup.mention_search_empty": "No assets match your search",
         "popup.command_title": "Switch Block Type",
         "popup.command_empty": "No matching block type",
         "popup.cmd_hint.body": "Clean prose flow with inline @ refs",
@@ -1572,6 +1606,29 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "sidebar.focus_tip": "Highlight this character's lines",
         "sidebar.drag_reorder_tip": "Drag to reorder characters",
         "sidebar.usage_hint": "Double-click to view · Right-click for more",
+        "asset_cat.all": "All",
+        "asset_cat.character": "Characters",
+        "asset_cat.scene": "Scenes",
+        "sidebar.menu_move_category": "Move to Category",
+        "sidebar.cat_add_and_move": "+ New Category & Move…",
+        "sidebar.cat_rename": "Rename Category",
+        "sidebar.cat_delete": "Delete Category",
+        "sidebar.cat_all_tip": "Show all assets",
+        "sidebar.cat_character_tip": "Built-in: Characters (only this category appears in Dialogue speaker pickers; drag cards here to assign)",
+        "sidebar.cat_scene_tip": "Built-in: Scenes (backgrounds & environments, excluded from Dialogue speakers; drag cards here to assign)",
+        "sidebar.cat_custom_tip": "Custom category (right-click to rename or delete; drag cards here to assign)",
+        "sidebar.cat_add_tip": "Create a custom asset category tag (e.g. Props, Items, Chibi)",
+        "sidebar.cat_add_title": "New Asset Category",
+        "sidebar.cat_add_label": "Category tag name:",
+        "sidebar.cat_add_placeholder": "e.g. Props, Items, Chibi, FX",
+        "sidebar.cat_duplicate_warn": "Category \"{name}\" already exists or conflicts with a built-in category.",
+        "sidebar.cat_rename_title": "Rename Category",
+        "sidebar.cat_rename_label": "New category name:",
+        "sidebar.cat_delete_title": "Delete Category",
+        "sidebar.cat_delete_body": "Delete custom category \"{name}\"?",
+        "sidebar.cat_delete_body_with_items": "Delete custom category \"{name}\"?\nIts {count} asset(s) will be moved to \"Characters\" (no images will be deleted).",
+        "sidebar.cat_empty": "No assets in \"{cat}\" yet.\nDrop or paste images here, or drag any card onto this tag.",
+        "sidebar.filter_empty": "No assets match the current filter",
         "sidebar.unfocus_tip": "Clear character highlight",
         "sidebar.menu_view_image": "View Original Image",
         "sidebar.menu_copy_image": "Copy Original Image",
@@ -1638,6 +1695,7 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "block.composition": "Composition",
         "block.scene": "Scene",
         "block.unassigned": "Unassigned",
+        "block.no_speaking_characters": "No \"Characters\" assets yet",
         "block.placeholder.body": "Write text, type @ anywhere for image ref, or / at start to switch...",
         "block.placeholder.dialogue": "Write dialogue, @ for ref, Ctrl+Enter for next block...",
         "block.placeholder.action": "Describe visuals, environment, action, or mood (@ for ref)...",
@@ -1682,6 +1740,8 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "editor.expand_all_scenes_tip": "Expand all scene cards",
         "editor.asset_strip_add_tip": "Import new image asset",
         "editor.asset_strip_click_tip": "Click to insert \"{name}\" inline reference",
+        "editor.asset_strip_click_tip_cat": "\"{name}\" · {cat} — Click to insert inline reference",
+        "editor.asset_strip_cat_tip": "Filter quick asset strip by category",
         "editor.asset_strip_empty": "Click + or drop images to add assets",
         # Camera preset labels
         "camera.closeup": "Close-Up",
@@ -2637,8 +2697,12 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "win.maximize": "最大化",
         "win.restore": "元に戻す",
         "win.close": "閉じる",
-        "popup.mention_title": "キャラクターを選択",
-        "popup.mention_empty": "該当するキャラクターがありません",
+        "popup.mention_title": "引用素材を選択",
+        "popup.mention_speaker_title": "発言キャラを選択",
+        "popup.mention_search_placeholder": "名前や略称で検索…",
+        "popup.mention_empty": "該当する素材がありません",
+        "popup.mention_speaker_empty": "「人物」カテゴリの素材がありません",
+        "popup.mention_search_empty": "検索条件に一致する素材がありません",
         "popup.command_title": "ブロック種別を切り替え",
         "popup.command_empty": "該当する種別がありません",
         "popup.cmd_hint.body": "プレーンテキスト本文（@で画像引用可）",
@@ -2663,6 +2727,29 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "sidebar.focus_tip": "このキャラのセリフを強調表示",
         "sidebar.drag_reorder_tip": "ドラッグで順番を入れ替え",
         "sidebar.usage_hint": "ダブルクリックで原画 · 右クリックでメニュー",
+        "asset_cat.all": "すべて",
+        "asset_cat.character": "人物",
+        "asset_cat.scene": "シーン",
+        "sidebar.menu_move_category": "カテゴリへ移動",
+        "sidebar.cat_add_and_move": "+ 新規カテゴリを作成して移動…",
+        "sidebar.cat_rename": "カテゴリ名を変更",
+        "sidebar.cat_delete": "カテゴリを削除",
+        "sidebar.cat_all_tip": "すべての素材を表示",
+        "sidebar.cat_character_tip": "固定カテゴリ：人物（セリフ発言者一覧にはこのカテゴリのみ表示／カードをドロップして分類可）",
+        "sidebar.cat_scene_tip": "固定カテゴリ：シーン（背景・場所参考、セリフ一覧には表示されません／ドロップして分類可）",
+        "sidebar.cat_custom_tip": "カスタムカテゴリ（右クリックで名前変更・削除／カードをドロップして分類可）",
+        "sidebar.cat_add_tip": "新しい素材カテゴリを追加（例：小物、アイテム、SD）",
+        "sidebar.cat_add_title": "新規素材カテゴリ",
+        "sidebar.cat_add_label": "カテゴリ名：",
+        "sidebar.cat_add_placeholder": "例：小物、アイテム、SD、エフェクト",
+        "sidebar.cat_duplicate_warn": "カテゴリ「{name}」は既に存在するか、固定カテゴリと重複しています。",
+        "sidebar.cat_rename_title": "カテゴリ名の変更",
+        "sidebar.cat_rename_label": "新しいカテゴリ名：",
+        "sidebar.cat_delete_title": "カテゴリ削除の確認",
+        "sidebar.cat_delete_body": "カスタムカテゴリ「{name}」を削除しますか？",
+        "sidebar.cat_delete_body_with_items": "カスタムカテゴリ「{name}」を削除しますか？\n含まれる {count} 件の素材は「人物」カテゴリへ移動されます（画像は削除されません）。",
+        "sidebar.cat_empty": "「{cat}」にはまだ素材がありません。\n画像をドロップ・貼付するか、他カードをこのタグへドラッグしてください。",
+        "sidebar.filter_empty": "条件に一致する素材がありません",
         "sidebar.unfocus_tip": "フォーカス強調を解除",
         "sidebar.menu_view_image": "原画を表示",
         "sidebar.menu_copy_image": "原画をコピー",
@@ -2729,6 +2816,7 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "block.composition": "構図",
         "block.scene": "シーン",
         "block.unassigned": "未設定",
+        "block.no_speaking_characters": "「人物」カテゴリの素材がありません",
         "block.placeholder.body": "本文を入力、任意の位置で @ で画像引用、先頭 / または 、 で種別変更...",
         "block.placeholder.dialogue": "セリフを入力、@ で引用、Ctrl+Enter で下に行を追加...",
         "block.placeholder.action": "動作・環境・雰囲気の描写を入力、@ で引用挿入...",
@@ -2773,6 +2861,8 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "editor.expand_all_scenes_tip": "すべてのシーンカードを展開",
         "editor.asset_strip_add_tip": "新しい素材画像を追加",
         "editor.asset_strip_click_tip": "クリックして「{name}」の引用を挿入",
+        "editor.asset_strip_click_tip_cat": "「{name}」· {cat} — クリックで引用を挿入",
+        "editor.asset_strip_cat_tip": "カテゴリ別にクイック素材バーを絞り込み",
         "editor.asset_strip_empty": "+ をクリックまたは画像をドロップして追加",
         # Camera preset labels
         "camera.closeup": "クローズアップ",
@@ -3465,3 +3555,26 @@ def resolve_composition_tag_input(text: str) -> str:
             if cleaned_lower == preset_label.lower():
                 return key
     return cleaned
+
+
+def asset_category_label(category: str) -> str:
+    """Return localized display name for built-in asset categories or custom tag verbatim."""
+    if category == "all":
+        return tr("asset_cat.all")
+    if category == "character":
+        return tr("asset_cat.character")
+    if category == "scene":
+        return tr("asset_cat.scene")
+    return str(category or "").strip() or tr("asset_cat.character")
+
+
+def reserved_asset_category_labels() -> set[str]:
+    """Return localized names of built-in categories across all languages to prevent duplicates."""
+    out: set[str] = {"all", "character", "scene"}
+    for lang in SUPPORTED_LANGUAGES:
+        tbl = TRANSLATIONS.get(lang, {})
+        for k in ("asset_cat.all", "asset_cat.character", "asset_cat.scene"):
+            v = tbl.get(k, "")
+            if v:
+                out.add(v.strip().lower())
+    return out

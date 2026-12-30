@@ -33,8 +33,8 @@ from PySide6.QtWidgets import (
 from core.ai_context import ImageCandidates
 from core.ai_sessions import ChatSession
 from core.ai_skills import AISkill
-from core.i18n import i18n, tr
-from core.models import CharacterAsset
+from core.i18n import asset_category_label, i18n, tr
+from core.models import BUILTIN_ASSET_CATEGORIES, CharacterAsset
 from ui.icons import get_icon
 from ui.theme import get_character_color, theme_manager
 from ui.widgets.avatar_label import render_avatar_pixmap
@@ -537,22 +537,36 @@ class _RefImagePickerOverlay(PersistentOverlay):
             no_ch.setStyleSheet(f"color: {p.text_muted}; font-size: 11px; padding: 6px 8px;")
             self._lay.addWidget(no_ch)
         else:
-            for ch, src in candidates.all_chars:
-                rk = f"char:{ch.id}"
-                title = ch.name or ch.alias or ch.id
-                sub = ch.alias.strip()
-                row = _RefCandidateRow(
-                    rk,
-                    title=title,
-                    subtitle=sub,
-                    avatar_path=resolve_char_thumb(ch) or src,
-                    fallback_color=get_character_color(ch.color_key),
-                    is_comp=False,
-                    selected_index=selected_pos.get(rk, 0),
-                    parent=self._host,
-                )
-                row.clicked.connect(self.ref_toggled.emit)
-                self._lay.addWidget(row)
+            grouped: Dict[str, List[tuple]] = {}
+            for pair in candidates.all_chars:
+                grouped.setdefault(pair[0].category, []).append(pair)
+            ordered_cats = [c for c in BUILTIN_ASSET_CATEGORIES if c in grouped] + [
+                c for c in grouped.keys() if c not in BUILTIN_ASSET_CATEGORIES
+            ]
+            show_groups = len(ordered_cats) > 1
+            for cat in ordered_cats:
+                if show_groups:
+                    cat_hdr = QLabel(f"{asset_category_label(cat)} ({len(grouped[cat])})", self._host)
+                    cat_hdr.setStyleSheet(
+                        f"color: {p.text_muted}; font-size: 10.5px; font-weight: 700; padding: 4px 6px 1px 6px;"
+                    )
+                    self._lay.addWidget(cat_hdr)
+                for ch, src in grouped[cat]:
+                    rk = f"char:{ch.id}"
+                    title = ch.name or ch.alias or ch.id
+                    sub = ch.alias.strip()
+                    row = _RefCandidateRow(
+                        rk,
+                        title=title,
+                        subtitle=sub,
+                        avatar_path=resolve_char_thumb(ch) or src,
+                        fallback_color=get_character_color(ch.color_key),
+                        is_comp=False,
+                        selected_index=selected_pos.get(rk, 0),
+                        parent=self._host,
+                    )
+                    row.clicked.connect(self.ref_toggled.emit)
+                    self._lay.addWidget(row)
 
         # Optional Composition blueprints section (ONLY shown if project has any)
         if candidates.comp_blocks:

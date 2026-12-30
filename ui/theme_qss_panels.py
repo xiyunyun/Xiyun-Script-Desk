@@ -700,6 +700,70 @@ def build_panels_qss(
         font-size: {sf(10, 8.5)};
         font-weight: 600;
     }}
+    #CharCatBadge {{
+        background-color: {p.surface_hover};
+        color: {p.text_secondary};
+        border: 1px solid {p.divider};
+        border-radius: {s(4, 3)}px;
+        padding: 0px {s(5, 3)}px;
+        font-size: {sf(9.5, 8.5)};
+        font-weight: 600;
+    }}
+    #CharCatBadge[kind="character"] {{
+        background-color: {p.accent_soft};
+        color: {p.accent};
+        border-color: transparent;
+    }}
+    #CharCatBadge[kind="scene"] {{
+        background-color: {p.comp_bg};
+        color: {p.comp_tag_text};
+        border-color: {p.comp_border};
+    }}
+    QToolButton#SidebarCatChip {{
+        background-color: {p.surface_bg};
+        color: {p.text_secondary};
+        border: 1px solid {p.divider};
+        border-radius: {s(9, 6)}px;
+        padding: {s(2, 1)}px {s(7, 5)}px;
+        font-size: {sf(10.5)};
+        font-weight: 600;
+    }}
+    QToolButton#SidebarCatChip:hover {{
+        border-color: {p.accent};
+        color: {p.accent};
+        background-color: {p.accent_soft};
+    }}
+    QToolButton#SidebarCatChip:checked {{
+        background-color: {p.accent};
+        border-color: {p.accent};
+        color: #FFFFFF;
+        font-weight: 700;
+    }}
+    QToolButton#SidebarCatChip[dropTarget="true"] {{
+        background-color: {p.drop_bg};
+        border: 1.5px dashed {p.accent};
+        color: {p.accent};
+        font-weight: 700;
+    }}
+    QToolButton#SidebarCatAddBtn {{
+        background-color: transparent;
+        color: {p.text_muted};
+        border: 1px dashed {p.divider};
+        border-radius: {s(9, 6)}px;
+        padding: {s(1, 1)}px {s(7, 5)}px;
+        font-size: {sf(11)};
+        font-weight: 700;
+    }}
+    QToolButton#SidebarCatAddBtn:hover {{
+        border-color: {p.accent};
+        color: {p.accent};
+        background-color: {p.accent_soft};
+    }}
+    #SidebarCatEmpty {{
+        color: {p.text_muted};
+        font-size: {sf(11.5)};
+        padding: {s(18, 12)}px {s(10, 6)}px;
+    }}
 
     /* Floating Scene Group Card (elevates S01/S02/S03 hierarchy) */
     #SceneGroupCard {{

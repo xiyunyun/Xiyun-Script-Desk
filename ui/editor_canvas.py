@@ -124,6 +124,7 @@ class EditorCanvas(QWidget):
 
         self.mention_popup = CharacterMentionPopup(self)
         self.mention_popup.character_selected.connect(self._apply_mention_character)
+        self.mention_popup.dismiss_requested.connect(self._on_mention_popup_dismissed)
         self.command_popup = BlockTypePopup(self)
         self.command_popup.type_selected.connect(self._apply_command_type)
 
@@ -485,6 +486,14 @@ class EditorCanvas(QWidget):
             return True
         return False
 
+    def _on_mention_popup_dismissed(self) -> None:
+        block_id = self._popup_block_id
+        self.hide_popups()
+        if block_id and block_id in self._cards_by_id:
+            card = self._cards_by_id[block_id]
+            if card.text_edit is not None:
+                card.text_edit.setFocus(Qt.FocusReason.OtherFocusReason)
+
     def _evaluate_text_triggers(self, block_id: str) -> None:
         if self._suppress_triggers or self._project is None:
             return
@@ -514,7 +523,7 @@ class EditorCanvas(QWidget):
             self.command_popup.show_at_rect(card.text_edit.cursor_global_rect())
             return
 
-        # 2. Anywhere in line: @ or full-width ＠ -> character inline pill (or speaker on empty dialogue)
+        # 2. Anywhere in line: @ or full-width ＠ -> asset inline pill (or speaker on empty dialogue)
         line_start = before.rfind("\n") + 1
         line_before = before[line_start:]
         at_idx = max(line_before.rfind("@"), line_before.rfind("＠"))
@@ -526,13 +535,25 @@ class EditorCanvas(QWidget):
                 and "\t" not in query
                 and len(query) <= 24
             ):
+                was_open = self.mention_popup.isVisible() and self._popup_block_id == block_id
+                full_len = max(0, card.text_edit.document().characterCount() - 1)
+                is_empty_dialogue_start = (
+                    card.block.type == "dialogue"
+                    and (line_start + at_idx) == 0
+                    and cursor_pos == full_len
+                )
                 self._popup_block_id = block_id
                 self._popup_mode = "mention"
                 self._popup_trigger_start = line_start + at_idx
                 self._popup_trigger_end = cursor_pos
                 self.command_popup.hide()
                 self.mention_popup.update_items(
-                    self._project.characters, query, self._resolve_image_path
+                    self._project.characters,
+                    query,
+                    self._resolve_image_path,
+                    categories=self._project.all_asset_categories(),
+                    characters_only=is_empty_dialogue_start,
+                    reset_category=(not was_open),
                 )
                 self.mention_popup.show_at_rect(card.text_edit.cursor_global_rect())
                 return
@@ -680,6 +701,8 @@ class EditorCanvas(QWidget):
     def clear_editing_focus(self) -> None:
         """Exit editing mode: dismiss popups, blur active input, and clear block selection."""
         self.hide_popups()
+        if self._active_block_id and self._active_block_id in self._cards_by_id:
+            self._cards_by_id[self._active_block_id].clear_text_selection()
         fw = QApplication.focusWidget()
         if fw is not None and (fw is self or self.isAncestorOf(fw)):
             fw.clearFocus()
@@ -703,8 +726,10 @@ class EditorCanvas(QWidget):
                 anchor_id = self._active_block_id
                 if block_type == "dialogue" and self._project.characters:
                     default_char_id = self._pick_next_dialogue_character(active_idx)
-        if block_type == "dialogue" and default_char_id is None and self._project and self._project.characters:
-            default_char_id = self._project.characters[0].id
+        if block_type == "dialogue" and default_char_id is None and self._project:
+            speakers = self._project.speaking_characters()
+            if speakers:
+                default_char_id = speakers[0].id
         self.add_block(
             block_type=block_type,  # type: ignore[arg-type]
             character_id=default_char_id,
@@ -752,9 +777,11 @@ class EditorCanvas(QWidget):
         )
 
     def _pick_next_dialogue_character(self, current_idx: int) -> Optional[str]:
-        if self._project is None or not self._project.characters:
+        if self._project is None:
             return None
-        chars = self._project.characters
+        chars = self._project.speaking_characters()
+        if not chars:
+            return None
         char_ids = [c.id for c in chars]
         cur_block = self._project.blocks[current_idx] if 0 <= current_idx < len(self._project.blocks) else None
         cur_speaker = cur_block.character_id if cur_block and cur_block.type == "dialogue" else None
@@ -1161,7 +1188,10 @@ class EditorCanvas(QWidget):
         self._suppress_triggers = True
         self._flow_container.setUpdatesEnabled(False)
         try:
-            self._asset_strip.set_characters(project.characters)
+            self._asset_strip.set_characters(
+                project.characters,
+                categories=project.all_asset_categories(),
+            )
             self._clear_cards()
             scene_num = 0
             for block in project.blocks:
@@ -1796,8 +1826,10 @@ class EditorCanvas(QWidget):
         self.hide_popups()
 
         block.type = new_type  # type: ignore[assignment]
-        if new_type == "dialogue" and not block.character_id and self._project.characters:
-            block.character_id = self._project.characters[0].id
+        if new_type == "dialogue" and not block.character_id:
+            speakers = self._project.speaking_characters()
+            if speakers:
+                block.character_id = speakers[0].id
 
         old_card = self._cards[idx]
         old_card.dispose()
@@ -2141,7 +2173,10 @@ class EditorCanvas(QWidget):
 
     def refresh_character_bindings(self) -> None:
         if self._project is not None:
-            self._asset_strip.set_characters(self._project.characters)
+            self._asset_strip.set_characters(
+                self._project.characters,
+                categories=self._project.all_asset_categories(),
+            )
             if hasattr(self, "_find_bar"):
                 self._find_bar.set_characters(self._project.characters, self._resolve_image_path)
         for card in self._cards:
@@ -2160,7 +2195,9 @@ class EditorCanvas(QWidget):
             return
         self.hide_popups()
         if self._active_block_id and self._active_block_id in self._cards_by_id:
-            self._cards_by_id[self._active_block_id].set_active(False)
+            old_card = self._cards_by_id[self._active_block_id]
+            old_card.clear_text_selection()
+            old_card.set_active(False)
         self._active_block_id = block_id
         if block_id and block_id in self._cards_by_id:
             self._cards_by_id[block_id].set_active(True)

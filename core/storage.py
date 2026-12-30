@@ -23,7 +23,13 @@ from core.agent_bridge import (
     serialize_project_to_mirror_md,
 )
 from core.config import atomic_write_json
-from core.models import SUPPORTED_IMAGE_EXTS, CharacterAsset, ScriptProject
+from core.models import (
+    ASSET_CATEGORY_CHARACTER,
+    SUPPORTED_IMAGE_EXTS,
+    CharacterAsset,
+    ScriptProject,
+    normalize_asset_category,
+)
 from core.paths import ensure_storage_layout, is_dir_writable, is_same_or_subpath
 
 # Keep in sync with ui/theme.py CHARACTER_COLORS order
@@ -905,6 +911,7 @@ class StorageManager:
             characters=[c.clone() for c in source.characters],
             blocks=[b.clone() for b in source.blocks] if include_script_blocks else [],
             updated_at=time.time(),
+            asset_categories=list(source.asset_categories),
         )
         self.save_project(new_proj)
         return new_proj
@@ -933,6 +940,7 @@ class StorageManager:
         project: ScriptProject,
         source_path: str | Path,
         existing_character: Optional[CharacterAsset] = None,
+        category: str = ASSET_CATEGORY_CHARACTER,
     ) -> CharacterAsset:
         """Validate and Copy-on-Import an image into project/assets/.
 
@@ -973,6 +981,7 @@ class StorageManager:
             color_key=color_key,
             alias="",
             source_image_rel_path=rel_path,
+            category=normalize_asset_category(category),
         )
         project.characters.append(char)
         return char

@@ -77,8 +77,8 @@ from core.composition_presets import (
     CustomCompositionPreset,
     apply_preset_preserving_cast,
 )
-from core.i18n import i18n, tr
-from core.models import CharacterAsset, ScriptBlock, ScriptProject
+from core.i18n import asset_category_label, i18n, tr
+from core.models import ASSET_CATEGORY_SCENE, CharacterAsset, ScriptBlock, ScriptProject
 from ui.icons import get_icon
 from ui.theme import get_character_color, theme_manager
 from ui.widgets.composition_blocking_map import BlockingMapWidget
@@ -1976,6 +1976,24 @@ class CompositionDeskWindow(QWidget):
         chars = list(self._project.characters)
         from ui.widgets.avatar_label import render_avatar_pixmap
 
+        def _add_backdrop_item(menu: PersistentMenu, ch: CharacterAsset, dpr: float) -> None:
+            pm = render_avatar_pixmap(
+                self._resolve_image_path(ch),
+                size=18,
+                radius=5,
+                dpr=dpr,
+                fallback_color=get_character_color(ch.color_key),
+                fallback_char=ch.name or ch.alias or "?",
+            )
+            lbl = f"{ch.name} ({ch.alias})" if ch.alias else ch.name
+            menu.add_item(
+                lbl,
+                callback=lambda cid=ch.id: self._set_backdrop_char(cid),
+                icon=QIcon(pm),
+                checkable=True,
+                checked=(cur_cid == ch.id),
+            )
+
         def _populate(menu: PersistentMenu) -> None:
             dpr = max(1.0, float(self.devicePixelRatioF()))
             menu.add_item(
@@ -1985,25 +2003,30 @@ class CompositionDeskWindow(QWidget):
                 checkable=True,
                 checked=(cur_cid is None),
             )
-            if chars:
+            scenes = [c for c in chars if c.category == ASSET_CATEGORY_SCENE]
+            others_by_cat: Dict[str, List[CharacterAsset]] = {}
+            for c in chars:
+                if c.category != ASSET_CATEGORY_SCENE:
+                    others_by_cat.setdefault(c.category, []).append(c)
+
+            if scenes:
                 menu.add_separator()
-            for ch in chars:
-                pm = render_avatar_pixmap(
-                    self._resolve_image_path(ch),
-                    size=18,
-                    radius=5,
-                    dpr=dpr,
-                    fallback_color=get_character_color(ch.color_key),
-                    fallback_char=ch.name or ch.alias or "?",
-                )
-                lbl = f"{ch.name} ({ch.alias})" if ch.alias else ch.name
-                menu.add_item(
-                    lbl,
-                    callback=lambda cid=ch.id: self._set_backdrop_char(cid),
-                    icon=QIcon(pm),
-                    checkable=True,
-                    checked=(cur_cid == ch.id),
-                )
+                for ch in scenes:
+                    _add_backdrop_item(menu, ch, dpr)
+            if others_by_cat:
+                menu.add_separator()
+                if not scenes and len(others_by_cat) == 1:
+                    only_items = next(iter(others_by_cat.values()))
+                    for ch in only_items:
+                        _add_backdrop_item(menu, ch, dpr)
+                else:
+                    for cat, items in others_by_cat.items():
+                        sub = menu.add_submenu(
+                            f"{asset_category_label(cat)} ({len(items)})",
+                            icon=get_icon("folder", theme_manager.palette.text_secondary, 13, self),
+                        )
+                        for ch in items:
+                            _add_backdrop_item(sub, ch, dpr)
 
         PersistentMenu.toggle_for(self._backdrop_btn, _populate, prefer_above=False, min_width=210)
 

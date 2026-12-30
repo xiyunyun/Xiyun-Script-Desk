@@ -32,9 +32,69 @@ class ChangelogEntry:
 
 _RAW_CHANGELOG: Tuple[Dict[str, object], ...] = (
     {
+        "version": "1.9.4",
+        "date": "2026-12-30",
+        "is_latest": True,
+        "headline": {
+            "zh": "素材库分类标签（人物/场景+自定义）、台词行仅限人物说话、@ 引用搜索与分类筛选，及修复文字选区堆积",
+            "en": "Asset Category Tags (Characters/Scenes + Custom), Character-Only Dialogue Speakers, Searchable @ Mention Popup & Selection Fix",
+            "ja": "素材カテゴリ分類（人物/シーン＋カスタム）、セリフ発言者を人物のみに限定、＠引用の検索・分類タブ、選択ハイライト残存修正",
+        },
+        "groups": (
+            (
+                "added",
+                {
+                    "zh": (
+                        "左侧素材库新增分类标签体系：内置固定「人物」与「场景」两个分类，并支持点击「+」自由创建、重命名与删除自定义分类（如道具、物品、Q版）；支持直接把素材卡片拖到分类标签上归类、右键「移动到分类」子菜单，以及在对应分类下导入/粘贴/拖入图片自动归入该分类（全程支持单步撤回）",
+                        "@ 行内引用浮层升级为「内置搜索框 + 分类标签切换」：既可在正文继续输入 @关键词 实时过滤，也可直接点进弹窗搜索框按名称/简称/分类搜素材或一键切换分类标签（空白台词行首输入 @ 选说话人时自动仅显示「人物」）",
+                        "画布顶部快捷素材条多分类时自动提供紧凑分类筛选下拉，AI 助手参考图选择器按分类分组展示，构图台人物绑定置顶「人物」/底图选择置顶「场景」并将其他分类收入二级子菜单",
+                    ),
+                    "en": (
+                        "Added an asset category system to the left sidebar with built-in \"Characters\" and \"Scenes\" tags plus unlimited user-defined custom tags (e.g. Props, Items, Chibi): drag cards directly onto category tags, use the right-click Move to Category submenu, or import/paste/drop straight into the active category (with full 1-step Undo)",
+                        "Upgraded the @ inline mention popup with a built-in search input and category filter tabs (All / Characters / Scenes / Custom), supporting both zero-click @keyword typing and mouse search/filtering (and automatically limiting to Characters when picking a speaker on an empty dialogue line)",
+                        "Integrated categories across all pickers: compact category filter dropdown on the top quick-asset strip, grouped categories in the AI Assistant reference picker, and prioritized Characters/Scenes with clean submenus in the Composition Desk",
+                    ),
+                    "ja": (
+                        "左サイドバーに素材カテゴリ機能を追加：固定の「人物」「シーン」に加え、「+」からカスタムカテゴリ（小物・アイテム・SD など）を自由に作成・名前変更・削除可能。タグへのドラッグ＆ドロップ分類、右クリック「カテゴリへ移動」、選択中カテゴリへの自動取り込みに対応（Ctrl+Z で 1 手戻し可能）",
+                        "@ 参照ポップアップに検索欄とカテゴリ切替タブを追加：本文でそのまま @キーワード 入力しても、ポップアップ内から検索・タブ絞り込みしてもすばやく挿入でき、空のセリフ行頭では自動で「人物」のみ表示します",
+                        "上部クイック素材バーのカテゴリ絞り込み、AI アシスタント参照画像のカテゴリ別表示、構図デスクの人物／背景メニュー最適化を全箇所で統一しました",
+                    ),
+                },
+            ),
+            (
+                "improved",
+                {
+                    "zh": (
+                        "台词行说话人下拉列表与新增/自动交替说话人严格限制仅显示「人物」分类，背景与道具素材不再混入说话人名单（旧剧本中若已有绑定仍会兜底保留并标注分类，方便切换）",
+                    ),
+                    "en": (
+                        "Restricted dialogue speaker dropdowns, default speakers, and auto-alternating speakers strictly to the \"Characters\" category so scene backgrounds and props never clutter dialogue lists (legacy assignments remain safely visible with a category tag until reassigned)",
+                    ),
+                    "ja": (
+                        "セリフ行の発言者一覧と自動交互切替を「人物」カテゴリのみに限定し、背景や小物が発言者候補に混ざらないように改善しました（既存台本で別カテゴリが設定されている場合も安全に表示されます）",
+                    ),
+                },
+            ),
+            (
+                "fixed",
+                {
+                    "zh": (
+                        "修复在台词或正文块中使用 Ctrl+A 全选或拖拽选中文字后，切换到其他块时蓝色选中高亮不会消失反而逐行堆积的问题（同时保留右键弹出菜单时的选区，不影响右键复制）",
+                    ),
+                    "en": (
+                        "Fixed text selections (Ctrl+A or drag-select) remaining highlighted and piling up across multiple blocks when switching lines or copying dialogue, while preserving active selections during right-click context menus",
+                    ),
+                    "ja": (
+                        "Ctrl+A 全選択やドラッグ選択した青いハイライトが別ブロックへ移動しても消えず積み重なってしまう不具合を修正しました（右クリックメニュー表示中の選択は維持されます）",
+                    ),
+                },
+            ),
+        ),
+    },
+    {
         "version": "1.9.3",
         "date": "2026-12-29",
-        "is_latest": True,
+        "is_latest": False,
         "headline": {
             "zh": "独立左右分栏「剧本工程管理」窗口、构图台底图叠加与纯净底图、电影一键反打/运镜预览与 UI 细节打磨",
             "en": "Master-Detail Project Manager Window, Composition Backdrop & Clean Mode, Reverse Shot / Live Motion Preview & UI Polish",
