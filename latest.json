@@ -1,10 +1,10 @@
 {
-  "version": "1.9.4",
-  "tagName": "v1.9.4",
-  "name": "XiyunScriptDesk v1.9.4",
-  "publishedAt": "2026-12-30T03:07:12.273550Z",
-  "htmlUrl": "https://github.com/xiyunyun/Xiyun-Script-Desk/releases/tag/v1.9.4",
-  "notes": "### 更新亮点 / Highlights\n\n**简体中文**\n- **修复文字选择高亮堆积不消失问题**：解决在剧本块中按 `Ctrl+A` 全选或拖拽选中文字后，切到其他行继续复制时蓝底高亮持续残留、逐行堆积的问题；切换块、失焦或点空白退焦后自动清除残留选区，同时完整保留右键弹出菜单时的选区，不影响右键复制与查找高亮。\n- **左侧素材库新增分类标签体系（固定「人物 / 场景」+ 用户自定义分类）**：\n  - 搜索框下方新增可自动换行的分类标签条：`全部`、`人物`（固定）、`场景`（固定）、用户自定义标签（如 `道具`、`物品`、`Q版`）与 `+` 新建按钮（自定义标签右键支持重命名与删除，删除时素材安全归入 `人物`，不删除图片，全程支持 `Ctrl+Z` 单步撤销）。\n  - 支持 3 种高效归类方式：① 在指定分类下导入/粘贴/拖入的图片直接归入该分类；② **直接把素材卡片拖到上方分类标签上**一键归类；③ 卡片右键菜单新增 **移动到分类 ›** 子菜单（含 `+ 新建分类并移入…`）。\n  - 在 `全部` 视图中自动以浅蓝/青绿/暖灰色标区分不同分类；旧剧本素材默认无损归入 `人物`。\n- **台词行严格仅显示「人物」分类**：台词行说话人下拉菜单、新增台词默认说话人及自动交替说话人均严格限制为「人物」分类，场景和道具素材不再混入说话人名单（旧剧本中若已有绑定仍会兜底显示并标出分类，方便一键改回）。\n- **`@` 行内引用浮层新增内置搜索框 + 分类标签切换**：\n  - 既支持在正文里继续输入 `@关键词` 无感实时过滤，也支持点击弹窗内搜索框按名称/简称/分类搜索或一键切换分类标签（`全部 / 人物 / 场景 / 自定义`），`↑ / ↓ / Enter / Esc` 全键盘直达；空白台词行首输入 `@` 选说话人时自动仅显示 `人物`。\n- **全软件引用入口同步分类优化**：画布顶部快捷素材条多分类时自动提供紧凑分类筛选下拉；构图台人物绑定置顶「人物」、底图选择置顶「场景」并将其他分类收入二级子菜单；AI 助手参考图选择器按分类分组展示；查找替换角色模式为非人物素材标注 `[分类]`。\n\n**English**\n- **Fixed Lingering Text Selections Across Blocks**: Resolved `Ctrl+A` / drag-select highlights piling up across multiple blocks when copying lines; selections now clear automatically on block switch, blur, and focus exit while preserving selections for right-click context menu Copy.\n- **Asset Category Tags (Built-in Characters & Scenes + Custom Tags)**: Added a wrapping category bar (`All / Characters / Scenes / Custom +`) to the left sidebar with drag-card-onto-tag categorization, right-click **Move to Category ›** submenu, custom tag rename/delete (with 1-step `Ctrl+Z` Undo), smart import into the active category tab, and color-coded category badges.\n- **Character-Only Dialogue Speakers**: Restricted dialogue speaker dropdowns, default speakers, and auto-alternating speakers strictly to the `Characters` category so scenes and props never pollute dialogue lists.\n- **Searchable `@` Mention Popup with Category Tabs**: Upgraded the `@` inline mention popup with a built-in search input and category filter tabs (`All / Characters / Scenes / Custom`), supporting both zero-click `@keyword` typing and mouse search/filtering.\n- **Category-Aware Pickers Everywhere**: Added a compact category filter to the top quick-asset strip, grouped AI Assistant reference image candidates by category, and organized Composition Desk actor/backdrop pickers with prioritized categories and clean submenus.\n\n### 安装包说明 / Assets\n- **`XiyunScriptDesk-v1.9.4-win64-setup.exe`** — Windows 64 位安装版（免管理员权限，显示中文名「熙云剧本台」，卸载保留 `ScriptData/`）\n- **`XiyunScriptDesk-v1.9.4-win64-portable.zip`** — Windows 64 位绿色便携版（解压即用，零注册表，支持一键自动升级）",
+  "version": "1.9.5",
+  "tagName": "v1.9.5",
+  "name": "XiyunScriptDesk v1.9.5",
+  "publishedAt": "2026-12-31T04:29:33.432733Z",
+  "htmlUrl": "https://github.com/xiyunyun/Xiyun-Script-Desk/releases/tag/v1.9.5",
+  "notes": "### 更新亮点 / Highlights\n\n**简体中文**\n- **左侧剧本列表重构为紧凑封面卡（`Ctrl+O`）**：去掉原本拥挤的 3 行正文墙、5 个迷你头像与 `+N`，改为左侧圆角代表图（取首张有效参考图；无图时按项目 ID 稳定分配柔和莫兰迪色首字方块）+ 右侧单行标题、时间与精简统计（含参考图数），单卡高度压缩至约一半，一屏可轻松浏览更多剧本。\n- **彻底修复列表与场景预览文字裁切**：移除卡片摘要与右侧场景预览的硬编码高度限制（此前在 `ui_scale > 1.0` 下容易横切半行字且无省略号），改为随窗口宽度动态省略并支持悬停查看完整文本；同时统一将工程管理弹窗字号取整为整数 `px`，显示更清晰。\n- **支持剧本「置顶」与「可选一句话简介」**：\n  - 在卡片右键菜单或右侧详情元信息栏点击「置顶」，置顶剧本在所有排序模式下稳定排在顶部，并在卡片标题前显示图钉标识。\n  - 右侧标题下方新增可编辑的一句话简介输入框，回车或失焦自动保存并实时同步到左侧卡片与搜索；更新置顶与简介不会改动 `updated_at` 更新时间。\n- **摘要与场景概览自动去噪**：统一摘要生成逻辑，自动清理 Markdown 反引号/加粗符号及制作备注类括号标注（如参考背景标签、提示词目录、动作迁移状态、音频参考尾缀），同时保留正常表演提示括号，并同步应用于右侧场景结构概览。\n- **打开即定位当前剧本**：进入工程管理或刷新后自动将当前选中剧本滚入可视区域，并适当加宽右侧详情面板。\n\n**English**\n- **Compact Cover-Led Project Manager Cards (`Ctrl+O`)**: Replaced tall 3-line text walls and tiny avatar strips with sleek ~75px cover cards featuring a `48×48` rounded cover thumbnail (first valid reference image, or deterministic Morandi-colored initial tile), single-line dynamically elided title with badges and timestamp, optional one-line summary, and concise stats including image count—fitting nearly twice as many scripts per screen.\n- **Fixed Clipped Text & Crisp Scaled Typography**: Removed hardcoded `setMaximumHeight` caps on card snippets and scene outline excerpts (which sliced lines vertically at `ui_scale > 1.0`), replacing them with dynamic width-aware ellipsis and full-text tooltips. Rounded Project Manager QSS font sizes to exact integer `px` values for sharper Windows rendering.\n- **Project Pinning & Optional One-Line Summaries**: Added backward-compatible `pinned` and `description` fields. Pin/unpin scripts from the card right-click menu or detail header (pinned scripts stay grouped at the top across all sort modes), and edit an inline one-line summary right under the title with instant save and live search—without bumping `updated_at`.\n- **Clean Preview Text Extraction**: Unified `list_projects()` / `build_project_summary()` and added `clean_preview_text()` to strip Markdown markers and technical production notes (reference tags, shot directories, motion-transfer status, audio reference suffixes) while preserving normal acting/dialogue parentheses, applied to Scene Outlines as well.\n- **Auto-Scroll Active Script**: Automatically scrolls the selected/active project card into view on load/refresh and slightly widens the right detail inspector.\n\n### 安装包说明 / Assets\n- **`XiyunScriptDesk-v1.9.5-win64-setup.exe`** — Windows 64 位安装版（免管理员权限，显示中文名「熙云剧本台」，卸载保留 `ScriptData/`）\n- **`XiyunScriptDesk-v1.9.5-win64-portable.zip`** — Windows 64 位绿色便携版（解压即用，零注册表，支持一键自动升级）",
   "mirrors": [
     "https://ghfast.top/",
     "https://gh-proxy.com/",
@@ -13,16 +13,16 @@
   ],
   "assets": {
     "installer": {
-      "name": "XiyunScriptDesk-v1.9.4-win64-setup.exe",
-      "size": 20723493,
-      "sha256": "14227bd7ff4bed34963484670243cae310423dbb0fae68a84e8bfda0136d5ae5",
-      "downloadUrl": "https://github.com/xiyunyun/Xiyun-Script-Desk/releases/download/v1.9.4/XiyunScriptDesk-v1.9.4-win64-setup.exe"
+      "name": "XiyunScriptDesk-v1.9.5-win64-setup.exe",
+      "size": 20731551,
+      "sha256": "84ecfe9de2c1897874e1da92d6b8380cd42292fbbe2d125a6c39eda9036083d4",
+      "downloadUrl": "https://github.com/xiyunyun/Xiyun-Script-Desk/releases/download/v1.9.5/XiyunScriptDesk-v1.9.5-win64-setup.exe"
     },
     "portable": {
-      "name": "XiyunScriptDesk-v1.9.4-win64-portable.zip",
-      "size": 26586152,
-      "sha256": "15f525ffb328571b143cb08e5d8f236f1548944f530dc3188e60dcff1401684b",
-      "downloadUrl": "https://github.com/xiyunyun/Xiyun-Script-Desk/releases/download/v1.9.4/XiyunScriptDesk-v1.9.4-win64-portable.zip"
+      "name": "XiyunScriptDesk-v1.9.5-win64-portable.zip",
+      "size": 26593529,
+      "sha256": "d9b14ae536c84c79b6ea960fbd5a0ddb2fae836f4762d286318d8625506d71ce",
+      "downloadUrl": "https://github.com/xiyunyun/Xiyun-Script-Desk/releases/download/v1.9.5/XiyunScriptDesk-v1.9.5-win64-portable.zip"
     }
   }
 }

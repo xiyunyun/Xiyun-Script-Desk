@@ -32,9 +32,69 @@ class ChangelogEntry:
 
 _RAW_CHANGELOG: Tuple[Dict[str, object], ...] = (
     {
+        "version": "1.9.5",
+        "date": "2026-12-31",
+        "is_latest": True,
+        "headline": {
+            "zh": "剧本工程管理紧凑封面卡重构、置顶与一句话简介、摘要自动去噪及文字裁切修复",
+            "en": "Compact Cover-Led Project Manager Cards, Project Pinning & One-Line Summaries, Clean Previews & Text Clipping Fix",
+            "ja": "プロジェクト管理のコンパクト表紙カード化、ピン留め・一言メモ、要約ノイズ除去と文字切れ修正",
+        },
+        "groups": (
+            (
+                "added",
+                {
+                    "zh": (
+                        "支持剧本「置顶」与「可选一句话简介」：在卡片右键菜单或右侧详情栏点击「置顶」，置顶剧本在所有排序方式下稳定排在最前；右侧标题下方可直接填写一句话简介，回车或失焦自动保存并实时显示在左侧卡片上，且不会打乱原更新时间排序",
+                    ),
+                    "en": (
+                        "Added project pinning and optional one-line summaries: pin scripts from the card right-click menu or the detail header so favorites always stay at the top across all sort modes, and write an inline one-line summary shown right on the list card without altering last-edited timestamps",
+                    ),
+                    "ja": (
+                        "台本の「ピン留め」と「任意の一言メモ」に対応：右クリックメニューまたは詳細ヘッダーからピン留めするとどの並び替えでも先頭に表示され、一言メモを編集すると更新日時を変えずに左のカードへ即時反映されます",
+                    ),
+                },
+            ),
+            (
+                "improved",
+                {
+                    "zh": (
+                        "左侧剧本列表重构为紧凑封面卡：移除拥挤的三行正文墙，改为左侧圆角代表图（无图时自动分配柔和莫兰迪色首字块）+ 右侧单行标题、时间与精简统计（含参考图数），一屏可浏览近两倍数量且一眼就能辨认项目",
+                        "右侧场景结构概览自动过滤反引号、加粗符号及制作备注类括号标注（保留正常表演提示），阅读更清爽；打开窗口时自动将当前编辑的剧本滚动到可见位置",
+                        "优化剧本工程管理窗口在缩放比例下的文字清晰度，所有卡片与场景文字统一使用更稳的整数像素字号",
+                    ),
+                    "en": (
+                        "Redesigned the left project list into compact cover cards with a rounded representative image (or distinct soft-toned initial tile when imageless), single-line title, timestamp, and concise stats including image count—fitting nearly twice as many scripts per screen",
+                        "Automatically cleaned Markdown markers and technical production notes out of scene outline titles and preview lines (preserving normal acting notes), and auto-scrolled the currently active script into view on open",
+                        "Improved text crispness in the Project Manager across display scales using clean integer pixel font sizes",
+                    ),
+                    "ja": (
+                        "左側の台本一覧をコンパクトな表紙カードに刷新：丸角の代表画像（画像なしの場合は色分けイニシャル）＋ 1 行タイトル・更新日時・簡潔な統計（画像枚数付き）に整理し、1 画面に約 2 倍の台本を見やすく表示します",
+                        "右側のシーン一覧から Markdown 記号や制作メモ括弧を自動整理（演技メモは保持）し、起動時に編集中の台本へ自動スクロールします",
+                        "拡大率変更時の文字のにじみを抑えるため、プロジェクト管理画面のフォントサイズを整数 px に最適化しました",
+                    ),
+                },
+            ),
+            (
+                "fixed",
+                {
+                    "zh": (
+                        "彻底修复剧本列表卡片与右侧场景预览在界面缩放下因固定高度限制把文字横切一半、且不显示省略号的问题，改为随窗口宽度动态省略并支持悬停查看完整内容",
+                    ),
+                    "en": (
+                        "Fixed project list snippets and scene outline previews getting sliced vertically in half at higher UI scales by replacing fixed height caps with dynamic width-aware ellipsis and full-text hover tooltips",
+                    ),
+                    "ja": (
+                        "表示倍率を上げた際にカード本文やシーン抜粋の下半分が切れて省略記号が出ない不具合を修正し、幅に応じた動的省略とツールチップ表示に対応しました",
+                    ),
+                },
+            ),
+        ),
+    },
+    {
         "version": "1.9.4",
         "date": "2026-12-30",
-        "is_latest": True,
+        "is_latest": False,
         "headline": {
             "zh": "素材库分类标签（人物/场景+自定义）、台词行仅限人物说话、@ 引用搜索与分类筛选，及修复文字选区堆积",
             "en": "Asset Category Tags (Characters/Scenes + Custom), Character-Only Dialogue Speakers, Searchable @ Mention Popup & Selection Fix",

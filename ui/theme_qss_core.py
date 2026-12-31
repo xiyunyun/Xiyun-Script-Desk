@@ -218,12 +218,12 @@ def build_core_base_qss(
         color: {p.comp_tag_text};
         border: 1px solid {p.comp_border};
         border-radius: {s(5, 4)}px;
-        padding: {s(1, 0)}px {s(6, 4)}px;
-        font-size: {sf(10)};
+        padding: {s(1, 0)}px {s(5, 4)}px;
+        font-size: {s(9, 9)}px;
         font-weight: 700;
     }}
     #ProjectCardTitle {{
-        font-size: {sf(13)};
+        font-size: {s(13, 11)}px;
         font-weight: 700;
         color: {p.text_primary};
     }}
@@ -231,12 +231,16 @@ def build_core_base_qss(
         color: {p.accent};
     }}
     #ProjectCardTime {{
-        font-size: {sf(10.5)};
+        font-size: {s(10, 10)}px;
         font-weight: 500;
         color: {p.text_muted};
     }}
+    #ProjectCardDesc {{
+        font-size: {s(11, 10)}px;
+        color: {p.text_secondary};
+    }}
     #ProjectCardSnippet {{
-        font-size: {sf(11.5)};
+        font-size: {s(11, 10)}px;
         color: {p.text_secondary};
     }}
     #ProjectCardSnippet[empty="true"] {{
@@ -248,11 +252,11 @@ def build_core_base_qss(
         border: 1px solid {p.divider};
         border-radius: {s(5, 3)}px;
         padding: {s(1, 1)}px {s(5, 4)}px;
-        font-size: {sf(10)};
+        font-size: {s(10, 9)}px;
         font-weight: 700;
     }}
     #ProjectCardMutedMeta, #ProjectCardStats {{
-        font-size: {sf(10.5)};
+        font-size: {s(10, 10)}px;
         color: {p.text_muted};
     }}
     #ProjectHubDetailPane {{
@@ -261,30 +265,52 @@ def build_core_base_qss(
         border-radius: {s(10, 7)}px;
     }}
     #ProjectDetailTitle {{
-        font-size: {sf(16)};
+        font-size: {s(16, 13)}px;
         font-weight: 700;
         color: {p.text_primary};
     }}
     #ProjectDetailMeta {{
-        font-size: {sf(11)};
+        font-size: {s(11, 10)}px;
         color: {p.text_secondary};
     }}
     #ProjectDetailSubline {{
-        font-size: {sf(11)};
+        font-size: {s(11, 10)}px;
         color: {p.text_muted};
     }}
-    QToolButton#ProjectFolderLinkBtn {{
+    QLineEdit#ProjectDescriptionEdit {{
+        background-color: {p.canvas_bg};
+        border: 1px solid transparent;
+        border-radius: {s(6, 4)}px;
+        padding: {s(4, 3)}px {s(8, 6)}px;
+        font-size: {s(11, 10)}px;
+        color: {p.text_secondary};
+    }}
+    QLineEdit#ProjectDescriptionEdit:hover {{
+        background-color: {p.surface_hover};
+        border-color: {p.divider};
+    }}
+    QLineEdit#ProjectDescriptionEdit:focus {{
+        background-color: {p.input_bg};
+        border-color: {p.accent};
+        color: {p.text_primary};
+    }}
+    QToolButton#ProjectFolderLinkBtn, QToolButton#ProjectPinBtn {{
         background-color: transparent;
         border: 1px solid transparent;
         border-radius: {s(5, 4)}px;
         padding: {s(2, 1)}px {s(6, 4)}px;
-        font-size: {sf(11)};
+        font-size: {s(11, 10)}px;
         font-weight: 600;
         color: {p.text_secondary};
     }}
-    QToolButton#ProjectFolderLinkBtn:hover {{
+    QToolButton#ProjectFolderLinkBtn:hover, QToolButton#ProjectPinBtn:hover {{
         background-color: {p.surface_hover};
         border-color: {p.divider};
+        color: {p.accent};
+    }}
+    QToolButton#ProjectPinBtn[pinned="true"] {{
+        background-color: {p.accent_soft};
+        border-color: {p.accent};
         color: {p.accent};
     }}
     #ProjectStatTile {{
@@ -353,16 +379,16 @@ def build_core_base_qss(
         border-radius: {s(7, 5)}px;
     }}
     #ProjectSceneRowTitle {{
-        font-size: {sf(12)};
+        font-size: {s(12, 10)}px;
         font-weight: 600;
         color: {p.text_primary};
     }}
     #ProjectSceneRowMeta {{
-        font-size: {sf(10.5)};
+        font-size: {s(10, 10)}px;
         color: {p.text_muted};
     }}
     #ProjectSceneRowSnippet {{
-        font-size: {sf(11)};
+        font-size: {s(11, 10)}px;
         color: {p.text_secondary};
     }}
     #ProjectDetailFooter {{

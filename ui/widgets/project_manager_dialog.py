@@ -7,11 +7,12 @@ import os
 import subprocess
 import sys
 import time
+import zlib
 from datetime import datetime
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple
 
-from PySide6.QtCore import QEvent, QSize, Qt, Signal
+from PySide6.QtCore import QEvent, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QKeyEvent, QMouseEvent
 from PySide6.QtWidgets import (
     QFrame,
@@ -33,6 +34,7 @@ from PySide6.QtWidgets import (
 from core.i18n import tr
 from core.models import CharacterAsset, ScriptProject
 from core.storage import (
+    CHARACTER_COLOR_KEYS,
     ProjectAssetDetail,
     ProjectDetail,
     ProjectSummary,
@@ -92,6 +94,7 @@ def filter_and_sort_projects(
         if tokens:
             haystack_parts = [
                 item.title or "",
+                item.description or "",
                 item.preview_snippet or "",
                 " ".join(item.scene_titles or []),
                 " ".join(c[2] for c in (item.character_previews or [])),
@@ -115,6 +118,8 @@ def filter_and_sort_projects(
     else:
         out.sort(key=lambda p: (-p.updated_at, (p.title or "").lower()))
 
+    # Keep pinned projects grouped cleanly at the top while honoring chosen sort within each group
+    out.sort(key=lambda p: 0 if p.pinned else 1)
     return out
 
 
@@ -182,8 +187,88 @@ def _open_folder_in_explorer(folder: Path) -> None:
         pass
 
 
+class _ElidedLabel(QLabel):
+    """Single-line label that dynamically elides text with '…' to prevent clipping."""
+
+    def __init__(
+        self,
+        text: str = "",
+        parent: Optional[QWidget] = None,
+        *,
+        elide_mode: Qt.TextElideMode = Qt.TextElideMode.ElideRight,
+        auto_tooltip: bool = True,
+    ) -> None:
+        super().__init__(parent)
+        self._full_text = str(text or "")
+        self._elide_mode = elide_mode
+        self._auto_tooltip = auto_tooltip
+        self._base_tooltip = ""
+        self.setWordWrap(False)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self._update_elided()
+
+    def full_text(self) -> str:
+        return self._full_text
+
+    def setText(self, text: str) -> None:  # type: ignore[override]
+        self._full_text = str(text or "")
+        self._update_elided()
+
+    def setToolTip(self, tip: str) -> None:  # type: ignore[override]
+        self._base_tooltip = tip
+        super().setToolTip(tip)
+
+    def _update_elided(self) -> None:
+        if not self._full_text:
+            super().setText("")
+            if self._auto_tooltip:
+                super().setToolTip(self._base_tooltip)
+            return
+        avail = self.contentsRect().width()
+        if avail <= 4:
+            super().setText(self._full_text)
+            if self._auto_tooltip:
+                super().setToolTip(self._base_tooltip or self._full_text)
+            return
+        elided = self.fontMetrics().elidedText(self._full_text, self._elide_mode, avail)
+        super().setText(elided)
+        if self._auto_tooltip:
+            if elided != self._full_text:
+                super().setToolTip(self._full_text)
+            else:
+                super().setToolTip(self._base_tooltip)
+
+    def resizeEvent(self, event) -> None:  # type: ignore[override]
+        super().resizeEvent(event)
+        self._update_elided()
+
+    def showEvent(self, event) -> None:  # type: ignore[override]
+        super().showEvent(event)
+        self._update_elided()
+
+    def changeEvent(self, event) -> None:  # type: ignore[override]
+        super().changeEvent(event)
+        if event.type() in (QEvent.Type.FontChange, QEvent.Type.StyleChange):
+            self._update_elided()
+
+
+def _format_card_stats(summary: ProjectSummary) -> str:
+    parts: List[str] = []
+    if summary.scene_count > 0:
+        parts.append(tr("project.chip_scenes", n=summary.scene_count))
+    if summary.dialogue_count > 0:
+        parts.append(tr("project.chip_dialogue", n=summary.dialogue_count))
+    if summary.comp_3d_count > 0:
+        parts.append(tr("project.chip_3d", n=summary.comp_3d_count))
+    if summary.image_count > 0:
+        parts.append(tr("project.chip_images", n=summary.image_count))
+    if not parts:
+        parts.append(tr("project.chip_blocks", n=summary.block_count))
+    return " · ".join(parts)
+
+
 class _ProjectCardWidget(QFrame):
-    """Independent selectable card in the left Project Library list."""
+    """Compact cover-led selectable card in the left Project Library list."""
 
     clicked = Signal(str)
     double_clicked = Signal(str)
@@ -223,88 +308,81 @@ class _ProjectCardWidget(QFrame):
 
         body = QWidget(self)
         body.setObjectName("TransparentHost")
-        root = QVBoxLayout(body)
-        root.setContentsMargins(s(12, 9), s(10, 8), s(12, 9), s(10, 8))
-        root.setSpacing(s(6, 4))
+        body_lay = QHBoxLayout(body)
+        body_lay.setContentsMargins(s(10, 8), s(9, 7), s(12, 9), s(9, 7))
+        body_lay.setSpacing(s(11, 8))
 
-        # Row 1: active pill + title + relative timestamp
+        # Representative square cover thumbnail (first valid reference image, or color initial fallback)
+        cover_sz = s(48, 42)
+        cover_path = Path(summary.cover_image_path) if summary.cover_image_path else None
+        if summary.character_previews:
+            fallback_color_key = summary.character_previews[0][1]
+            fallback_char = (summary.character_previews[0][2] or summary.title or "?")[:1]
+        else:
+            color_idx = zlib.crc32((summary.id or summary.title).encode("utf-8")) % len(CHARACTER_COLOR_KEYS)
+            fallback_color_key = CHARACTER_COLOR_KEYS[color_idx]
+            fallback_char = (summary.title.lstrip("【[(《「 ") or summary.title or "?")[:1]
+        cover = AvatarLabel(size=cover_sz, radius=s(8, 6), parent=body)
+        cover.set_avatar(
+            image_path=cover_path,
+            fallback_color=get_character_color(fallback_color_key),
+            fallback_char=fallback_char or "?",
+        )
+        body_lay.addWidget(cover, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        # Right column: 2 crisp rows (or 3 compact rows when user set a 1-line summary)
+        info_host = QWidget(body)
+        info_host.setObjectName("TransparentHost")
+        info = QVBoxLayout(info_host)
+        info.setContentsMargins(0, 0, 0, 0)
+        info.setSpacing(s(3, 2))
+        info.addStretch(1)
+
+        # Row 1: optional pin + active badge + single-line elided title + relative timestamp
         hdr = QHBoxLayout()
         hdr.setContentsMargins(0, 0, 0, 0)
-        hdr.setSpacing(6)
+        hdr.setSpacing(s(5, 4))
+
+        if summary.pinned:
+            pin_sz = s(12, 11)
+            pin_lbl = QLabel(info_host)
+            pin_lbl.setPixmap(get_icon("pin", p.accent, pin_sz, self).pixmap(QSize(pin_sz, pin_sz)))
+            pin_lbl.setFixedSize(pin_sz, pin_sz)
+            pin_lbl.setToolTip(tr("project.unpin_short"))
+            hdr.addWidget(pin_lbl, 0, Qt.AlignmentFlag.AlignVCenter)
 
         if is_active:
-            badge = QLabel(tr("project.active_badge"), body)
+            badge = QLabel(tr("project.active_badge"), info_host)
             badge.setObjectName("ProjectActiveBadge")
             badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
             hdr.addWidget(badge, 0, Qt.AlignmentFlag.AlignVCenter)
 
-        self._title_lbl = QLabel(summary.title, body)
+        self._title_lbl = _ElidedLabel(summary.title, info_host)
         self._title_lbl.setObjectName("ProjectCardTitle")
         self._title_lbl.setProperty("active", "true" if is_active else "false")
-        self._title_lbl.setWordWrap(True)
-        self._title_lbl.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
-        hdr.addWidget(self._title_lbl, 1)
+        hdr.addWidget(self._title_lbl, 1, Qt.AlignmentFlag.AlignVCenter)
 
-        time_lbl = QLabel(_format_relative_time(summary.updated_at), body)
+        time_lbl = QLabel(_format_relative_time(summary.updated_at), info_host)
         time_lbl.setObjectName("ProjectCardTime")
         time_lbl.setToolTip(_format_full_time(summary.updated_at))
-        time_lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignTop)
-        hdr.addWidget(time_lbl, 0, Qt.AlignmentFlag.AlignTop)
-        root.addLayout(hdr)
+        time_lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        hdr.addWidget(time_lbl, 0, Qt.AlignmentFlag.AlignVCenter)
+        info.addLayout(hdr)
 
-        # Row 2: snippet preview
-        snippet_text = summary.preview_snippet or tr("project.no_preview")
-        snippet_lbl = QLabel(snippet_text, body)
-        snippet_lbl.setObjectName("ProjectCardSnippet")
-        snippet_lbl.setProperty("empty", "false" if summary.preview_snippet else "true")
-        snippet_lbl.setWordWrap(True)
-        snippet_lbl.setMaximumHeight(s(38, 32))
-        root.addWidget(snippet_lbl)
+        # Optional custom 1-line summary written by user
+        if summary.description:
+            desc_lbl = _ElidedLabel(summary.description, info_host)
+            desc_lbl.setObjectName("ProjectCardDesc")
+            info.addWidget(desc_lbl)
 
-        # Row 3: mini reference image strip + structured stats
-        bottom = QHBoxLayout()
-        bottom.setContentsMargins(0, 2, 0, 0)
-        bottom.setSpacing(5)
-
-        if summary.character_previews:
-            max_thumbs = 5
-            thumb_sz = s(22, 18)
-            for img_str, color_key, char_name in summary.character_previews[:max_thumbs]:
-                av = AvatarLabel(size=thumb_sz, radius=5, parent=body)
-                av.set_avatar(
-                    image_path=Path(img_str) if img_str else None,
-                    fallback_color=get_character_color(color_key),
-                    fallback_char=char_name[:1] or "?",
-                )
-                av.setToolTip(char_name)
-                bottom.addWidget(av)
-            extra = len(summary.character_previews) - max_thumbs
-            if extra > 0:
-                more_lbl = QLabel(f"+{extra}", body)
-                more_lbl.setObjectName("ProjectCardMoreChip")
-                bottom.addWidget(more_lbl)
-        else:
-            no_img = QLabel(tr("project.no_images"), body)
-            no_img.setObjectName("ProjectCardMutedMeta")
-            bottom.addWidget(no_img)
-
-        bottom.addStretch(1)
-
-        stat_parts: List[str] = []
-        if summary.scene_count > 0:
-            stat_parts.append(tr("project.chip_scenes", n=summary.scene_count))
-        if summary.dialogue_count > 0:
-            stat_parts.append(tr("project.chip_dialogue", n=summary.dialogue_count))
-        if summary.comp_3d_count > 0:
-            stat_parts.append(tr("project.chip_3d", n=summary.comp_3d_count))
-        if not stat_parts:
-            stat_parts.append(tr("project.chip_blocks", n=summary.block_count))
-        meta_lbl = QLabel(" · ".join(stat_parts), body)
+        # Compact stats row
+        meta_lbl = _ElidedLabel(_format_card_stats(summary), info_host)
         meta_lbl.setObjectName("ProjectCardStats")
         meta_lbl.setStyleSheet(f"color: {p.text_muted};")
-        bottom.addWidget(meta_lbl, 0, Qt.AlignmentFlag.AlignVCenter)
+        info.addWidget(meta_lbl)
 
-        root.addLayout(bottom)
+        info.addStretch(1)
+        body_lay.addWidget(info_host, 1)
         outer.addWidget(body, 1)
 
     def set_selected(self, selected: bool) -> None:
@@ -423,6 +501,7 @@ class ProjectManagerDialog(BaseStyledDialog):
         on_duplicate_project: Optional[Callable[[str], bool]] = None,
         on_rename_project: Optional[Callable[[str], Optional[str]]] = None,
         on_delete_project: Optional[Callable[[str], Tuple[bool, Optional[str]]]] = None,
+        on_update_project_meta: Optional[Callable[[str, Optional[str], Optional[bool]], bool]] = None,
         parent: Optional[QWidget] = None,
     ) -> None:
         super().__init__(tr("project.manager_title"), parent)
@@ -437,6 +516,7 @@ class ProjectManagerDialog(BaseStyledDialog):
         self._on_duplicate_cb = on_duplicate_project
         self._on_rename_cb = on_rename_project
         self._on_delete_cb = on_delete_project
+        self._on_update_meta_cb = on_update_project_meta
 
         self._all_projects: List[ProjectSummary] = []
         self._filtered_projects: List[ProjectSummary] = []
@@ -444,6 +524,7 @@ class ProjectManagerDialog(BaseStyledDialog):
         self._selected_id: Optional[str] = active_project_id
         self._detail_cache: Dict[str, ProjectDetail] = {}
         self._current_detail: Optional[ProjectDetail] = None
+        self._desc_edit: Optional[QLineEdit] = None
         self._active_filter: str = "all"
         self._active_sort: str = "updated_desc"
 
@@ -517,7 +598,7 @@ class ProjectManagerDialog(BaseStyledDialog):
         # ==================== LEFT PANE: Search, Sort, Filter, Card List ====================
         left_pane = QWidget(splitter)
         left_pane.setObjectName("ProjectHubLeftPane")
-        left_pane.setMinimumWidth(s(410, 350))
+        left_pane.setMinimumWidth(s(360, 310))
         left_lay = QVBoxLayout(left_pane)
         left_lay.setContentsMargins(0, 0, s(4, 2), 0)
         left_lay.setSpacing(s(8, 6))
@@ -699,9 +780,9 @@ class ProjectManagerDialog(BaseStyledDialog):
 
         right_lay.addWidget(self._detail_footer, 0)
         splitter.addWidget(right_pane)
-        splitter.setStretchFactor(0, 11)
-        splitter.setStretchFactor(1, 10)
-        splitter.setSizes([s(500, 440), s(450, 390)])
+        splitter.setStretchFactor(0, 10)
+        splitter.setStretchFactor(1, 11)
+        splitter.setSizes([s(440, 390), s(510, 440)])
 
         self.content_layout.addWidget(splitter, 1)
 
@@ -844,6 +925,17 @@ class ProjectManagerDialog(BaseStyledDialog):
 
         self._rebuild_cards()
         self._render_detail_pane(self._selected_id)
+        if self._selected_id and self._selected_id in self._cards:
+            target_id = self._selected_id
+            QTimer.singleShot(0, lambda tid=target_id: self._scroll_card_into_view(tid))
+
+    def _scroll_card_into_view(self, project_id: str) -> None:
+        try:
+            card = self._cards.get(project_id)
+            if card is not None:
+                self._list_scroll.ensureWidgetVisible(card, 0, 12)
+        except RuntimeError:
+            pass
 
     def _rebuild_cards(self) -> None:
         self._cards.clear()
@@ -918,6 +1010,8 @@ class ProjectManagerDialog(BaseStyledDialog):
 
         def _populate(menu: PersistentMenu) -> None:
             is_cur = (project_id == self._active_project_id)
+            target_sum = next((x for x in self._all_projects if x.id == project_id), None)
+            is_pinned = bool(target_sum.pinned) if target_sum is not None else False
             if not is_cur:
                 menu.add_item(
                     tr("project.open_script"),
@@ -925,6 +1019,11 @@ class ProjectManagerDialog(BaseStyledDialog):
                     icon=get_icon("external_link", p.accent, 13, self),
                 )
                 menu.add_separator()
+            menu.add_item(
+                tr("project.unpin") if is_pinned else tr("project.pin"),
+                callback=lambda: self._handle_toggle_pin(project_id),
+                icon=get_icon("pin", p.accent if is_pinned else p.text_secondary, 13, self),
+            )
             menu.add_item(
                 tr("backup.tooltip"),
                 callback=lambda: self._handle_backups(project_id),
@@ -1012,6 +1111,7 @@ class ProjectManagerDialog(BaseStyledDialog):
     def _render_detail_pane(self, project_id: Optional[str]) -> None:
         host = self._create_detail_host()
         self._current_detail = None
+        self._desc_edit = None
 
         detail = self._get_project_detail(project_id) if project_id else None
         self._current_detail = detail
@@ -1057,12 +1157,25 @@ class ProjectManagerDialog(BaseStyledDialog):
         hero.addLayout(title_row)
 
         meta_row = QHBoxLayout()
-        meta_row.setSpacing(8)
+        meta_row.setSpacing(6)
         time_str = tr("project.detail_updated", time=_format_full_time(detail.updated_at))
         bk_str = tr("project.detail_backups", n=detail.backup_count)
         meta_lbl = QLabel(f"{time_str}  ·  {bk_str}", self._detail_host)
         meta_lbl.setObjectName("ProjectDetailMeta")
         meta_row.addWidget(meta_lbl, 1)
+
+        pin_btn = QToolButton(self._detail_host)
+        pin_btn.setObjectName("ProjectPinBtn")
+        pin_btn.setProperty("pinned", "true" if detail.pinned else "false")
+        pin_btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        pin_btn.setIcon(get_icon("pin", p.accent if detail.pinned else p.text_secondary, 12, self))
+        pin_btn.setIconSize(QSize(12, 12))
+        pin_btn.setText(tr("project.unpin_short") if detail.pinned else tr("project.pinned_short"))
+        pin_btn.setToolTip(tr("project.unpin") if detail.pinned else tr("project.pin"))
+        pin_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        pin_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        pin_btn.clicked.connect(lambda _c=False, pid=detail.id: self._handle_toggle_pin(pid))
+        meta_row.addWidget(pin_btn, 0)
 
         folder_btn = QToolButton(self._detail_host)
         folder_btn.setObjectName("ProjectFolderLinkBtn")
@@ -1076,6 +1189,19 @@ class ProjectManagerDialog(BaseStyledDialog):
         folder_btn.clicked.connect(lambda _c=False, fp=detail.folder_path: _open_folder_in_explorer(fp))
         meta_row.addWidget(folder_btn, 0)
         hero.addLayout(meta_row)
+
+        desc_edit = QLineEdit(self._detail_host)
+        desc_edit.setObjectName("ProjectDescriptionEdit")
+        desc_edit.setMaxLength(160)
+        desc_edit.setClearButtonEnabled(True)
+        desc_edit.setPlaceholderText(tr("project.description_placeholder"))
+        desc_edit.setText(detail.description)
+        desc_edit.editingFinished.connect(
+            lambda pid=detail.id, ed=desc_edit: self._handle_description_committed(pid, ed)
+        )
+        self._desc_edit = desc_edit
+        hero.addWidget(desc_edit)
+
         self._detail_layout.addLayout(hero)
 
         # ---- 2. Metrics Grid (2x2) + Secondary Summary ----
@@ -1199,9 +1325,8 @@ class ProjectManagerDialog(BaseStyledDialog):
                 code_lbl.setObjectName("SceneJumpCode")
                 r_top.addWidget(code_lbl, 0)
 
-                st_lbl = QLabel(sc.title or tr("block.scene"), row_card)
+                st_lbl = _ElidedLabel(sc.title or tr("block.scene"), row_card)
                 st_lbl.setObjectName("ProjectSceneRowTitle")
-                st_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
                 r_top.addWidget(st_lbl, 1)
 
                 sc_bits = [tr("project.chip_blocks", n=sc.block_count)]
@@ -1215,10 +1340,8 @@ class ProjectManagerDialog(BaseStyledDialog):
                 rc_lay.addLayout(r_top)
 
                 if sc.first_line:
-                    ex_lbl = QLabel(sc.first_line, row_card)
+                    ex_lbl = _ElidedLabel(sc.first_line, row_card)
                     ex_lbl.setObjectName("ProjectSceneRowSnippet")
-                    ex_lbl.setWordWrap(True)
-                    ex_lbl.setMaximumHeight(s(32, 28))
                     rc_lay.addWidget(ex_lbl)
 
                 ol_lay.addWidget(row_card)
@@ -1333,6 +1456,79 @@ class ProjectManagerDialog(BaseStyledDialog):
         if new_id:
             self.reload_projects(preferred_selected_id=new_id)
 
+    def _persist_project_meta(
+        self,
+        project_id: str,
+        *,
+        description: Optional[str] = None,
+        pinned: Optional[bool] = None,
+    ) -> bool:
+        if self._on_update_meta_cb is not None:
+            ok = bool(self._on_update_meta_cb(project_id, description, pinned))
+        else:
+            ok = self._storage.update_project_metadata(
+                project_id, description=description, pinned=pinned
+            )
+        if not ok:
+            return False
+        if self._active_project is not None and self._active_project.id == project_id:
+            if description is not None:
+                self._active_project.description = " ".join(str(description).split()).strip()[:160]
+            if pinned is not None:
+                self._active_project.pinned = bool(pinned)
+        for item in self._all_projects:
+            if item.id == project_id:
+                if description is not None:
+                    clean_d = " ".join(str(description).split()).strip()[:160]
+                    item.description = clean_d
+                    if clean_d:
+                        item.preview_snippet = clean_d
+                if pinned is not None:
+                    item.pinned = bool(pinned)
+                break
+        cached = self._detail_cache.get(project_id)
+        if cached is not None:
+            if description is not None:
+                cached.description = " ".join(str(description).split()).strip()[:160]
+            if pinned is not None:
+                cached.pinned = bool(pinned)
+        return True
+
+    def _handle_toggle_pin(self, project_id: Optional[str] = None) -> None:
+        pid = project_id or self._selected_id
+        if not pid:
+            return
+        cur = next((x.pinned for x in self._all_projects if x.id == pid), False)
+        if not self._persist_project_meta(pid, pinned=not cur):
+            return
+        v_scroll = self._detail_scroll.verticalScrollBar().value()
+        self._apply_filters()
+        if pid in self._cards:
+            self._list_scroll.ensureWidgetVisible(self._cards[pid], 0, 24)
+        self._detail_scroll.verticalScrollBar().setValue(v_scroll)
+
+    def _handle_description_committed(self, project_id: str, edit: QLineEdit) -> None:
+        try:
+            new_desc = " ".join(edit.text().split()).strip()[:160]
+        except RuntimeError:
+            return
+        target = next((x for x in self._all_projects if x.id == project_id), None)
+        old_desc = target.description if target is not None else ""
+        if new_desc == old_desc:
+            return
+        if not self._persist_project_meta(project_id, description=new_desc):
+            return
+        # Re-render cards smoothly without resetting the active detail host/focus
+        self._filtered_projects = filter_and_sort_projects(
+            self._all_projects,
+            query=self._search_edit.text().strip(),
+            filter_key=self._active_filter,
+            sort_key=self._active_sort,
+        )
+        list_pos = self._list_scroll.verticalScrollBar().value()
+        self._rebuild_cards()
+        self._list_scroll.verticalScrollBar().setValue(list_pos)
+
     def _handle_delete(self, project_id: Optional[str] = None) -> None:
         pid = project_id or self._selected_id
         if not pid or self._on_delete_cb is None:
@@ -1352,14 +1548,19 @@ class ProjectManagerDialog(BaseStyledDialog):
             self._search_edit.selectAll()
             event.accept()
             return
-        if key in (Qt.Key.Key_Up, Qt.Key.Key_Down) and self._filtered_projects:
+        in_text_input = self._search_edit.hasFocus() or (
+            self._desc_edit is not None and self._desc_edit.hasFocus()
+        )
+        if key in (Qt.Key.Key_Up, Qt.Key.Key_Down) and self._filtered_projects and not (
+            self._desc_edit is not None and self._desc_edit.hasFocus()
+        ):
             ids = [item.id for item in self._filtered_projects]
             cur_idx = ids.index(self._selected_id) if self._selected_id in ids else 0
             nxt_idx = max(0, min(len(ids) - 1, cur_idx + (-1 if key == Qt.Key.Key_Up else 1)))
             self._on_card_selected(ids[nxt_idx])
             event.accept()
             return
-        if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and not self._search_edit.hasFocus():
+        if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and not in_text_input:
             if self._selected_id:
                 self._handle_open_selected()
                 event.accept()

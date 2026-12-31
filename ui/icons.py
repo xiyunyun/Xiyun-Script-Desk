@@ -457,6 +457,12 @@ SVG_ICONS: Dict[str, str] = {
         '<path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/>'
         '<rect x="8" y="2" width="8" height="4" rx="1"/></svg>'
     ),
+    "pin": (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" '
+        'stroke="{color}" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">'
+        '<line x1="12" y1="17" x2="12" y2="22"/>'
+        '<path d="M5 17h14v-1.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6h1a2 2 0 0 0 0-4H8a2 2 0 0 0 0 4h1v4.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24Z"/></svg>'
+    ),
 }
 
 _MAX_PIXMAP_CACHE_ENTRIES = 512

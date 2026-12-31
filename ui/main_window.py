@@ -1406,6 +1406,7 @@ class MainWindow(QMainWindow):
             on_duplicate_project=self._on_duplicate_project,
             on_rename_project=self._on_rename_project,
             on_delete_project=self._on_delete_project,
+            on_update_project_meta=self._on_update_project_meta,
             parent=self,
         )
         self.set_backdrop_blur(True)
@@ -1415,6 +1416,24 @@ class MainWindow(QMainWindow):
             desk_vis = self._comp_desk is not None and self._comp_desk.isVisible()
             if not desk_vis:
                 self.set_backdrop_blur(False)
+
+    def _on_update_project_meta(
+        self,
+        project_id: str,
+        description: Optional[str] = None,
+        pinned: Optional[bool] = None,
+    ) -> bool:
+        if project_id == self.project.id:
+            if description is not None:
+                self.project.description = " ".join(str(description).split()).strip()[:160]
+            if pinned is not None:
+                self.project.pinned = bool(pinned)
+            self.top_bar.update_active_project_summary(
+                self.storage.build_project_summary(self.project)
+            )
+        return self.storage.update_project_metadata(
+            project_id, description=description, pinned=pinned
+        )
 
     def _on_project_selected(self, project_id: str) -> None:
         if project_id == self.project.id:

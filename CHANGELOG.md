@@ -2,6 +2,19 @@
 
 All notable changes to **XiyunScriptDesk（熙云剧本台）** will be documented in this file.
 
+## [1.9.5] - 2026-12-31
+
+### Changed
+- **Compact Cover-Led Project Manager Cards**: Redesigned left-pane cards in Project Manager (`Ctrl+O`) from tall 3-line text blocks into sleek ~75px cover cards featuring a `48×48` rounded representative cover thumbnail (first valid reference image, or deterministic Morandi-colored title initial fallback), single-line dynamically elided title with active/pin badges and timestamp, optional user-defined one-line summary, and concise stats (including image count). Almost twice as many projects fit on screen with zero visual clutter.
+- **Auto-Scroll Active Project & Crisp Scaled Typography**: Project Manager now automatically scrolls the active/selected project card into view on load/refresh, slightly widens the right detail inspector, and rounds Project Manager QSS font sizes to exact integer pixels (`px`) to eliminate fractional-scale glyph softness on Windows.
+
+### Added
+- **Project Pinning & Optional One-Line Summary**: Added backward-compatible `pinned` and `description` fields to `ScriptProject` (preserved on Duplicate Project with `pinned=False`). Pin/unpin projects via the right-click card menu or the **Pin** button in the detail header (pinned items stay grouped at the top across all sort modes), and edit an optional one-line summary inline under the detail title with instant Enter/blur save and live search support. Updating pin/summary metadata preserves `updated_at`.
+- **Clean Preview Text Extraction**: Unified summary generation between `list_projects()` and `build_project_summary()` and added `clean_preview_text()` to strip Markdown markers (`` ` ``, `**`, `*`) and technical production bracket/parenthetical notes (e.g., reference tags, shot directories, motion-transfer status, audio reference suffixes) while keeping ordinary dialogue/performance parentheses intact. Applied the same cleaner to the right-side Scene Outline titles and opening snippets.
+
+### Fixed
+- **Clipped Text in Project Manager Cards & Scene Outlines**: Removed hardcoded `setMaximumHeight` caps on card snippets and right-pane scene excerpts (which sliced the bottom half of lines at `ui_scale > 1.0`) and replaced them with dynamic width-aware `_ElidedLabel` single-line ellipsis with full-text tooltips.
+
 ## [1.9.4] - 2026-12-30
 
 ### Added

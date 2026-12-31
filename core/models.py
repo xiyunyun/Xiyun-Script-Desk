@@ -136,6 +136,8 @@ class ScriptProject:
     blocks: List[ScriptBlock] = field(default_factory=list)
     updated_at: float = 0.0
     asset_categories: List[str] = field(default_factory=list)  # User-defined custom asset tags
+    description: str = ""  # Optional 1-line summary shown on project list cards
+    pinned: bool = False  # Optional pin-to-top flag in project list
 
     def to_dict(self) -> dict:
         return {
@@ -145,6 +147,8 @@ class ScriptProject:
             "blocks": [b.to_dict() for b in self.blocks],
             "updated_at": float(self.updated_at),
             "asset_categories": list(self.asset_categories),
+            "description": self.description,
+            "pinned": bool(self.pinned),
         }
 
     @classmethod
@@ -165,6 +169,8 @@ class ScriptProject:
             if ch.category not in BUILTIN_ASSET_CATEGORIES and ch.category.lower() not in seen_l:
                 seen_l.add(ch.category.lower())
                 custom_cats.append(ch.category)
+        raw_desc = str(data.get("description", "") or "")
+        clean_desc = " ".join(raw_desc.split()).strip()[:160]
         return cls(
             id=str(data.get("id", "")),
             title=str(data.get("title", "Untitled") or "Untitled"),
@@ -174,6 +180,8 @@ class ScriptProject:
             ],
             updated_at=float(data.get("updated_at", 0.0) or 0.0),
             asset_categories=custom_cats,
+            description=clean_desc,
+            pinned=bool(data.get("pinned", False)),
         )
 
     def clone(self) -> "ScriptProject":
@@ -184,6 +192,8 @@ class ScriptProject:
             blocks=[b.clone() for b in self.blocks],
             updated_at=self.updated_at,
             asset_categories=list(self.asset_categories),
+            description=self.description,
+            pinned=bool(self.pinned),
         )
 
     def get_character(self, character_id: Optional[str]) -> Optional[CharacterAsset]:

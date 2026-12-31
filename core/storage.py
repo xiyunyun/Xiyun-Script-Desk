@@ -109,6 +109,9 @@ class ProjectSummary:
     total_duration_sec: float = 0.0
     image_count: int = 0
     scene_titles: List[str] = field(default_factory=list)
+    description: str = ""
+    pinned: bool = False
+    cover_image_path: str = ""
 
 
 @dataclass
@@ -153,9 +156,155 @@ class ProjectDetail:
     assets: List[ProjectAssetDetail] = field(default_factory=list)
     scenes: List[ProjectSceneOutline] = field(default_factory=list)
     excerpt_lines: List[Tuple[str, str]] = field(default_factory=list)
+    description: str = ""
+    pinned: bool = False
 
 
 _INLINE_REF_RE = re.compile(r"\[\[ref:([A-Za-z0-9_-]+)\]\]")
+_MD_CODE_RE = re.compile(r"`([^`]+)`")
+_MD_BOLD_RE = re.compile(r"(\*\*|__)(.+?)\1")
+_MD_ITALIC_RE = re.compile(r"(?<!\*)\*(?!\s)(.+?)(?<!\s)\*(?!\*)")
+_MD_PREFIX_RE = re.compile(r"^(?:[#>]+|\-\s+)\s*")
+_TECH_BRACKET_RE = re.compile(r"【([^】]*)】")
+_TECH_PAREN_RE = re.compile(r"[（(]([^）)]*)[）)]")
+_TECH_AUDIO_TAIL_RE = re.compile(r"(?:音频参考|参考音频|BGM\s*参考|配乐参考)\s*[:：].*$")
+_TECH_HINT_RE = re.compile(
+    r"(?:参考背景|参考图|提示词|对应|目录|Shot\s*\d|S\d{2}|#\d+|已完成|未完成|待生成|已生成"
+    r"|动作迁移|总景|空间参考|闭源|开源|模型平台|模型|机位|运镜|固定全景|音频|配乐|BGM"
+    r"|@\S|\b\d+(?:\.\d+)?\s*(?:s|sec|秒)\b)",
+    re.IGNORECASE,
+)
+_DUP_SEP_RE = re.compile(r"(?:\s*[·|/]\s*){2,}")
+_NORM_MIDDOT_RE = re.compile(r"\s*·\s*")
+_EDGE_SEP_RE = re.compile(r"^[\s·|/,:：;；，。、—–-]+|[\s·|/,;；，—–-]+$")
+
+
+def clean_preview_text(raw: str, max_len: int = 0) -> str:
+    """Strip Markdown markers and technical production notes for clean UI previews."""
+    if not raw:
+        return ""
+    base = " ".join(str(raw).split()).strip()
+    if not base:
+        return ""
+
+    # First strip Markdown inline formatting so fallback text is already readable
+    plain = _MD_PREFIX_RE.sub("", base)
+    plain = _MD_CODE_RE.sub(r"\1", plain)
+    plain = _MD_BOLD_RE.sub(r"\2", plain)
+    plain = _MD_ITALIC_RE.sub(r"\1", plain)
+    plain = " ".join(plain.split()).strip()
+
+    cleaned = _TECH_BRACKET_RE.sub(
+        lambda m: "" if _TECH_HINT_RE.search(m.group(1)) else m.group(0),
+        plain,
+    )
+    cleaned = _TECH_PAREN_RE.sub(
+        lambda m: "" if _TECH_HINT_RE.search(m.group(1)) else m.group(0),
+        cleaned,
+    )
+    cleaned = _TECH_AUDIO_TAIL_RE.sub("", cleaned)
+    cleaned = _DUP_SEP_RE.sub(" · ", cleaned)
+    cleaned = _NORM_MIDDOT_RE.sub(" · ", cleaned)
+    cleaned = _EDGE_SEP_RE.sub("", cleaned)
+    cleaned = " ".join(cleaned.split()).strip()
+
+    # Keep markdown-stripped text if everything was inside technical tags
+    result = cleaned if cleaned else plain
+    if max_len > 0 and len(result) > max_len:
+        result = result[: max(1, max_len - 1)].rstrip() + "…"
+    return result
+
+
+def _summarize_raw_blocks(
+    project_id: str,
+    title: str,
+    updated_at: float,
+    created_at: float,
+    char_previews: List[Tuple[str, str, str]],
+    char_name_map: Dict[str, str],
+    image_count: int,
+    blocks: List[dict],
+    description: str = "",
+    pinned: bool = False,
+) -> ProjectSummary:
+    """Shared summary builder used by both list_projects() and build_project_summary()."""
+    snippet_parts: List[str] = []
+    scene_titles: List[str] = []
+    scene_count = 0
+    dialogue_count = 0
+    shot_count = 0
+    comp_3d_count = 0
+    total_dur = 0.0
+
+    for b in blocks:
+        btype = str(b.get("type", "body"))
+        if btype == "scene":
+            scene_count += 1
+            loc = str(b.get("scene_location", "") or "").strip()
+            tm = str(b.get("scene_time", "") or "").strip()
+            raw_title = " · ".join(x for x in (loc, tm) if x)
+            if raw_title:
+                scene_titles.append(raw_title)
+                if len(" · ".join(snippet_parts)) < 72 and len(snippet_parts) < 2:
+                    clean_sc = " · ".join(
+                        part for part in (clean_preview_text(loc), clean_preview_text(tm)) if part
+                    )
+                    if clean_sc:
+                        snippet_parts.append(clean_sc)
+        else:
+            if btype == "dialogue":
+                dialogue_count += 1
+            elif btype in ("camera", "composition"):
+                shot_count += 1
+            if b.get("composition_spec"):
+                comp_3d_count += 1
+            try:
+                dur_v = float(b.get("duration_sec", 0.0) or 0.0)
+            except (TypeError, ValueError):
+                dur_v = 0.0
+            if dur_v > 0.0:
+                total_dur += dur_v
+            if len(" · ".join(snippet_parts)) < 72 and len(snippet_parts) < 2:
+                txt = str(b.get("content", "") or "").strip()
+                if txt:
+                    txt = _INLINE_REF_RE.sub(
+                        lambda m: f"@{char_name_map.get(m.group(1), '?')}", txt
+                    )
+                    cleaned_txt = clean_preview_text(txt)
+                    if cleaned_txt:
+                        snippet_parts.append(cleaned_txt)
+
+    clean_desc = " ".join(str(description or "").split()).strip()[:160]
+    snippet = clean_desc if clean_desc else " · ".join(snippet_parts)
+    if len(snippet) > 96:
+        snippet = snippet[:95].rstrip() + "…"
+
+    cover_image_path = ""
+    for abs_img, _ck, _cn in char_previews:
+        if abs_img:
+            cover_image_path = abs_img
+            break
+
+    return ProjectSummary(
+        id=project_id,
+        title=title or project_id,
+        updated_at=updated_at,
+        character_count=len(char_previews),
+        block_count=len(blocks),
+        preview_snippet=snippet,
+        character_previews=char_previews,
+        created_at=created_at,
+        scene_count=scene_count,
+        dialogue_count=dialogue_count,
+        shot_count=shot_count,
+        comp_3d_count=comp_3d_count,
+        total_duration_sec=round(total_dur, 1),
+        image_count=image_count,
+        scene_titles=scene_titles,
+        description=clean_desc,
+        pinned=bool(pinned),
+        cover_image_path=cover_image_path,
+    )
 
 
 def sanitize_filename_stem(stem: str) -> str:
@@ -399,45 +548,17 @@ class StorageManager:
                     image_count += 1
             char_previews.append((abs_path, c.color_key, cname))
 
-        snippet_parts: List[str] = []
-        scene_titles: List[str] = []
-        scene_count = 0
-        dialogue_count = 0
-        shot_count = 0
-        comp_3d_count = 0
-        total_dur = 0.0
-        for b in project.blocks:
-            btype = b.type
-            if btype == "scene":
-                scene_count += 1
-                loc = (b.scene_location or "").strip()
-                tm = (b.scene_time or "").strip()
-                sc_title = " · ".join(x for x in (loc, tm) if x)
-                if sc_title:
-                    scene_titles.append(sc_title)
-                    if len(" / ".join(snippet_parts)) < 90 and len(snippet_parts) < 2:
-                        snippet_parts.append(sc_title)
-            else:
-                if btype == "dialogue":
-                    dialogue_count += 1
-                elif btype in ("camera", "composition"):
-                    shot_count += 1
-                if b.composition_spec:
-                    comp_3d_count += 1
-                dur_v = float(b.duration_sec or 0.0)
-                if dur_v > 0.0:
-                    total_dur += dur_v
-                if len(" / ".join(snippet_parts)) < 90 and len(snippet_parts) < 2:
-                    txt = (b.content or "").strip()
-                    if txt:
-                        txt = _INLINE_REF_RE.sub(
-                            lambda m: f"@{char_name_map.get(m.group(1), '?')}", txt
-                        )
-                        txt = " ".join(txt.split())
-                        snippet_parts.append(txt)
-        snippet = " / ".join(snippet_parts)
-        if len(snippet) > 110:
-            snippet = snippet[:108].rstrip() + "…"
+        blocks_data = [
+            {
+                "type": b.type,
+                "scene_location": b.scene_location,
+                "scene_time": b.scene_time,
+                "content": b.content,
+                "composition_spec": b.composition_spec,
+                "duration_sec": b.duration_sec,
+            }
+            for b in project.blocks
+        ]
 
         updated_at = float(project.updated_at or 0.0)
         created_at = updated_at
@@ -451,22 +572,17 @@ class StorageManager:
         except OSError:
             pass
 
-        return ProjectSummary(
-            id=project.id,
+        return _summarize_raw_blocks(
+            project_id=project.id,
             title=project.title or project.id,
             updated_at=updated_at,
-            character_count=len(project.characters),
-            block_count=len(project.blocks),
-            preview_snippet=snippet,
-            character_previews=char_previews,
             created_at=created_at,
-            scene_count=scene_count,
-            dialogue_count=dialogue_count,
-            shot_count=shot_count,
-            comp_3d_count=comp_3d_count,
-            total_duration_sec=round(total_dur, 1),
+            char_previews=char_previews,
+            char_name_map=char_name_map,
             image_count=image_count,
-            scene_titles=scene_titles,
+            blocks=blocks_data,
+            description=project.description,
+            pinned=project.pinned,
         )
 
     def build_project_detail(self, project: ScriptProject) -> ProjectDetail:
@@ -491,7 +607,7 @@ class StorageManager:
 
         def _clean_text(raw: str) -> str:
             t = _INLINE_REF_RE.sub(lambda m: f"@{char_name_map.get(m.group(1), '?')}", raw or "")
-            return " ".join(t.split()).strip()
+            return clean_preview_text(t)
 
         scene_count = 0
         dialogue_count = 0
@@ -530,8 +646,10 @@ class StorageManager:
                 scene_count += 1
                 loc = (b.scene_location or "").strip()
                 tm = (b.scene_time or "").strip()
-                stitle = " · ".join(x for x in (loc, tm) if x)
                 text_char_count += len(loc) + len(tm)
+                stitle = " · ".join(
+                    part for part in (clean_preview_text(loc), clean_preview_text(tm)) if part
+                )
                 cur_scene = ProjectSceneOutline(
                     code=f"S{scene_count:02d}",
                     title=stitle,
@@ -617,6 +735,8 @@ class StorageManager:
             assets=assets,
             scenes=scenes,
             excerpt_lines=excerpt_lines,
+            description=" ".join(str(project.description or "").split()).strip()[:160],
+            pinned=bool(project.pinned),
         )
 
     def load_project_detail(self, project_id: str) -> Optional[ProjectDetail]:
@@ -667,51 +787,7 @@ class StorageManager:
                             image_count += 1
                     char_previews.append((abs_path, ckey, cname))
 
-                snippet_parts: List[str] = []
-                scene_titles: List[str] = []
-                scene_count = 0
-                dialogue_count = 0
-                shot_count = 0
-                comp_3d_count = 0
-                total_dur = 0.0
-                for b in blocks_raw:
-                    if not isinstance(b, dict):
-                        continue
-                    btype = str(b.get("type", "body"))
-                    if btype == "scene":
-                        scene_count += 1
-                        loc = str(b.get("scene_location", "") or "").strip()
-                        tm = str(b.get("scene_time", "") or "").strip()
-                        sc_title = " · ".join(x for x in (loc, tm) if x)
-                        if sc_title:
-                            scene_titles.append(sc_title)
-                            if len(" / ".join(snippet_parts)) < 90 and len(snippet_parts) < 2:
-                                snippet_parts.append(sc_title)
-                    else:
-                        if btype == "dialogue":
-                            dialogue_count += 1
-                        elif btype in ("camera", "composition"):
-                            shot_count += 1
-                        if b.get("composition_spec"):
-                            comp_3d_count += 1
-                        try:
-                            dur_v = float(b.get("duration_sec", 0.0) or 0.0)
-                        except (TypeError, ValueError):
-                            dur_v = 0.0
-                        if dur_v > 0.0:
-                            total_dur += dur_v
-                        if len(" / ".join(snippet_parts)) < 90 and len(snippet_parts) < 2:
-                            txt = str(b.get("content", "") or "").strip()
-                            if txt:
-                                txt = _INLINE_REF_RE.sub(
-                                    lambda m: f"@{char_name_map.get(m.group(1), '?')}", txt
-                                )
-                                txt = " ".join(txt.split())
-                                snippet_parts.append(txt)
-                snippet = " / ".join(snippet_parts)
-                if len(snippet) > 110:
-                    snippet = snippet[:108].rstrip() + "…"
-
+                valid_blocks = [b for b in blocks_raw if isinstance(b, dict)]
                 updated_at = float(data.get("updated_at", 0.0) or 0.0)
                 if updated_at <= 0.0:
                     updated_at = float(st.st_mtime or 0.0)
@@ -719,27 +795,22 @@ class StorageManager:
                 created_at = min(ctime, updated_at) if (ctime > 0.0 and updated_at > 0.0) else (ctime or updated_at)
 
                 summaries.append(
-                    ProjectSummary(
-                        id=entry.name,
+                    _summarize_raw_blocks(
+                        project_id=entry.name,
                         title=str(data.get("title") or entry.name),
                         updated_at=updated_at,
-                        character_count=len(chars_raw),
-                        block_count=len(blocks_raw),
-                        preview_snippet=snippet,
-                        character_previews=char_previews,
                         created_at=created_at,
-                        scene_count=scene_count,
-                        dialogue_count=dialogue_count,
-                        shot_count=shot_count,
-                        comp_3d_count=comp_3d_count,
-                        total_duration_sec=round(total_dur, 1),
+                        char_previews=char_previews,
+                        char_name_map=char_name_map,
                         image_count=image_count,
-                        scene_titles=scene_titles,
+                        blocks=valid_blocks,
+                        description=str(data.get("description", "") or ""),
+                        pinned=bool(data.get("pinned", False)),
                     )
                 )
             except (OSError, json.JSONDecodeError, ValueError):
                 continue
-        summaries.sort(key=lambda item: item.updated_at, reverse=True)
+        summaries.sort(key=lambda item: (0 if item.pinned else 1, -item.updated_at))
         return summaries
 
     def allocate_project_folder_name(self, title: str, exclude_name: Optional[str] = None) -> str:
@@ -855,6 +926,31 @@ class StorageManager:
         except (OSError, json.JSONDecodeError, ValueError):
             return None
 
+    def update_project_metadata(
+        self,
+        project_id: str,
+        *,
+        description: Optional[str] = None,
+        pinned: Optional[bool] = None,
+    ) -> bool:
+        """Update lightweight card metadata (description / pinned) without bumping updated_at."""
+        path = self.script_path(project_id)
+        if not path.is_file():
+            return False
+        try:
+            with open(path, "r", encoding="utf-8") as handle:
+                data = json.load(handle)
+            if not isinstance(data, dict):
+                return False
+            if description is not None:
+                data["description"] = " ".join(str(description).split()).strip()[:160]
+            if pinned is not None:
+                data["pinned"] = bool(pinned)
+            atomic_write_json(path, data)
+            return True
+        except (OSError, json.JSONDecodeError, ValueError):
+            return False
+
     def save_project(
         self,
         project: ScriptProject,
@@ -912,6 +1008,8 @@ class StorageManager:
             blocks=[b.clone() for b in source.blocks] if include_script_blocks else [],
             updated_at=time.time(),
             asset_categories=list(source.asset_categories),
+            description=source.description,
+            pinned=False,
         )
         self.save_project(new_proj)
         return new_proj
